@@ -1,0 +1,26 @@
+# Build & release artifacts (note: bin/antigravity-hud is intentionally allowed
+# inside the plugin bundle so `agy plugin install` & `agy plugin validate` ship it)
+/dist/
+/tmp/
+/coverage/
+/antigravity-hud
+*.test
+*.out
+*.prof
+coverage.html
+
+# Keep packaged plugin binary tracked/allowed
+!bin/
+!bin/antigravity-hud
+
+# OS & editor clutter
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

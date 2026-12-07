@@ -1,0 +1,23 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "antigravity-hud",
+  "displayName": "Antigravity HUD",
+  "version": "0.1.0",
+  "description": "Ultra-fast, customizable, mouse-interactive real-time terminal HUD, media manager, and git shadow checkpoint toolkit for Antigravity CLI.",
+  "logo": "assets/logo.svg",
+  "category": "developer-tools",
+  "author": {
+    "name": "redpeak5421",
+    "url": "https://github.com/redpeak5421"
+  },
+  "homepage": "https://github.com/redpeak5421/antigravity-hud",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/redpeak5421/antigravity-hud"
+  },
+  "suggestedPrompts": [
+    "Configure my Antigravity HUD layout and theme",
+    "Inspect or clean up staged and session images in Antigravity HUD",
+    "Open the interactive Antigravity HUD dashboard"
+  ]
+}

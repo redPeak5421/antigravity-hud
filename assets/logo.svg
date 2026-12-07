@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#1E1B4B"/>
+    </linearGradient>
+    <linearGradient id="orbit" x1="20" y1="24" x2="108" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="meter" x1="28" y1="94" x2="100" y2="94" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="65%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded terminal frame -->
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)" stroke="#334155" stroke-width="2.5"/>
+
+  <!-- Subtle HUD corner reticles -->
+  <path d="M24 30V24H30M98 24H104V30M24 98V104H30M98 104H104V98" stroke="#475569" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Antigravity orbital arc & levitating delta prism -->
+  <ellipse cx="64" cy="54" rx="34" ry="13" transform="rotate(-14 64 54)" stroke="url(#orbit)" stroke-width="3" stroke-dasharray="140 28" stroke-linecap="round"/>
+  <path d="M64 26L82 62H46L64 26Z" fill="#0F172A" stroke="url(#orbit)" stroke-width="3.5" stroke-linejoin="round"/>
+  <circle cx="64" cy="49" r="4.5" fill="#38BDF8"/>
+
+  <!-- Bottom HUD telemetry status pills -->
+  <rect x="24" y="80" width="80" height="22" rx="7" fill="#0F172A" stroke="#334155" stroke-width="1.75"/>
+  <rect x="30" y="86" width="44" height="5" rx="2.5" fill="url(#meter)"/>
+  <rect x="30" y="93.5" width="26" height="3.5" rx="1.75" fill="#64748B"/>
+  <circle cx="85" cy="91" r="3.5" fill="#34D399"/>
+  <circle cx="95" cy="91" r="3.5" fill="#818CF8"/>
+</svg>
