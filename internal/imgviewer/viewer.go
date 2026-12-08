@@ -219,12 +219,12 @@ func Dump(opts Options) (core.RenderOutput, error) { if strings.TrimSpace(opts.P
 func Run(ctx context.Context, opts Options) error {
 	if opts.Dump { out, err := Dump(opts); if err != nil { return err }; w := opts.Out; if w == nil { w = os.Stdout }; _, err = fmt.Fprintln(w, out.Text); return err }
 	if ctx == nil { ctx = context.Background() }; ctx, cancel := context.WithCancel(ctx); defer cancel(); in, out := opts.In, opts.Out; if in == nil { in = os.Stdin }; if out == nil { out = os.Stdout }
-	sigCh, inFD, outFD := term.WatchTerminationSignals(ctx), -1, -1; if f, ok := in.(*os.File); ok { inFD = int(f.Fd()); if term.IsTerminal(inFD) { if raw, err := term.EnableRawMode(inFD); err == nil { defer func() { _ = raw.Restore() }() } } }
+	sigCh, modalChild, inFD, outFD := term.WatchTerminationSignals(ctx), os.Getenv("AGY_HUD_MODAL_CHILD") == "1", -1, -1; if f, ok := in.(*os.File); ok { inFD = int(f.Fd()); if !modalChild && term.IsTerminal(inFD) { if raw, err := term.EnableRawMode(inFD); err == nil { defer func() { _ = raw.Restore() }() } } }
 	if f, ok := out.(*os.File); ok { outFD = int(f.Fd()) }; scr := term.NewScreen(out); if err := scr.Enter(true, true, true); err != nil { return err }
 	kittyActive, lastKey := false, ""; defer func() { if kittyActive { _, _ = io.WriteString(out, media.KittyDeleteAllSeq) }; _ = scr.Cleanup() }(); st := NewState(opts); defer st.Close()
 	redraw := func(forceFull bool) {
-		pxW, pxH := 20.0, 40.0; var ws term.WinSize; if outFD >= 0 { ws = term.GetTerminalSize(outFD) }
-		if (ws.XPixel <= 0 || ws.YPixel <= 0) && inFD >= 0 { if iw := term.GetTerminalSize(inFD); iw.XPixel > 0 && iw.YPixel > 0 { ws.XPixel, ws.YPixel = iw.XPixel, iw.YPixel; if ws.Cols <= 0 { ws.Cols = iw.Cols }; if ws.Rows <= 0 { ws.Rows = iw.Rows } } }
+		pxW, pxH, ws := 20.0, 40.0, term.GetTerminalSize(outFD)
+		if !modalChild && (ws.XPixel <= 0 || ws.YPixel <= 0) && inFD >= 0 { if iw := term.GetTerminalSize(inFD); iw.XPixel > 0 && iw.YPixel > 0 { ws.XPixel, ws.YPixel = iw.XPixel, iw.YPixel; if ws.Cols <= 0 { ws.Cols = iw.Cols }; if ws.Rows <= 0 { ws.Rows = iw.Rows } } }
 		if ws.Cols > 0 && ws.Rows > 0 && ws.XPixel > 0 && ws.YPixel > 0 { pxW, pxH = float64(ws.XPixel)/float64(ws.Cols), float64(ws.YPixel)/float64(ws.Rows) }
 		cols, rows := ws.Cols, ws.Rows; if opts.Width > 0 { cols = opts.Width }; if opts.Height > 0 { rows = opts.Height }; if cols <= 0 { cols = 100 }; if rows <= 0 { rows = 28 }; f := RenderFrame(st, cols, rows, pxW, pxH)
 		if f.Overlay.Protocol == "kitty" && f.Overlay.EscapePayload != "" && !forceFull && f.Overlay.PlacementKey == lastKey && kittyActive {

@@ -67,6 +67,10 @@ func TestDashboardAll(t *testing.T) {
 	st.StepEvent(term.InputEvent{Kind: term.EventKey, Key: term.KeyEvent{Code: term.KeyRune, Rune: 'q'}}); if !st.QuitRequested { t.Fatal("q should quit") }
 	var buf bytes.Buffer
 	if err := RunCLI(context.Background(), []string{"--dump-tab", "2", "--session", snap.ConversationID, "--width", "110", "--height", "26"}, Options{Out: &buf}); err != nil || !strings.Contains(buf.String(), "68.4%") || !strings.Contains(buf.String(), "92.00%") { t.Fatalf("RunCLI --dump-tab: %v %q", err, buf.String()) }
+	pr, pw, err := os.Pipe(); if err != nil { t.Fatal(err) }; defer pr.Close()
+	t.Setenv("AGY_HUD_MODAL_CHILD", "1"); t.Setenv("COLUMNS", "88"); t.Setenv("LINES", "24"); buf.Reset()
+	go func() { _, _ = pw.WriteString("2q"); _ = pw.Close() }()
+	if err := Run(context.Background(), Options{SessionID: snap.ConversationID, In: pr, Out: &buf}); err != nil || !strings.Contains(buf.String(), "68.4%") || !strings.Contains(buf.String(), "\x1b[24;1H") || strings.Contains(buf.String(), "\x1b[25;1H") { t.Fatalf("modal child: %v", err) }
 }
 
 func BenchmarkDashboardRenderFrame(b *testing.B) {

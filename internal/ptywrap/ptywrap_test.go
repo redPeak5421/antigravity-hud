@@ -34,6 +34,8 @@ func TestTrackerRouterAndSubmitRules(t *testing.T) {
 	if isP, ctrlOnly, pressOnly, _, _ := matchClipboardPasteInput([]byte{0x16}); !isP || !ctrlOnly || !pressOnly { t.Fatal("ctrl-v paste detect") }
 	if ok, sid, tab := parseDashboardOpenURI("agy-hud://dashboard/open/media?s=c1"); !ok || sid != "c1" || tab != 3 { t.Fatalf("dash uri=%v %s %d", ok, sid, tab) }
 	if ok, sid, tid := parseMediaViewerOpenURI("agy-hud://media/view/att-1?s=c1"); !ok || sid != "c1" || tid != "att-1" { t.Fatalf("media uri=%v %s %s", ok, sid, tid) }
+	ptmp := t.TempDir(); t.Setenv("PLUGIN_ROOT", ptmp); sv := &supervisor{startBin: resolveLiveBin("", "", "")}; if sv.isBinaryUpgraded() { t.Fatal("fresh upgraded") }
+	pb := pluginLiveBinPath(); _ = os.MkdirAll(filepath.Dir(pb), 0o700); _ = os.WriteFile(pb, []byte("#!/bin/sh\necho x\n"), 0o755); if !sv.isBinaryUpgraded() { t.Fatal("plugin appear not detected") }
 }
 
 func TestLivePTYHoverModalScrollbackAndSubmit(t *testing.T) {
@@ -80,6 +82,28 @@ func TestLivePTYHoverModalScrollbackAndSubmit(t *testing.T) {
 	select { case e := <-done: if e != nil { t.Fatalf("Run err: %v", e) }; case <-time.After(5 * time.Second): t.Fatal("Run hang") }
 	outMu.Lock(); final := outBuf.String(); outMu.Unlock()
 	if !strings.Contains(final, SeqSyncBegin) || !strings.Contains(final, SeqSyncEnd) { t.Fatal("missing DEC 2026 sync framing") }
+}
+
+func TestPTYHotBinarySwapDelegation(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" { t.Skip("PTY unsupported") }
+	tmp := t.TempDir(); t.Setenv("PLUGIN_DATA", tmp); t.Setenv("ANTIGRAVITY_APP_DATA_DIR", tmp); t.Setenv("TERM", "xterm-256color"); t.Setenv("NO_COLOR", "")
+	liveBin, actLog := filepath.Join(tmp, "hud-live"), filepath.Join(tmp, "act.log"); _ = os.WriteFile(liveBin, []byte("#!/bin/sh\necho v1\n"), 0o755)
+	hm := core.PtyHitmap{SessionID: "conv-live", WrapID: "w-hot", LineCount: 1, PlainLines: []string{"✦ Gemini │ [◈ Std ▾] │ [≡]"}, StyledLines: []string{"\x1b[38;2;56;189;248m✦ Gemini\x1b[0m │ [◈ Std ▾] │ [≡]"}, Rects: []core.Rect{{X: 11, Y: 0, W: 9, H: 1, ID: "pill.preset", ActionURI: "agy-hud://preset/next?s=conv-live"}, {X: 23, Y: 0, W: 3, H: 1, ID: "pill.dash", ActionURI: "agy-hud://dashboard/open/2?s=conv-live"}, {X: 0, Y: 0, W: 8, H: 1, ID: "pill.img", ActionURI: "agy-hud://media/view/img-7?s=conv-live"}}}
+	_ = core.WriteJSONCompactAtomic(core.PtyHitmapPath("w-hot"), hm); _ = core.WriteJSONCompactAtomic(core.WrapSessionPointerPath("w-hot"), core.LatestSessionPointer{ConversationID: "conv-live", SessionID: "conv-live", UpdatedAt: time.Now().UTC()})
+	inR, inW := io.Pipe(); var outMu sync.Mutex; var outBuf bytes.Buffer; outW := &syncBufWriter{mu: &outMu, buf: &outBuf}
+	waitCnt := func(sub string, want int) { t.Helper(); for dl := time.Now().Add(4 * time.Second); time.Now().Before(dl); time.Sleep(10 * time.Millisecond) { outMu.Lock(); n := strings.Count(outBuf.String(), sub); outMu.Unlock(); if n >= want { return } }; outMu.Lock(); s := outBuf.String(); outMu.Unlock(); t.Fatalf("timeout %dx %q in %q", want, sub, s) }
+	var fbHit atomic.Bool; exe, err := os.Executable(); if err != nil { t.Fatal(err) }; t.Setenv("AGY_PTYWRAP_HELPER", "1"); done := make(chan error, 1)
+	go func() { _, e := Run(context.Background(), Options{AgyBin: exe, Args: []string{"-test.run=^TestPTYChildHelper$"}, WrapID: "w-hot", Stdin: inR, Stdout: outW, Stderr: io.Discard, SkipRawMode: true, SkipDSR: true, Rows: 24, Cols: 100, LiveBinaryPath: liveBin, BinaryWatchInterval: 20 * time.Millisecond, RunDashboardModalWithTab: func(context.Context, string, int, io.Reader, io.Writer) error { fbHit.Store(true); return nil }, RunMediaViewerModal: func(context.Context, string, string, io.Reader, io.Writer) error { fbHit.Store(true); return nil }}); done <- e }()
+	waitCnt("READY", 1)
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in action) printf 'ACT:%%s:%%s\\n' \"$2\" \"$AGY_HUD_WRAP_ID\" > %q;; dashboard) printf 'LIVE_DASH:%%s:%%s:%%s:%%s\\n' \"$AGY_HUD_MODAL_CHILD\" \"$COLUMNS\" \"$LINES\" \"$*\"; read _k; printf 'DASH_END\\n';; media) printf 'LIVE_VIEW:%%s:%%s:%%s:%%s\\n' \"$AGY_HUD_MODAL_CHILD\" \"$COLUMNS\" \"$LINES\" \"$*\"; read _k; printf 'VIEW_END\\n';; esac\n", actLog)
+	_ = os.WriteFile(liveBin, []byte(script), 0o755); fut := time.Now().Add(2 * time.Second); _ = os.Chtimes(liveBin, fut, fut); waitCnt("SIGWINCH", 1)
+	_, _ = io.WriteString(inW, "\x1b[<0;14;10M"); for dl := time.Now().Add(3 * time.Second); time.Now().Before(dl); time.Sleep(10 * time.Millisecond) { if b, err := os.ReadFile(actLog); err == nil && strings.Contains(string(b), "ACT:agy-hud://preset/next?s=conv-live:w-hot") { break } }
+	if b, _ := os.ReadFile(actLog); !strings.Contains(string(b), "ACT:agy-hud://preset/next?s=conv-live:w-hot") { t.Fatalf("action not delegated: %q", string(b)) }; waitCnt("SIGWINCH", 2)
+	_, _ = io.WriteString(inW, "\x1b[<0;24;10M"); waitCnt("LIVE_DASH:1:100:24:dashboard --session conv-live --tab 2", 1); _, _ = io.WriteString(inW, "q\n"); waitCnt("DASH_END", 1); waitCnt("SIGWINCH", 3)
+	_, _ = io.WriteString(inW, "\x1b[<0;3;10M"); waitCnt("LIVE_VIEW:1:100:24:media view --session conv-live --item img-7", 1); _, _ = io.WriteString(inW, "q\n"); waitCnt("VIEW_END", 1); waitCnt("SIGWINCH", 4)
+	_, _ = io.WriteString(inW, "ALIVE\n"); waitCnt("RX:\"ALIVE\\n\"", 1); _, _ = io.WriteString(inW, "EXIT\n"); _ = inW.Close()
+	select { case e := <-done: if e != nil { t.Fatalf("Run err: %v", e) }; case <-time.After(5 * time.Second): t.Fatal("Run hang") }
+	outMu.Lock(); final := outBuf.String(); outMu.Unlock(); if strings.Count(final, "READY") != 1 || fbHit.Load() { t.Fatalf("restarted/fb: ready=%d fb=%v", strings.Count(final, "READY"), fbHit.Load()) }
 }
 
 type syncBufWriter struct { mu *sync.Mutex; buf *bytes.Buffer }

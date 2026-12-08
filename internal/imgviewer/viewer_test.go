@@ -64,6 +64,10 @@ func TestViewerInteractionsProtocolsAndRun(t *testing.T) {
 	var outBuf bytes.Buffer
 	if err := Run(context.Background(), Options{SessionID: "s2", Protocol: "kitty", Width: 100, Height: 26, In: strings.NewReader("q"), Out: &outBuf}); err != nil { t.Fatalf("Run failed: %v", err) }
 	raw := outBuf.String(); if di, ai := strings.LastIndex(raw, media.KittyDeleteAllSeq), strings.LastIndex(raw, term.SeqAltScreenLeave); di < 0 || ai < 0 || di > ai { t.Fatalf("KittyDeleteAllSeq (%d) must precede SeqAltScreenLeave (%d)", di, ai) }
+	pr, pw, err := os.Pipe(); if err != nil { t.Fatal(err) }; defer pr.Close()
+	t.Setenv("AGY_HUD_MODAL_CHILD", "1"); t.Setenv("COLUMNS", "84"); t.Setenv("LINES", "22"); outBuf.Reset()
+	go func() { _, _ = pw.WriteString("+q"); _ = pw.Close() }()
+	if err := Run(context.Background(), Options{SessionID: "s2", Protocol: "halfblock", In: pr, Out: &outBuf}); err != nil || !strings.Contains(outBuf.String(), "150%") || !strings.Contains(outBuf.String(), "\x1b[22;1H") || strings.Contains(outBuf.String(), "\x1b[23;1H") { t.Fatalf("modal child: %v", err) }
 }
 
 func BenchmarkRenderFrame(b *testing.B) {

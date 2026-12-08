@@ -1,7 +1,7 @@
 package dock
 
 import (
-	"bytes"; "context"; "os"; "path/filepath"; "strings"; "testing"; "time"
+	"bytes"; "context"; "fmt"; "io"; "os"; "path/filepath"; "strings"; "sync/atomic"; "testing"; "time"
 	"github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/render"; "github.com/redpeak5421/antigravity-hud/internal/term"
 )
 
@@ -41,6 +41,15 @@ func TestDockAll(t *testing.T) {
 	if err := RunCLI(context.Background(), []string{"--once", "--session", cid, "--width", "120", "--drawer", "git"}, Options{Out: &buf, RenderFunc: render.Render, DrawerRenderFunc: render.RenderDrawer}); err != nil || !strings.Contains(buf.String(), "Git") { t.Fatalf("--once: %v %s", err, buf.String()) }
 	wDir := filepath.Join(tmp, "repo"); _ = os.MkdirAll(filepath.Join(wDir, ".git"), 0o700); _ = os.WriteFile(filepath.Join(wDir, ".git", "HEAD"), []byte("ref: refs/heads/feat/w\n"), 0o600)
 	if wc := NewController(Options{WrapID: "w1", InitialCWD: wDir, Width: 120}); wc.Snapshot().Git.Branch != "feat/w" { t.Fatalf("wrap branch=%q", wc.Snapshot().Git.Branch) }
+	liveBin, pidF := filepath.Join(tmp, "hud-bin"), filepath.Join(core.SessionStateDir(), fmt.Sprintf("dock-%d.pid", os.Getpid()))
+	_ = os.WriteFile(liveBin, []byte("#!/bin/sh\necho v1\n"), 0o755); inR, inW := io.Pipe(); defer inW.Close(); var execd atomic.Value; done := make(chan error, 1)
+	go func() { done <- Run(context.Background(), Options{SessionID: cid, Width: 100, Height: 3, In: inR, Out: io.Discard, LiveBinaryPath: liveBin, BinaryCheckInterval: 15 * time.Millisecond, ExecSelf: func(bin string, argv, envv []string) error { if len(argv) > 0 && len(envv) > 0 { execd.Store(bin) }; return nil }}) }()
+	for dl := time.Now().Add(2 * time.Second); time.Now().Before(dl); time.Sleep(10 * time.Millisecond) { if _, err := os.Stat(pidF); err == nil { break } }
+	if _, err := os.Stat(pidF); err != nil { t.Fatalf("dock pidfile missing: %v", err) }
+	_ = os.WriteFile(liveBin, []byte("not-a-bin"), 0o755); time.Sleep(45 * time.Millisecond); if execd.Load() != nil { t.Fatal("corrupt binary triggered ExecSelf") }
+	_ = os.WriteFile(liveBin, []byte("#!/bin/sh\necho v2-upgraded\n"), 0o755); now := time.Now().Add(2 * time.Second); _ = os.Chtimes(liveBin, now, now)
+	select { case err := <-done: if err != nil || execd.Load() != liveBin { t.Fatalf("hot-reload err=%v execd=%v", err, execd.Load()) }; case <-time.After(3 * time.Second): t.Fatal("dock hot-reload timeout") }
+	if _, err := os.Stat(pidF); !os.IsNotExist(err) { t.Fatal("dock pidfile not removed on exit") }
 }
 
 func BenchmarkDockRenderFrame(b *testing.B) {
