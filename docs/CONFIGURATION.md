@@ -65,6 +65,10 @@ Configuration is resolved from **lowest to highest precedence** across 4 layers 
 | `GITHUB_TOKEN` / `GH_TOKEN` | GitHub API auth | Optional Bearer token sent by `antigravity-hud update` to GitHub or the configured API host to raise rate limits (automatically stripped on cross-origin redirects).<br>可选 GitHub Bearer 令牌，用于提高 `antigravity-hud update` 的 API 速率限制（跨站重定向时自动剥离）。 |
 | `AGY_HUD_FORCE_REBUILD` | Bootstrap rebuild | Set to `1` to force `bin/antigravity-hud` to re-hydrate (installed mode) or recompile `bin/.antigravity-hud-<os>-<arch>` (git-checkout mode).<br>设为 `1` 时强制重新水合或重新编译本机原生二进制。 |
 | `AGY_HUD_DEV_MODE` | Bootstrap mode | Set to `1` to force developer git-checkout build mode (`bin/.antigravity-hud-<os>-<arch>`, never self-replacing `bin/antigravity-hud`).<br>设为 `1` 时强制启用开发者源码构建模式（不替换 `bin/antigravity-hud`）。 |
+| `AGY_HUD_AUTO_INSTALL` | Zero-touch auto-install | Set to `1` to enable `installer.EnsureInstalled()` auto-wiring outside the installed plugin directory (by default, auto-install runs automatically only when invoked from `<PluginInstallDir>` and skips when `uninstalled.marker` is newer than `plugin.json`).<br>设为 `1` 时允许在插件安装目录之外触发 `installer.EnsureInstalled()` 自动安装（默认仅在 `<PluginInstallDir>` 内自动运行，并遵守 `uninstalled.marker`）。 |
+| `AGY_HUD_BIN_LINK_DIR` | CLI `$PATH` symlink dir | Overrides the target directory for the managed `antigravity-hud` symlink created by auto-install/install (default: `~/.local/bin` when in `$PATH` or alongside `agy`, else first user-writable `$PATH` dir under `$HOME`; never overwrites an unrelated regular file).<br>覆盖自动安装/安装创建的 `antigravity-hud` 托管软链接目标目录（默认优先 `~/.local/bin` 或 `$HOME` 下首个可写 `$PATH` 目录，绝不覆盖非 HUD 普通文件）。 |
+| `AGY_HUD_BG_HYDRATE` | Background hydration | Internal marker (`1`) set by `bin/antigravity-hud` when spawning detached non-blocking background hydration during an upgrade over an existing binary, so passive `render`/`hook` calls serve immediately with zero frame drops and atomically swap + broadcast `SIGWINCH` on completion.<br>内部标记（`1`）：覆盖升级已有二进制时由 `bin/antigravity-hud` 派生非阻塞后台水合子进程使用，保证被动 `render`/`hook` 零掉帧并在完成后原子替换与广播 `SIGWINCH`。 |
+| `AGY_HUD_MODAL_CHILD` | Hot-delegated modal child | Internal marker (`1`) set by long-running `antigravity-hud wrap` when hot-delegating `Alt+h` Dashboard or `Alt+i` Image Viewer modals to an upgraded binary on disk; instructs the child modal to read piped stdin without re-enabling raw mode and size from stdout `TIOCGWINSZ` or `COLUMNS`/`LINES`.<br>内部标记（`1`）：长驻 `antigravity-hud wrap` 将 `Alt+h` 控制中心或 `Alt+i` 图片预览弹窗热委派给磁盘新版二进制时设置，指示子进程跳过对管道 stdin 启用 raw 模式并从 stdout `TIOCGWINSZ` 或 `COLUMNS`/`LINES` 获取终端尺寸。 |
 
 ---
 
@@ -298,7 +302,8 @@ Every field under `"colors"` defaults to `""` (inherit from the active `theme`).
 
 ### CLI Commands / 命令行管理
 
-`antigravity-hud config` reads all merged layers and atomically saves mutations (`0600`) to your primary user config file (ignoring transient `AGY_HUD_PRESET`/`AGY_HUD_THEME`/`NO_COLOR` env vars so they never leak into saved JSON):
+`antigravity-hud config` reads all merged layers, atomically saves mutations (`0600`) to your primary user config file (ignoring transient `AGY_HUD_PRESET`/`AGY_HUD_THEME`/`NO_COLOR` env vars so they never leak into saved JSON), and broadcasts `SIGWINCH` (`NotifyActiveSessions`) so running `agy` and `dock` sessions hot-apply `config set`, `config reset`, `preset`, and `theme` changes immediately without restarting `agy` or running `source ~/.zshrc`:  
+`antigravity-hud config` 会读取所有合并层并以 `0600` 权限原子写入主用户配置文件（忽略临时环境变量避免污染保存文件），同时广播 `SIGWINCH`（`NotifyActiveSessions`），使运行中的 `agy` 与 `dock` 会话无需重启或 `source ~/.zshrc` 即可立即热生效：
 
 ```sh
 # List all flattened dot-notation keys and active values (supports --json and --dir <path>)
