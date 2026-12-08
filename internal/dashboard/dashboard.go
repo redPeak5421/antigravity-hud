@@ -1,173 +1,351 @@
 package dashboard
 
 import (
-	"context"
-	"flag"
-	"fmt"
-	"os"
-
-	"github.com/redpeak5421/antigravity-hud/internal/core"
-	"github.com/redpeak5421/antigravity-hud/internal/term"
+	"cmp"; "context"; "encoding/json"; "flag"; "fmt"; "image"; _ "image/gif"; _ "image/jpeg"; _ "image/png"
+	"io"; "net/url"; "os"; "path/filepath"; "slices"; "strconv"; "strings"; "sync"; "time"
+	"github.com/redpeak5421/antigravity-hud/internal/actions"; "github.com/redpeak5421/antigravity-hud/internal/core"
+	"github.com/redpeak5421/antigravity-hud/internal/i18n"; "github.com/redpeak5421/antigravity-hud/internal/media"
+	"github.com/redpeak5421/antigravity-hud/internal/render"; "github.com/redpeak5421/antigravity-hud/internal/telemetry"
+	"github.com/redpeak5421/antigravity-hud/internal/term"; "github.com/redpeak5421/antigravity-hud/internal/width"
 )
 
-// DumpTab renders a single deterministic snapshot of tab (1..4) without opening a TTY.
-func DumpTab(opts Options, tab int, width, height int) (core.RenderOutput, error) {
-	if tab < 1 || tab > 4 {
-		return core.RenderOutput{}, fmt.Errorf("dashboard: invalid --dump-tab %d (expected 1..4)", tab)
+const TabSwarmSessions, TabContextXRay, TabGitMedia, TabThemeStudio = 1, 2, 3, 4
+
+type (
+	SessionEntry struct { ConversationID, Title, Model, AgentState, ProjectDir string; ContextPct float64; StepCount, SwarmWorkers int; UpdatedAt time.Time }
+	ToggleItem   struct { Key, Label string; Get func(*core.Config) bool; Set func(*core.Config, bool) }
+	Options      struct { SessionID string; InitialTab, DumpTab, Width, Height int; Snapshot *core.HudSnapshot; RenderPreviewFunc func(*core.HudSnapshot) core.RenderOutput; ThumbnailRenderFunc func(path string, cols, rows int) string; SaveConfigFunc func(core.Config) error; ActionDeps actions.ActionDeps; In io.Reader; Out io.Writer }
+	MediaEntry   struct { Kind, ID, Name, Path, Mime, Source string; Width, Height, EstTokens int; Bytes int64 }
+	State        struct { Opts Options; Dispatcher *actions.Dispatcher; ActiveTab int; SessionID string; Snap *core.HudSnapshot; Sessions []SessionEntry; Cursor, ScrollOffset, SelectedMedia int; MediaZoomOpen, QuitRequested bool; HoveredID, StatusBanner string; LastOutput core.RenderOutput; lastBodyRows, lastBodyMax, lastTogglesStartRow int; fb frameBuilder }
+	dashPalette  struct { accent, muted, ok, warn, orange, crit, border, tabAct, hover, swatch string }
+	rowSpan      struct { s, e, col, r0, r1 int }
+	frameBuilder struct { buf, out []byte; rows []rowSpan; rects []core.Rect; lineOff [][2]int; cur int }
+	thumbEntry   struct { path string; modUnix, size int64; cols, rows int; lines []string }
+)
+
+func mkT(k, l string, ptr func(*core.Config) *bool) ToggleItem { return ToggleItem{k, l, func(c *core.Config) bool { return *ptr(c) }, func(c *core.Config, v bool) { *ptr(c) = v }} }
+
+var (
+	StudioToggles = []ToggleItem{
+		mkT("showModel", "Model & Provider Badge", func(c *core.Config) *bool { return &c.Display.ShowModel }), mkT("showEffort", "Reasoning Effort Level", func(c *core.Config) *bool { return &c.Display.ShowEffort }), mkT("showProject", "Workspace Project Path", func(c *core.Config) *bool { return &c.Display.ShowProject }), mkT("git.enabled", "Git Branch & Porcelain Status", func(c *core.Config) *bool { return &c.Git.Enabled }),
+		mkT("git.showFileStats", "Git Line Diff (+Added/-Deleted)", func(c *core.Config) *bool { return &c.Git.ShowFileStats }), mkT("showContextBar", "Context Window Progress Meter", func(c *core.Config) *bool { return &c.Display.ShowContextBar }), mkT("showTokenBreakdown", "Input / Cache / Output Breakdown", func(c *core.Config) *bool { return &c.Display.ShowTokenBreakdown }), mkT("showCompactionForecast", "Auto-Compaction Turn Forecaster", func(c *core.Config) *bool { return &c.Display.ShowCompactionForecast }),
+		mkT("showQuota", "Account Quota Meter", func(c *core.Config) *bool { return &c.Display.ShowQuota }), mkT("showResetTimer", "Quota Reset Countdown", func(c *core.Config) *bool { return &c.Display.ShowResetTimer }), mkT("showCost", "Session USD Cost", func(c *core.Config) *bool { return &c.Display.ShowCost }), mkT("showSpeed", "Token/s Velocity", func(c *core.Config) *bool { return &c.Display.ShowSpeed }),
+		mkT("showSparkline", "Braille Velocity Sparkline", func(c *core.Config) *bool { return &c.Display.ShowSparkline }), mkT("showTools", "Active Tool Execution Pill", func(c *core.Config) *bool { return &c.Display.ShowTools }), mkT("showSwarm", "Swarm & Subagent Roster Pill", func(c *core.Config) *bool { return &c.Display.ShowSwarm }), mkT("showTodos", "UpdateSteps Checklist Pill", func(c *core.Config) *bool { return &c.Display.ShowTodos }),
+		mkT("showMedia", "Pre-Send Media [×] Tray", func(c *core.Config) *bool { return &c.Display.ShowMedia }), mkT("showClipboard", "OS Clipboard Image Detector", func(c *core.Config) *bool { return &c.Display.ShowClipboard }), mkT("showCheckpoints", "Git Shadow Checkpoints (/undo)", func(c *core.Config) *bool { return &c.Display.ShowCheckpoints }), mkT("showStash", "Parked Draft Stashes (/stash)", func(c *core.Config) *bool { return &c.Display.ShowStash }),
+		mkT("showPorts", "Listening Localhost Ports", func(c *core.Config) *bool { return &c.Display.ShowPorts }), mkT("showPresetPill", "Interactive [◈ Preset ▾] Control", func(c *core.Config) *bool { return &c.Display.ShowPresetPill }), mkT("osc8Links", "OSC 8 IDE & Repo Hyperlinks", func(c *core.Config) *bool { return &c.OSC8Links }), mkT("osc8Actions", "In-TUI agy-hud:// OSC 8 Actions", func(c *core.Config) *bool { return &c.OSC8Actions }),
 	}
-	opts.DumpTab = tab
-	if width <= 0 {
-		width = opts.Width
+	spaces256, dashes256, blocks64, shades64 = strings.Repeat(" ", 256), strings.Repeat("─", 256), strings.Repeat("█", 64), strings.Repeat("░", 64)
+	u8Str                                    = func() (t [256]string) { for i := range 256 { t[i] = strconv.Itoa(i) }; return }()
+	barSamples                               = map[core.BarStyle]string{core.BarStyleBlock: "█████░░░", core.BarStyleDot: "●●●●●···", core.BarStyleBraille: "⣿⣿⣿⣿⣿⣄░░", core.BarStyleASCII: "#####---"}
+	palMap                                   = map[string]dashPalette{
+		"antigravity": {"\x1b[38;2;56;189;248m", "\x1b[38;2;148;163;184m", "\x1b[38;2;52;211;153m", "\x1b[38;2;251;191;36m", "\x1b[38;2;249;115;22m", "\x1b[38;2;244;63;94m", "\x1b[38;2;100;116;139m", "\x1b[1;38;2;56;189;248m\x1b[4m", "\x1b[1;38;2;125;211;252m\x1b[4m", "\x1b[38;2;56;189;248m█\x1b[38;2;52;211;153m█\x1b[38;2;251;191;36m█\x1b[0m"},
+		"grok-neon":   {"\x1b[38;2;0;245;212m", "\x1b[38;2;148;163;184m", "\x1b[38;2;52;211;153m", "\x1b[38;2;251;191;36m", "\x1b[38;2;249;115;22m", "\x1b[38;2;244;63;94m", "\x1b[38;2;0;180;216m", "\x1b[1;38;2;0;245;212m\x1b[4m", "\x1b[1;38;2;56;189;248m\x1b[4m", "\x1b[38;2;0;245;212m█\x1b[38;2;249;115;22m█\x1b[38;2;244;63;94m█\x1b[0m"},
+		"catppuccin":  {"\x1b[38;2;203;166;247m", "\x1b[38;2;166;173;200m", "\x1b[38;2;166;227;161m", "\x1b[38;2;249;226;175m", "\x1b[38;2;250;179;135m", "\x1b[38;2;243;139;168m", "\x1b[38;2;137;180;250m", "\x1b[1;38;2;203;166;247m\x1b[4m", "\x1b[1;38;2;137;180;250m\x1b[4m", "\x1b[38;2;203;166;247m█\x1b[38;2;166;227;161m█\x1b[38;2;249;226;175m█\x1b[0m"},
+		"tokyo-night": {"\x1b[38;2;122;162;247m", "\x1b[38;2;169;177;214m", "\x1b[38;2;158;206;106m", "\x1b[38;2;224;175;104m", "\x1b[38;2;255;158;100m", "\x1b[38;2;247;118;142m", "\x1b[38;2;86;95;137m", "\x1b[1;38;2;122;162;247m\x1b[4m", "\x1b[1;38;2;125;207;255m\x1b[4m", "\x1b[38;2;122;162;247m█\x1b[38;2;187;154;247m█\x1b[38;2;158;206;106m█\x1b[0m"},
+		"nord":        {"\x1b[38;2;136;192;208m", "\x1b[38;2;165;177;194m", "\x1b[38;2;163;190;140m", "\x1b[38;2;235;203;139m", "\x1b[38;2;208;135;112m", "\x1b[38;2;191;97;106m", "\x1b[38;2;129;161;193m", "\x1b[1;38;2;136;192;208m\x1b[4m", "\x1b[1;38;2;143;188;187m\x1b[4m", "\x1b[38;2;136;192;208m█\x1b[38;2;129;161;193m█\x1b[38;2;163;190;140m█\x1b[0m"},
+		"gruvbox":     {"\x1b[38;2;250;189;47m", "\x1b[38;2;189;174;147m", "\x1b[38;2;184;187;38m", "\x1b[38;2;250;189;47m", "\x1b[38;2;254;128;25m", "\x1b[38;2;251;73;52m", "\x1b[38;2;146;131;116m", "\x1b[1;38;2;250;189;47m\x1b[4m", "\x1b[1;38;2;254;128;25m\x1b[4m", "\x1b[38;2;250;189;47m█\x1b[38;2;184;187;38m█\x1b[38;2;254;128;25m█\x1b[0m"},
+		"light":       {"\x1b[38;2;2;132;199m", "\x1b[38;2;100;116;139m", "\x1b[38;2;5;150;105m", "\x1b[38;2;217;119;6m", "\x1b[38;2;234;88;12m", "\x1b[38;2;225;29;72m", "\x1b[38;2;100;116;139m", "\x1b[1;38;2;2;132;199m\x1b[4m", "\x1b[1;38;2;3;105;161m\x1b[4m", "\x1b[38;2;2;132;199m█\x1b[38;2;5;150;105m█\x1b[38;2;217;119;6m█\x1b[0m"},
+		"zen-mono":    {"\x1b[1m", "\x1b[2m", "\x1b[37m", "\x1b[1m", "\x1b[1m", "\x1b[1;31m", "\x1b[2m", "\x1b[1m\x1b[4m", "\x1b[1m\x1b[4m", "███"},
 	}
-	if width <= 0 {
-		width = 120
+	thumbMu sync.RWMutex; thumbCache [8]thumbEntry; thumbNext int
+)
+
+func NewState(opts Options) *State { tab := opts.InitialTab; if opts.DumpTab >= 1 && opts.DumpTab <= 4 { tab = opts.DumpTab }; if tab < 1 || tab > 4 { tab = TabSwarmSessions }; sid := actions.ResolveSessionID(""); if e := strings.TrimSpace(opts.SessionID); e != "" { sid = core.SanitizeID(e) }; s := &State{Opts: opts, Dispatcher: actions.NewDispatcher(opts.ActionDeps), ActiveTab: tab, SessionID: sid}; s.Reload(); return s }
+func (s *State) Reload() { if s.Opts.Snapshot != nil { cp := *s.Opts.Snapshot; s.Snap = &cp; if s.Snap.ConversationID != "" { s.SessionID = s.Snap.ConversationID }; if core.IsEphemeralSessionID(s.SessionID) { s.Snap.Swarm, s.Snap.SessionMedia = core.SwarmSummary{}, nil } } else { s.Snap = loadDashboardSnapshot(s.SessionID) }; enrichSwarmFromDisk(s.SessionID, s.Snap); s.Sessions = discoverLocalSessions(s.SessionID, s.Snap); s.clampCursor() }
+func (s *State) effectiveLanguage() string { if e := firstStr(os.Getenv("AGY_HUD_LANG"), os.Getenv("AGY_HUD_LANGUAGE")); e != "" { return core.NormalizeLanguage(e) }; if s == nil || s.Snap == nil { return "en" }; if s.Opts.Snapshot != nil { return core.NormalizeLanguage(firstStr(s.Snap.UI.ActiveLanguage, s.Snap.Config.Language)) }; return telemetry.ResolveEffectiveLanguage(s.Snap.Config.Language, s.Snap.UI) }
+func (s *State) catalog() i18n.Catalog { return i18n.Lookup(s.effectiveLanguage()) }
+func (s *State) MediaEntries() []MediaEntry {
+	if s == nil || s.Snap == nil { return nil }; out, seenP, seenID := make([]MediaEntry, 0, len(s.Snap.StagedMedia)), make(map[string]struct{}), make(map[string]struct{})
+	for i, it := range s.Snap.StagedMedia {
+		id, name, pKey := firstStr(it.ID, strconv.Itoa(it.Index), strconv.Itoa(i+1)), firstStr(it.Name, filepath.Base(it.Path), it.ID), ""
+		if it.Path != "" { pKey = filepath.Clean(it.Path); if ev, e := filepath.EvalSymlinks(pKey); e == nil && ev != "" { pKey = filepath.Clean(ev) }; if _, d := seenP[pKey]; d { continue } }
+		if _, d := seenID[id]; d { continue }; if pKey != "" { seenP[pKey] = struct{}{} }; seenID[id] = struct{}{}
+		src, kind := strings.ToLower(strings.TrimSpace(it.Source)), "staged"; if src == "pasted" || src == "clipboard" { kind = "pasted" }
+		out = append(out, MediaEntry{kind, id, name, it.Path, it.Mime, firstStr(it.Source, "staged"), it.Width, it.Height, it.EstTokens, it.Bytes})
 	}
-	if height <= 0 {
-		height = opts.Height
+	if len(out) == 0 { s.SelectedMedia = 0 } else { s.SelectedMedia = min(max(0, s.SelectedMedia), len(out)-1) }; return out
+}
+func (s *State) clampMediaSelection() { if n := len(s.MediaEntries()); n == 0 { s.SelectedMedia, s.MediaZoomOpen = 0, false } else { s.SelectedMedia = min(max(0, s.SelectedMedia), n-1) } }
+func (s *State) clampCursor() {
+	maxI := 1; switch s.ActiveTab { case TabSwarmSessions: if s.Snap != nil { n := len(s.Snap.Swarm.Workers); if n == 0 && s.Snap.Status != nil { n = len(s.Snap.Status.Subagents) }; maxI = max(1, n) }; case TabContextXRay: if s.Snap != nil { maxI = max(1, len(s.Snap.Transcript.TopTokenHogs)) }; case TabGitMedia: if s.Snap != nil { maxI = max(1, len(s.MediaEntries())+len(s.Snap.Checkpoints)+len(s.Snap.Git.ModifiedPaths)) }; s.clampMediaSelection(); case TabThemeStudio: maxI = max(1, len(StudioToggles)) }
+	s.Cursor = min(max(0, s.Cursor), maxI-1); maxScr := 64; if s.lastBodyRows > 0 && s.lastBodyMax > 0 { maxScr = max(0, s.lastBodyRows-s.lastBodyMax) }; s.ScrollOffset = min(max(0, s.ScrollOffset), maxScr)
+}
+func (s *State) persistStudioConfig() error {
+	if s.Snap == nil { return nil }; s.Snap.Config.Language = core.NormalizeLanguage(s.Snap.Config.Language); cfg := s.Snap.Config
+	var err error; if s.Opts.SaveConfigFunc != nil { err = s.Opts.SaveConfigFunc(cfg) } else { err = core.WriteJSONAtomic(core.PrimaryUserConfigPath(), cfg) }; if err != nil { return err }
+	sp, ui := core.SessionStatePath(s.SessionID), s.Snap.UI; if s.Opts.Snapshot == nil { ui, _ = core.ReadJSONOptional(sp, s.Snap.UI) }
+	ui.ConversationID, ui.ActivePreset, ui.ActiveTheme, ui.ActiveLanguage, ui.UpdatedAt = s.SessionID, cfg.Preset, cfg.Theme, cfg.Language, time.Now().UTC(); if s.Opts.Snapshot == nil { _ = core.WriteJSONAtomic(sp, ui) }; s.Snap.UI = ui; return nil
+}
+func (s *State) SaveConfig() error { if err := s.persistStudioConfig(); err != nil { return err }; s.StatusBanner = fmt.Sprintf(s.catalog().BannerSavedConfigFmt, filepath.Base(core.PrimaryUserConfigPath())); return nil }
+func (s *State) HitTest(x, y int) *core.Rect { var best *core.Rect; for i, bestA := len(s.LastOutput.Rects)-1, int(^uint(0)>>1); i >= 0; i-- { if r := s.LastOutput.Rects[i]; r.Contains(x, y) && (best == nil || r.W*r.H < bestA) { cp := r; best, bestA = &cp, r.W*r.H } }; return best }
+func (s *State) setTab(t int) { s.ActiveTab, s.MediaZoomOpen, s.Cursor, s.ScrollOffset, s.lastBodyRows, s.lastBodyMax, s.lastTogglesStartRow = min(4, max(1, t)), false, 0, 0, 0, 0, 0; s.clampCursor() }
+func (s *State) StepEvent(ev term.InputEvent) bool {
+	if ev.Kind == term.EventMouse {
+		switch m := ev.Mouse; m.Action {
+		case term.MouseActionMotion: id := ""; if h := s.HitTest(m.X, m.Y); h != nil { id = h.ID }; if id != s.HoveredID { s.HoveredID = id; return true }
+		case term.MouseActionPress: if h := s.HitTest(m.X, m.Y); h != nil { u := h.ActionURI; if (m.Button == term.MouseButtonRight || m.Shift) && h.RightURI != "" { u = h.RightURI }; return s.executeDashboardURI(u) }
+		case term.MouseActionWheelUp: if s.ActiveTab == TabGitMedia && s.MediaZoomOpen { return s.executeDashboardURI("dash://media/prev") }; if s.ActiveTab == TabGitMedia && s.SelectedMedia > 0 { s.SelectedMedia-- }; if s.ScrollOffset > 0 { s.ScrollOffset-- }; if s.Cursor > 0 { s.Cursor-- }; return true
+		case term.MouseActionWheelDown: if s.ActiveTab == TabGitMedia && s.MediaZoomOpen { return s.executeDashboardURI("dash://media/next") }; if s.ActiveTab == TabGitMedia { if e := s.MediaEntries(); s.SelectedMedia < len(e)-1 { s.SelectedMedia++ } }; s.ScrollOffset++; s.Cursor++; s.clampCursor(); return true
+		}
+		return false
 	}
-	if height <= 0 {
-		height = 30
+	if ev.Kind != term.EventKey { return false }; k := ev.Key
+	if s.ActiveTab == TabGitMedia && s.MediaZoomOpen {
+		switch k.Code { case term.KeyCtrlC: s.QuitRequested = true; return false; case term.KeyEsc, term.KeyEnter, term.KeySpace: s.MediaZoomOpen = false; return true; case term.KeyLeft, term.KeyUp: return s.executeDashboardURI("dash://media/prev"); case term.KeyRight, term.KeyDown: return s.executeDashboardURI("dash://media/next"); case term.KeyDelete, term.KeyBackspace: return s.deleteMediaAt(s.SelectedMedia); case term.KeyTab: s.setTab((s.ActiveTab % 4) + 1); return true; case term.KeyShiftTab: s.setTab(((s.ActiveTab + 2) % 4) + 1); return true; case term.KeyRune: switch k.Rune { case 'q', 'v', 'z': s.MediaZoomOpen = false; return true; case 'k', 'h', '[': return s.executeDashboardURI("dash://media/prev"); case 'j', 'l', ']': return s.executeDashboardURI("dash://media/next"); case 'x', 'd': return s.deleteMediaAt(s.SelectedMedia); case '1', '2', '3', '4': s.setTab(int(k.Rune - '0')); return true; case 'g': return s.executeDashboardURI("dash://studio/lang/" + core.NextLanguage(s.effectiveLanguage())) } }
+		return false
 	}
-	st := NewState(opts)
-	return RenderFrame(st, width, height), nil
+	switch k.Code {
+	case term.KeyCtrlC, term.KeyEsc: s.QuitRequested = true; return false; case term.KeyTab: s.setTab((s.ActiveTab % 4) + 1); return true; case term.KeyShiftTab: s.setTab(((s.ActiveTab + 2) % 4) + 1); return true; case term.KeyUp: return s.stepVertical(-1); case term.KeyDown: return s.stepVertical(1)
+	case term.KeyLeft: if s.ActiveTab > 1 { s.setTab(s.ActiveTab - 1); return true }; case term.KeyRight: if s.ActiveTab < 4 { s.setTab(s.ActiveTab + 1); return true }; case term.KeySpace, term.KeyEnter: return s.activateKeyboardSelection(); case term.KeyDelete, term.KeyBackspace: if s.ActiveTab == TabGitMedia { return s.deleteMediaAt(s.SelectedMedia) }
+	case term.KeyRune:
+		switch k.Rune { case 'q': s.QuitRequested = true; return false; case '1', '2', '3', '4': s.setTab(int(k.Rune - '0')); return true; case 'k': return s.stepVertical(-1); case 'j': return s.stepVertical(1); case 'h': if k.Alt { s.QuitRequested = true; return false }; if s.ActiveTab > 1 { s.setTab(s.ActiveTab - 1); return true }; case 'l': if s.ActiveTab < 4 { s.setTab(s.ActiveTab + 1); return true }; case 'v', 'z': if s.ActiveTab == TabGitMedia && len(s.MediaEntries()) > 0 { s.clampMediaSelection(); s.MediaZoomOpen = true; return true }; case 'p': s.Snap.Config = core.ApplyPreset(s.Snap.Config, core.NextPreset(s.Snap.Config.Preset)); _ = s.SaveConfig(); return true; case 't': s.Snap.Config.Theme = core.NextTheme(s.Snap.Config.Theme); _ = s.SaveConfig(); return true; case 'g': return s.executeDashboardURI("dash://studio/lang/" + core.NextLanguage(s.effectiveLanguage())); case 'c': if s.ActiveTab == TabGitMedia { return s.executeDashboardURI("agy-hud://clip/clear?s=" + url.QueryEscape(s.SessionID)) }; case 'x', 'd': if s.ActiveTab == TabGitMedia { return s.deleteMediaAt(s.SelectedMedia) }; case 'X': if s.ActiveTab == TabGitMedia { return s.clearAllMedia() }; case 'u': if len(s.Snap.Checkpoints) > 0 { return s.executeDashboardURI(fmt.Sprintf("agy-hud://checkpoint/undo/%d?s=%s", s.Snap.Checkpoints[len(s.Snap.Checkpoints)-1].Turn, url.QueryEscape(s.SessionID))) } }
+	}
+	return false
+}
+func (s *State) stepVertical(delta int) bool {
+	if delta == 0 { return false }
+	switch s.ActiveTab {
+	case TabGitMedia: if delta < 0 { if s.SelectedMedia > 0 { s.SelectedMedia-- }; if s.Cursor > 0 { s.Cursor-- } } else { if e := s.MediaEntries(); s.SelectedMedia < len(e)-1 { s.SelectedMedia++ }; s.Cursor++ }
+	case TabThemeStudio: maxScr, lastIdx, startR := 64, max(0, len(StudioToggles)-1), s.lastTogglesStartRow; if s.lastBodyRows > 0 && s.lastBodyMax > 0 { maxScr = max(0, s.lastBodyRows-s.lastBodyMax) }; if startR <= 0 { startR = 11 }; if delta > 0 { if s.Cursor < lastIdx { s.Cursor++; if s.lastBodyMax > 0 { if fr := startR + s.Cursor/2; fr >= s.ScrollOffset+s.lastBodyMax { s.ScrollOffset = min(maxScr, fr-s.lastBodyMax+1) } } } else if s.ScrollOffset < maxScr { s.ScrollOffset++ } } else { if s.Cursor == lastIdx && s.ScrollOffset > 0 && s.lastBodyMax > 0 { if minS := max(0, startR+lastIdx/2-s.lastBodyMax+1); s.ScrollOffset > minS { s.ScrollOffset--; s.clampCursor(); return true } }; if s.Cursor > 0 { s.Cursor--; if s.lastBodyMax > 0 { if fr := startR + s.Cursor/2; fr < s.ScrollOffset { s.ScrollOffset = fr } } } else if s.ScrollOffset > 0 { s.ScrollOffset-- } }
+	default: if delta < 0 { if s.Cursor > 0 { s.Cursor-- } else if s.ScrollOffset > 0 { s.ScrollOffset-- } } else { prev := s.Cursor; s.Cursor++; s.clampCursor(); if s.Cursor == prev && s.lastBodyRows > s.lastBodyMax && s.lastBodyMax > 0 { s.ScrollOffset++ } }
+	}
+	s.clampCursor(); return true
+}
+func (s *State) activateKeyboardSelection() bool { switch s.ActiveTab { case TabSwarmSessions: if s.Snap != nil && s.Cursor >= 0 && s.Cursor < len(s.Snap.Swarm.Workers) && s.Snap.Swarm.Workers[s.Cursor].ConversationID != "" { return s.executeDashboardURI("dash://session/select/" + s.Snap.Swarm.Workers[s.Cursor].ConversationID) }; case TabGitMedia: if len(s.MediaEntries()) > 0 { s.clampMediaSelection(); s.MediaZoomOpen = true; return true }; case TabThemeStudio: if len(StudioToggles) > 0 { return s.executeDashboardURI("dash://studio/toggle/" + StudioToggles[s.Cursor%len(StudioToggles)].Key) } }; return false }
+func (s *State) deleteMediaAt(idx int) bool {
+	entries := s.MediaEntries(); if len(entries) == 0 { s.MediaZoomOpen = false; return false }; entry := entries[min(max(0, idx), len(entries)-1)]
+	res, err := s.Dispatcher.Dispatch("agy-hud://stage/rm/" + url.PathEscape(entry.ID) + "?s=" + url.QueryEscape(s.SessionID)); if err != nil { s.StatusBanner = fmt.Sprintf(s.catalog().BannerActionErrorFmt, err.Error()); return true }; if res.Toast != "" { s.StatusBanner = res.Toast }
+	if s.Opts.Snapshot == nil { s.Reload() } else { kept := s.Snap.StagedMedia[:0]; for i, it := range s.Snap.StagedMedia { if firstStr(it.ID, strconv.Itoa(it.Index), strconv.Itoa(i+1)) != entry.ID && (entry.Path == "" || it.Path != entry.Path) { kept = append(kept, it) } }; s.Snap.StagedMedia = kept }
+	s.clampCursor(); s.clampMediaSelection(); return true
+}
+func (s *State) clearAllMedia() bool {
+	if len(s.MediaEntries()) == 0 { s.MediaZoomOpen = false; return false }
+	res, err := s.Dispatcher.Dispatch("agy-hud://stage/clear?s=" + url.QueryEscape(s.SessionID)); cat := s.catalog()
+	if err != nil { s.StatusBanner = fmt.Sprintf(cat.BannerActionErrorFmt, err.Error()) } else if res.Toast != "" { s.StatusBanner = res.Toast } else { s.StatusBanner = cat.BtnClearAll }
+	if s.Opts.Snapshot == nil { s.Reload() } else { kept := make([]core.StagedMediaItem, 0); for _, it := range s.Snap.StagedMedia { if it.Pinned { kept = append(kept, it) } }; s.Snap.StagedMedia = kept }
+	s.SelectedMedia, s.MediaZoomOpen = 0, false; s.clampCursor(); s.clampMediaSelection(); return true
+}
+func (s *State) executeDashboardURI(uri string) bool {
+	if uri == "" { return false }
+	if rest, ok := strings.CutPrefix(uri, "dash://"); ok {
+		p := strings.Split(rest, "/")
+		switch p[0] {
+		case "quit": s.QuitRequested = true; return false; case "refresh": s.Opts.Snapshot = nil; s.Reload(); s.StatusBanner = s.catalog().BannerRefreshed; return true; case "tab": if len(p) > 1 { if n, e := strconv.Atoi(p[1]); e == nil { s.setTab(n); return true } }; case "session": if len(p) >= 3 && p[1] == "select" { s.SessionID, s.Opts.Snapshot, s.MediaZoomOpen = core.SanitizeID(p[2]), nil, false; s.Reload(); s.StatusBanner = fmt.Sprintf(s.catalog().BannerInspectingSessionFmt, s.SessionID); return true }
+		case "media": if len(p) < 2 { return false }; e := s.MediaEntries(); switch p[1] { case "select": if len(p) >= 3 { if i, er := strconv.Atoi(p[2]); er == nil { s.SelectedMedia = i; s.clampMediaSelection(); return true } }; case "zoom": if len(p) >= 3 && len(e) > 0 { if i, er := strconv.Atoi(p[2]); er == nil { s.SelectedMedia = i; s.clampMediaSelection(); s.MediaZoomOpen = true; return true } }; case "zoom_selected": if len(e) > 0 { s.clampMediaSelection(); s.MediaZoomOpen = true; return true }; case "zoom_close": s.MediaZoomOpen = false; return true; case "prev": if len(e) > 0 { s.clampMediaSelection(); s.SelectedMedia = (s.SelectedMedia - 1 + len(e)) % len(e); return true }; case "next": if len(e) > 0 { s.clampMediaSelection(); s.SelectedMedia = (s.SelectedMedia + 1) % len(e); return true }; case "delete": if len(p) >= 3 { if i, er := strconv.Atoi(p[2]); er == nil { return s.deleteMediaAt(i) } }; case "delete_selected": return s.deleteMediaAt(s.SelectedMedia); case "clear_all": return s.clearAllMedia() }
+		case "studio": if len(p) < 2 || s.Snap == nil { return false }; if p[1] == "reset" { s.Snap.Config = core.DefaultConfig(); s.Snap.UI.ActiveLanguage = s.Snap.Config.Language; if err := s.persistStudioConfig(); err != nil { s.StatusBanner = fmt.Sprintf(s.catalog().BannerActionErrorFmt, err.Error()); return true }; s.StatusBanner = s.catalog().BannerResetConfig; return true }; if len(p) < 3 { return false }; val := p[2]; switch p[1] { case "preset": s.Snap.Config = core.ApplyPreset(s.Snap.Config, core.NormalizePreset(val)); _ = s.SaveConfig(); return true; case "theme": s.Snap.Config.Theme = val; _ = s.SaveConfig(); return true; case "lang", "language": code := core.NormalizeLanguage(val); s.Snap.Config.Language, s.Snap.UI.ActiveLanguage = code, code; cat := i18n.Lookup(code); if err := s.persistStudioConfig(); err != nil { s.StatusBanner = fmt.Sprintf(cat.BannerActionErrorFmt, err.Error()); return true }; s.StatusBanner = fmt.Sprintf(cat.BannerLanguageChangedFmt, i18n.LanguageByCode(code).NativeName); return true; case "icon": s.Snap.Config.IconMode = core.IconMode(val); _ = s.SaveConfig(); return true; case "bar": s.Snap.Config.Display.BarStyle = core.BarStyle(val); _ = s.SaveConfig(); return true; case "toggle": for i, t := range StudioToggles { if t.Key == val { s.Cursor = i; t.Set(&s.Snap.Config, !t.Get(&s.Snap.Config)); _ = s.SaveConfig(); return true } } }
+		}
+		return false
+	}
+	res, err := s.Dispatcher.Dispatch(uri); if err != nil { s.StatusBanner = fmt.Sprintf(s.catalog().BannerActionErrorFmt, err.Error()); return true }; if res.Toast != "" { s.StatusBanner = res.Toast }
+	if s.Opts.Snapshot == nil { s.Reload() } else { if res.ActivePreset != "" { s.Snap.Config = core.ApplyPreset(s.Snap.Config, res.ActivePreset) }; if res.ActiveTheme != "" { s.Snap.Config.Theme = res.ActiveTheme }; if res.ActiveLanguage != "" { s.Snap.Config.Language, s.Snap.UI.ActiveLanguage = res.ActiveLanguage, res.ActiveLanguage }; if strings.Contains(uri, "stage/") { if st, e := media.ListStaged(s.SessionID); e == nil { s.Snap.StagedMedia = st } }; s.clampCursor(); s.clampMediaSelection() }
+	return true
 }
 
-// Run launches the fullscreen mouse + keyboard 4-Tab Command Center (or prints a
-// deterministic snapshot when opts.DumpTab is 1..4).
+func loadDashboardSnapshot(cid string) *core.HudSnapshot {
+	snap := core.HudSnapshot{GeneratedAt: time.Now().UTC(), ConversationID: cid, SessionID: cid, Config: core.DefaultConfig()}
+	_ = core.ReadJSONSafe(core.SnapshotCachePath(cid), &snap); if snap.ConversationID == "" { snap.ConversationID = cid }; if snap.SessionID == "" { snap.SessionID = cid }; if snap.Config.Preset == "" && snap.Config.Theme == "" { snap.Config = core.DefaultConfig() }
+	if uc, ok := core.ReadJSONOptional(core.PrimaryUserConfigPath(), snap.Config); ok { snap.Config = uc }; if ui, ok := core.ReadJSONOptional(core.SessionStatePath(cid), snap.UI); ok { snap.UI = ui; if ui.ActivePreset != "" { snap.Config = core.ApplyPreset(snap.Config, ui.ActivePreset) }; if ui.ActiveTheme != "" { snap.Config.Theme = ui.ActiveTheme } }
+	snap.SessionMedia = nil; if st, err := media.ListStaged(cid); err == nil { snap.StagedMedia = st } else { snap.StagedMedia = nil }; if core.IsEphemeralSessionID(cid) { snap.ConversationID, snap.SessionID, snap.Swarm, snap.SessionMedia = cid, cid, core.SwarmSummary{}, nil }
+	if snap.Config.Display.ShowClipboard { if clip, ok := core.ReadJSONOptional(core.ClipboardCachePath(), core.ClipboardMedia{}); ok { snap.Clipboard = &clip } } else { snap.Clipboard = nil }; if !snap.Config.Display.ShowRecentScreenshots { snap.RecentScreenshot = nil }
+	if raw, err := os.ReadFile(core.CheckpointsLogPath(cid)); err == nil && len(raw) > 0 { for _, ln := range strings.Split(strings.TrimSpace(string(raw)), "\n") { var cp core.CheckpointEntry; if json.Unmarshal([]byte(strings.TrimSpace(ln)), &cp) == nil { snap.Checkpoints = append(snap.Checkpoints, cp) } } }
+	if raw, ok := core.ReadJSONOptional(core.StashesIndexPath(), json.RawMessage(nil)); ok && len(raw) > 0 { if strings.HasPrefix(strings.TrimSpace(string(raw)), "[") { _ = json.Unmarshal(raw, &snap.Stashes) } else { var env struct{ Stashes []core.StashEntry `json:"stashes"` }; _ = json.Unmarshal(raw, &env); snap.Stashes = env.Stashes } }
+	return &snap
+}
+func enrichSwarmFromDisk(cid string, snap *core.HudSnapshot) { if snap == nil { return }; if core.IsEphemeralSessionID(cid) { snap.Swarm = core.SwarmSummary{}; return }; if live := telemetry.ReadSwarmSummary(cid); live.Active { snap.Swarm = live; return }; if _, err := os.Stat(filepath.Join(core.SwarmDir(cid), "members.json")); err == nil { snap.Swarm = core.SwarmSummary{}; return }; if len(snap.Swarm.Workers) > 0 { kept := snap.Swarm.Workers[:0]; for _, w := range snap.Swarm.Workers { if !strings.EqualFold(strings.TrimSpace(w.State), "killed") { kept = append(kept, w) } }; snap.Swarm.Workers = kept; if len(kept) == 0 { snap.Swarm = core.SwarmSummary{} } } }
+func enrichSessionSwarmCount(id string, ent *SessionEntry) { if ent == nil || core.IsEphemeralSessionID(id) { if ent != nil { ent.SwarmWorkers = 0 }; return }; if sw := telemetry.ReadSwarmSummary(id); sw.Active { ent.SwarmWorkers = len(sw.Workers); if ent.AgentState == "" || ent.AgentState == "idle" { if sw.WorkingCount > 0 { ent.AgentState = "working" } else if sw.WaitingCount > 0 { ent.AgentState = "waiting" } }; return }; if _, err := os.Stat(filepath.Join(core.SwarmDir(id), "members.json")); err == nil { ent.SwarmWorkers = 0 } }
+func discoverLocalSessions(activeID string, activeSnap *core.HudSnapshot) []SessionEntry {
+	byID := make(map[string]SessionEntry)
+	if entries, err := os.ReadDir(core.SessionStateDir()); err == nil { for _, e := range entries { if n := e.Name(); strings.HasPrefix(n, "snapshot-") && strings.HasSuffix(n, ".json") { var sn core.HudSnapshot; if core.ReadJSONSafe(filepath.Join(core.SessionStateDir(), n), &sn) == nil { if id := firstStr(sn.ConversationID, sn.SessionID); !core.IsEphemeralSessionID(id) { ent := snapshotToSessionEntry(id, &sn); enrichSessionSwarmCount(id, &ent); byID[id] = ent } } } } }
+	if entries, err := os.ReadDir(core.BrainRootDir()); err == nil { for _, e := range entries { if id := e.Name(); e.IsDir() && !strings.HasPrefix(id, ".") && !core.IsEphemeralSessionID(id) { if _, ok := byID[id]; ok { continue }; info, err := os.Stat(core.TranscriptPath(id)); if err != nil { if info, err = e.Info(); err != nil { continue } }; sw, st := telemetry.ReadSwarmSummary(id), "idle"; if sw.WorkingCount > 0 { st = "working" } else if sw.WaitingCount > 0 { st = "waiting" }; byID[id] = SessionEntry{ConversationID: id, Title: shortID(id), Model: "Antigravity", AgentState: st, SwarmWorkers: len(sw.Workers), UpdatedAt: info.ModTime()} } } }
+	if activeSnap != nil && activeID != "" { if !core.IsEphemeralSessionID(activeID) { ent := snapshotToSessionEntry(activeID, activeSnap); enrichSessionSwarmCount(activeID, &ent); byID[activeID] = ent } else if len(byID) == 0 && activeSnap.Status != nil { ent := snapshotToSessionEntry(activeID, activeSnap); ent.SwarmWorkers = 0; byID[activeID] = ent } }
+	out := make([]SessionEntry, 0, len(byID)); for _, v := range byID { out = append(out, v) }
+	slices.SortFunc(out, func(a, b SessionEntry) int { if (a.ConversationID == activeID) != (b.ConversationID == activeID) { if a.ConversationID == activeID { return -1 }; return 1 }; if c := cmp.Compare(b.UpdatedAt.UnixNano(), a.UpdatedAt.UnixNano()); c != 0 { return c }; return cmp.Compare(a.ConversationID, b.ConversationID) }); return out[:min(16, len(out))]
+}
+func snapshotToSessionEntry(id string, sn *core.HudSnapshot) SessionEntry {
+	ent := SessionEntry{ConversationID: id, Title: shortID(id), Model: "Antigravity", AgentState: "idle", ProjectDir: sn.Git.RepoRoot, StepCount: sn.Transcript.StepCount, UpdatedAt: sn.GeneratedAt}; if ent.UpdatedAt.IsZero() { ent.UpdatedAt = time.Now().UTC() }
+	if st := sn.Status; st != nil { if st.ConversationTitle != "" { ent.Title = st.ConversationTitle }; if st.Model != nil && st.Model.DisplayName != "" { ent.Model = st.Model.DisplayName }; if st.AgentState != "" { ent.AgentState = st.AgentState }; if p := st.EffectiveProjectDir(); p != "" { ent.ProjectDir = p }; if st.ContextWindow != nil && st.ContextWindow.UsedPercentage != nil { ent.ContextPct = *st.ContextWindow.UsedPercentage } }
+	if !core.IsEphemeralSessionID(id) { for _, w := range sn.Swarm.Workers { if !strings.EqualFold(strings.TrimSpace(w.State), "killed") { ent.SwarmWorkers++ } } }; return ent
+}
+func DumpTab(opts Options, tab, w, h int) (core.RenderOutput, error) { if tab < 1 || tab > 4 { return core.RenderOutput{}, fmt.Errorf("dashboard: invalid --dump-tab %d (expected 1..4)", tab) }; opts.DumpTab = tab; if w <= 0 { w = opts.Width; if w <= 0 { w = 120 } }; if h <= 0 { h = opts.Height; if h <= 0 { h = 30 } }; return RenderFrame(NewState(opts), w, h), nil }
 func Run(ctx context.Context, opts Options) error {
-	if opts.DumpTab >= 1 && opts.DumpTab <= 4 {
-		out, err := DumpTab(opts, opts.DumpTab, opts.Width, opts.Height)
-		if err != nil {
-			return err
-		}
-		w := opts.Out
-		if w == nil {
-			w = os.Stdout
-		}
-		_, err = fmt.Fprintln(w, out.Text)
-		return err
-	}
+	if opts.DumpTab >= 1 && opts.DumpTab <= 4 { out, err := DumpTab(opts, opts.DumpTab, opts.Width, opts.Height); if err != nil { return err }; w := opts.Out; if w == nil { w = os.Stdout }; _, err = fmt.Fprintln(w, out.Text); return err }
+	in, out := opts.In, opts.Out; if in == nil { in = os.Stdin }; if out == nil { out = os.Stdout }; ctx, cancel := context.WithCancel(ctx); defer cancel(); sigCh := term.WatchTerminationSignals(ctx)
+	if f, ok := in.(*os.File); ok && term.IsTerminal(int(f.Fd())) { if raw, err := term.EnableRawMode(int(f.Fd())); err == nil { defer func() { _ = raw.Restore() }() } }
+	outFD := -1; if f, ok := out.(*os.File); ok { outFD = int(f.Fd()) }; scr := term.NewScreen(out); if err := scr.Enter(true, true, true); err != nil { return err }; defer func() { _ = scr.Cleanup() }()
+	st := NewState(opts); redraw := func() { cols, rows := max(100, opts.Width), max(28, opts.Height); if opts.Width > 0 && opts.Height > 0 { cols, rows = opts.Width, opts.Height } else if outFD >= 0 { ws := term.GetTerminalSize(outFD); cols, rows = ws.Cols, ws.Rows; if opts.Width > 0 { cols = opts.Width }; if opts.Height > 0 { rows = opts.Height } }; _ = scr.RenderLinesSync(RenderFrame(st, cols, rows).Lines, cols, rows) }
+	redraw(); inCh, resCh := term.StartInputReader(ctx, in), term.WatchResize(ctx); wCh, _ := term.WatchPaths(ctx, core.SessionStateDir(), core.StagedMediaDir(st.SessionID), core.PrimaryUserConfigPath())
+	for { select { case <-ctx.Done(): return nil; case <-sigCh: return nil; case <-resCh: redraw(); case _, ok := <-wCh: if !ok { wCh = nil; continue }; if opts.Snapshot == nil { st.Reload(); redraw() }; case ev, ok := <-inCh: if !ok { return nil }; dirty := st.StepEvent(ev); if st.QuitRequested { return nil }; if dirty { redraw() } } }
+}
+func RunCLI(ctx context.Context, args []string, base Options) error { fs := flag.NewFlagSet("dashboard", flag.ContinueOnError); dt, tb, sid, w, h := fs.Int("dump-tab", base.DumpTab, ""), fs.Int("tab", base.InitialTab, ""), fs.String("session", base.SessionID, ""), fs.Int("width", base.Width, ""), fs.Int("height", base.Height, ""); if err := fs.Parse(args); err != nil { return err }; base.DumpTab, base.InitialTab, base.SessionID, base.Width, base.Height = *dt, *tb, *sid, *w, *h; return Run(ctx, base) }
 
-	in := opts.In
-	if in == nil {
-		in = os.Stdin
-	}
-	out := opts.Out
-	if out == nil {
-		out = os.Stdout
-	}
+func (fb *frameBuilder) reset()                { fb.buf, fb.out, fb.rows, fb.rects, fb.lineOff, fb.cur = fb.buf[:0], fb.out[:0], fb.rows[:0], fb.rects[:0], fb.lineOff[:0], -1 }
+func (fb *frameBuilder) addRow() int           { if fb.cur >= 0 { fb.rows[fb.cur].e, fb.rows[fb.cur].r1 = len(fb.buf), len(fb.rects) }; fb.cur = len(fb.rows); fb.rows = append(fb.rows, rowSpan{s: len(fb.buf), r0: len(fb.rects)}); return fb.cur }
+func (fb *frameBuilder) finishBody()           { if fb.cur >= 0 { fb.rows[fb.cur].e, fb.rows[fb.cur].r1 = len(fb.buf), len(fb.rects); fb.cur = -1 } }
+func (fb *frameBuilder) col() int              { return fb.rows[fb.cur].col }
+func (fb *frameBuilder) raw(s string)          { fb.buf = append(fb.buf, s...) }
+func (fb *frameBuilder) text(s string)         { fb.buf = append(fb.buf, s...); fb.rows[fb.cur].col += visW(s) }
+func (fb *frameBuilder) textW(s string, w int) { fb.buf = append(fb.buf, s...); fb.rows[fb.cur].col += w }
+func (fb *frameBuilder) sp(n int)              { if n <= 0 { return }; if n <= len(spaces256) { fb.buf = append(fb.buf, spaces256[:n]...) } else { for range n { fb.buf = append(fb.buf, ' ') } }; fb.rows[fb.cur].col += n }
+func (fb *frameBuilder) styled(st, s string)   { fb.buf = append(fb.buf, st...); fb.buf = append(fb.buf, s...); fb.buf = append(fb.buf, term.SeqResetSGR...); fb.rows[fb.cur].col += visW(s) }
+func (fb *frameBuilder) intS(v int)            { b0 := len(fb.buf); fb.buf = strconv.AppendInt(fb.buf, int64(v), 10); fb.rows[fb.cur].col += len(fb.buf) - b0 }
+func (fb *frameBuilder) fit(s string, c int)   { if c <= 0 { return }; if w := visW(s); w <= c { fb.buf = append(fb.buf, s...); fb.rows[fb.cur].col += w; fb.sp(c - w); return }; t := width.Truncate(s, c, "…"); w := visW(t); fb.buf = append(fb.buf, t...); fb.rows[fb.cur].col += w; fb.sp(c - w) }
+func (fb *frameBuilder) pad(s string, c int)   { if c <= 0 { return }; if w := visW(s); w <= c { fb.buf = append(fb.buf, s...); fb.rows[fb.cur].col += w; fb.sp(c - w); return }; fb.text(term.PadRightANSI(s, c)) }
+func (fb *frameBuilder) trunc(s string, c int) { if c <= 0 { return }; if w := visW(s); w <= c { fb.buf = append(fb.buf, s...); fb.rows[fb.cur].col += w; return }; t := width.Truncate(s, c, "…"); fb.buf = append(fb.buf, t...); fb.rows[fb.cur].col += visW(t) }
+func (fb *frameBuilder) meter(pct float64, w int) { f := int(min(100, max(0, pct)) / 100.0 * float64(w)); rem := max(0, w-f); if f <= 64 && rem <= 64 { fb.buf = append(fb.buf, blocks64[:f*3]...); fb.buf = append(fb.buf, shades64[:rem*3]...) } else { for range f { fb.buf = append(fb.buf, "█"...) }; for range rem { fb.buf = append(fb.buf, "░"...) } }; fb.rows[fb.cur].col += f + rem }
+func (fb *frameBuilder) btn(id, st, lbl, uri, rURI, tip string) { w := visW(lbl); if uri != "" && w > 0 { fb.rects = append(fb.rects, core.Rect{X: fb.rows[fb.cur].col, W: w, H: 1, ID: id, ActionURI: uri, RightURI: rURI, Tooltip: tip}) }; if st != "" { fb.buf = append(fb.buf, st...); fb.buf = append(fb.buf, lbl...); fb.buf = append(fb.buf, term.SeqResetSGR...) } else { fb.buf = append(fb.buf, lbl...) }; fb.rows[fb.cur].col += w }
+func (fb *frameBuilder) btnRaw(id, styled, uri, rURI, tip string) { w := visW(styled); if uri != "" && w > 0 { fb.rects = append(fb.rects, core.Rect{X: fb.rows[fb.cur].col, W: w, H: 1, ID: id, ActionURI: uri, RightURI: rURI, Tooltip: tip}) }; fb.buf = append(fb.buf, styled...); fb.rows[fb.cur].col += w }
+func (fb *frameBuilder) clipCol(b0, r0, targetW int) { r := &fb.rows[fb.cur]; for k := r0; k < len(fb.rects); k++ { if fb.rects[k].X >= targetW { fb.rects[k].W = 0 } else if fb.rects[k].X+fb.rects[k].W > targetW { fb.rects[k].W = targetW - fb.rects[k].X } }; if r.col <= targetW { fb.sp(targetW - r.col) } else { fb.buf = append(fb.buf[:b0], term.PadRightANSI(string(fb.buf[b0:]), targetW)...); r.col = targetW } }
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+func getPal(name string) dashPalette { if p, ok := palMap[strings.ToLower(strings.TrimSpace(name))]; ok { return p }; return palMap["antigravity"] }
+func repSpaces(n int) string         { if n <= 0 { return "" }; if n <= len(spaces256) { return spaces256[:n] }; return strings.Repeat(" ", n) }
+func repDashes(n int) string         { if n <= 0 { return "" }; if n <= 256 { return dashes256[:n*3] }; return strings.Repeat("─", n) }
+func visW(s string) int {
+	w := 0; for i, n := 0, len(s); i < n; { c := s[i]; if uint8(c-0x20) < 0x5f { w++; i++; continue }; if c == '\x1b' { if i+1 < n && s[i+1] == '[' { j := i + 2; for j < n && uint8(s[j]-0x40) > 0x3e { j++ }; i = min(n, j+1); continue }; return term.VisibleWidth(s) }; if c >= 0xC2 && c <= 0xDF && i+1 < n { if r := rune(c&0x1F)<<6 | rune(s[i+1]&0x3F); r < 0x0300 || (r >= 0x0370 && r < 0x1100) { w++; i += 2; continue }; return term.VisibleWidth(s) }; if c >= 0xE1 && c <= 0xEF && c != 0xED && i+2 < n { r := rune(c&0x0F)<<12 | rune(s[i+1]&0x3F)<<6 | rune(s[i+2]&0x3F); if i+4 < n && s[i+3] == 0xEF && s[i+4] == 0xB8 { return term.VisibleWidth(s) }; if (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3040 && r <= 0x33BF) || (r >= 0xAC00 && r <= 0xD7A3) { w += 2; i += 3; continue }; if (r >= 0x2500 && r <= 0x25FC) || (r >= 0x2010 && r <= 0x2319) || (r >= 0x2800 && r <= 0x28FF) || r == 0x2726 || r == 0x2715 || r == 0x2713 || r == 0x2610 || r == 0x2611 || r == 0x26A0 { w++; i += 3; continue }; return term.VisibleWidth(s) }; if c == 0xF0 && i+3 < n && s[i+1] == 0x9F && (i+4 >= n || s[i+4] < 0x80) { w += 2; i += 4; continue }; return term.VisibleWidth(s) }; return w
+}
+func truncCell(s string, c int) string              { if c <= 0 { return "" }; if visW(s) <= c { return s }; return width.Truncate(s, c, "…") }
+func padCell(s string, c int) string                { if c <= 0 { return "" }; if w := visW(s); w <= c { return s + repSpaces(c-w) }; return term.PadRightANSI(s, c) }
+func locState(cat *i18n.Catalog, raw string) string { switch strings.ToLower(strings.TrimSpace(raw)) { case "working", "running": return cat.StateWorking; case "waiting": return cat.StateWaiting; case "done", "completed": return cat.StateDone; default: return strings.TrimSpace(raw) } }
+func dashURI(cid, suf string) string                { sep := "?"; if strings.Contains(suf, "?") { sep = "&" }; return "agy-hud://" + suf + sep + "s=" + url.QueryEscape(cid) }
+func brailleSpark(vals []int) string                { runes, mv := []rune("⣀⣄⣤⣦⣶⣷⣿"), 1; for _, v := range vals { if v > mv { mv = v } }; var b strings.Builder; b.Grow(len(vals) * 3); for _, v := range vals { b.WriteRune(runes[max(0, v)*(len(runes)-1)/mv]) }; return b.String() }
+func fmtBytes(b int64) string                       { if b >= 1<<20 { return fmt.Sprintf("%.1fMB", float64(b)/float64(1<<20)) }; if b >= 1<<10 { return fmt.Sprintf("%.0fKB", float64(b)/float64(1<<10)) }; return strconv.FormatInt(b, 10) + "B" }
+func shortID(id string) string                      { if len(id) > 12 { return id[:12] }; return id }
+func firstStr(vals ...string) string                { for _, v := range vals { if t := strings.TrimSpace(v); t != "" { return t } }; return "" }
 
-	// Register termination signals BEFORE enabling raw mode or alternate screen!
-	sigCh := term.WatchTerminationSignals(ctx)
-
-	if f, ok := in.(*os.File); ok {
-		inFD := int(f.Fd())
-		if term.IsTerminal(inFD) {
-			if raw, err := term.EnableRawMode(inFD); err == nil {
-				defer func() { _ = raw.Restore() }()
-			}
-		}
-	}
-
-	outFD := -1
-	if f, ok := out.(*os.File); ok {
-		outFD = int(f.Fd())
-	}
-
-	scr := term.NewScreen(out)
-	if err := scr.Enter(true, true, true); err != nil {
-		return err
-	}
-	defer func() { _ = scr.Cleanup() }()
-
-	st := NewState(opts)
-
-	getViewport := func() (int, int) {
-		if opts.Width > 0 && opts.Height > 0 {
-			return opts.Width, opts.Height
-		}
-		if outFD >= 0 {
-			ws := term.GetTerminalSize(outFD)
-			w, h := ws.Cols, ws.Rows
-			if opts.Width > 0 {
-				w = opts.Width
-			}
-			if opts.Height > 0 {
-				h = opts.Height
-			}
-			return w, h
-		}
-		return max(100, opts.Width), max(28, opts.Height)
-	}
-
-	redraw := func() {
-		cols, rows := getViewport()
-		frame := RenderFrame(st, cols, rows)
-		_ = scr.RenderLinesSync(frame.Lines, cols, rows)
-	}
-	redraw()
-
-	inputCh := term.StartInputReader(ctx, in)
-	resizeCh := term.WatchResize(ctx)
-	watchPaths := []string{
-		core.SessionStateDir(),
-		core.StagedMediaDir(st.SessionID),
-		core.PrimaryUserConfigPath(),
-	}
-	watchCh, _ := term.WatchPaths(ctx, watchPaths...)
-
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-sigCh:
-			return nil
-		case <-resizeCh:
-			redraw()
-		case _, ok := <-watchCh:
-			if !ok {
-				watchCh = nil
-				continue
-			}
-			if opts.Snapshot == nil {
-				st.Reload()
-				redraw()
-			}
-		case ev, ok := <-inputCh:
-			if !ok {
-				return nil
-			}
-			dirty := st.StepEvent(ev)
-			if st.QuitRequested {
-				return nil
-			}
-			if dirty {
-				redraw()
-			}
-		}
-	}
+func RenderFrame(state *State, cols, height int) core.RenderOutput {
+	if state == nil { state = NewState(Options{}) }; if cols < 60 { cols = 100 }; if height < 14 { height = 28 }; if state.Snap == nil { state.Reload() }
+	cat := state.catalog(); pal, innerW, fb, rects := getPal(state.Snap.Config.Theme), cols-4, &state.fb, make([]core.Rect, 0, 32); fb.reset()
+	if cap(fb.buf) < cols*height*2 { fb.buf = make([]byte, 0, cols*height*2) }; if cap(fb.out) < cols*height*3 { fb.out = make([]byte, 0, cols*height*3) }
+	emitRaw := func(fn func()) { if len(fb.lineOff) > 0 { fb.out = append(fb.out, '\n') }; s := len(fb.out); fn(); fb.lineOff = append(fb.lineOff, [2]int{s, len(fb.out)}) }
+	emitRow := func(idx int) { y, rs := len(fb.lineOff), fb.rows[idx]; emitRaw(func() { fb.out = append(append(append(fb.out, pal.border...), "│ "...), term.SeqResetSGR...); if rs.col <= innerW { fb.out = append(fb.out, fb.buf[rs.s:rs.e]...); if pad := innerW - rs.col; pad > 0 { fb.out = append(fb.out, repSpaces(pad)...) } } else { fb.out = append(fb.out, term.PadRightANSI(string(fb.buf[rs.s:rs.e]), innerW)...) }; fb.out = append(append(append(fb.out, pal.border...), " │"...), term.SeqResetSGR...) }); for k := rs.r0; k < rs.r1; k++ { r := fb.rects[k]; if r.ActionURI == "" || r.W <= 0 || r.X >= innerW { continue }; if r.X+r.W > innerW { r.W = innerW - r.X }; if r.W > 0 { r.X += 2; r.Y = y; rects = append(rects, r) } } }
+	title := " ✦ " + cat.DashTitle + " "; tw := visW(title); if tw > cols-4 { title = " " + truncCell("✦ "+cat.DashTitle, cols-6) + " "; tw = visW(title) }
+	emitRaw(func() { fb.out = append(append(append(append(append(append(append(fb.out, pal.border...), "┌"...), pal.accent...), title...), pal.border...), repDashes(max(0, cols-2-tw))...), "┐"+term.SeqResetSGR...) })
+	tabIdx, tabs := fb.addRow(), [4][2]string{{cat.DashTab1Full, cat.DashTab1Short}, {cat.DashTab2Full, cat.DashTab2Short}, {cat.DashTab3Full, cat.DashTab3Short}, {cat.DashTab4Full, cat.DashTab4Short}}
+	totW := 3 + visW(cat.BtnRefresh) + 5 + visW(cat.BtnQuit); for _, td := range tabs { totW += visW(td[0]) + 3 }; compact := totW > innerW
+	for i, td := range tabs { st, is := pal.muted, strconv.Itoa(i+1); if state.ActiveTab == i+1 { st = pal.tabAct }; lbl := " " + td[0] + " "; if compact { lbl = td[1] }; fb.btn("tab:"+is, st, lbl, "dash://tab/"+is, "", fmt.Sprintf(cat.DrawerSwitchTipFmt, td[0])); fb.textW(" ", 1) }
+	refL, quitL := "[🔄 "+cat.BtnRefresh+"]", "[✕ "+cat.BtnQuit+"]"; if compact { refL, quitL = "[↻]", "[✕]" }; if sp := innerW - fb.col() - (visW(refL) + 1 + visW(quitL)); sp > 0 { fb.sp(sp) }
+	fb.btn("btn:refresh", pal.ok, refL, "dash://refresh", "", cat.DashRefreshTip); fb.textW(" ", 1); fb.btn("btn:quit", pal.crit, quitL, "dash://quit", "", cat.DashQuitTip)
+	fb.finishBody(); emitRow(tabIdx); emitRaw(func() { fb.out = append(append(append(append(fb.out, pal.border...), "├"...), repDashes(cols-2)...), "┤"+term.SeqResetSGR...) })
+	bodyMax, inLB, bodyStart := max(6, height-5), state.ActiveTab == TabGitMedia && state.MediaZoomOpen, len(fb.rows)
+	switch { case inLB: renderTabLightbox(fb, state, innerW, bodyMax, pal, &cat); case state.ActiveTab == TabSwarmSessions: renderTab1(fb, state, innerW, pal, &cat); case state.ActiveTab == TabContextXRay: renderTab2(fb, state, innerW, pal, &cat); case state.ActiveTab == TabGitMedia: renderTab3(fb, state, innerW, pal, &cat); default: renderTab4(fb, state, innerW, pal, &cat) }
+	fb.finishBody(); bodyCount := len(fb.rows) - bodyStart; state.lastBodyRows, state.lastBodyMax = bodyCount, bodyMax
+	off := 0; if !inLB { off = min(max(0, state.ScrollOffset), max(0, bodyCount-bodyMax)); state.ScrollOffset = off }; for i := off; i < min(bodyCount, off+bodyMax); i++ { emitRow(bodyStart + i) }
+	for len(fb.lineOff) < height-2 { emitRaw(func() { fb.out = append(append(append(append(append(fb.out, pal.border...), "│ "+term.SeqResetSGR...), repSpaces(innerW)...), pal.border...), " │"+term.SeqResetSGR...) }) }
+	helpIdx := fb.addRow(); if b := firstStr(state.StatusBanner, state.Snap.UI.ToastMessage); b != "" { fb.styled(pal.ok, "✓ "+b); fb.textW("  │  ", 5) }
+	fh := cat.DashFooterHelp; if inLB { fh = cat.DashLightboxFooterHelp } else if state.ActiveTab == TabGitMedia { fh = cat.DashTab3FooterHelp }
+	fb.styled(pal.muted, fh); fb.finishBody(); emitRow(helpIdx); emitRaw(func() { fb.out = append(append(append(append(fb.out, pal.border...), "└"...), repDashes(cols-2)...), "┘"+term.SeqResetSGR...) })
+	fullText := string(fb.out); lines := make([]string, len(fb.lineOff)); for i, se := range fb.lineOff { lines[i] = fullText[se[0]:se[1]] }
+	if state.HoveredID != "" { mod := false; for _, r := range rects { if r.ID != state.HoveredID || r.ActionURI == "" { continue }; for dy := range max(1, r.H) { if ry := r.Y + dy; ry >= 0 && ry < len(lines) { hp := pal.hover; if strings.Contains(lines[ry], "▀") && strings.Contains(lines[ry], "\x1b[38;2;") { hp = "\x1b[4m" }; lines[ry] = term.HighlightCellSpan(lines[ry], r.X, r.W, hp); mod = true } } }; if mod { fullText = strings.Join(lines, "\n") } }
+	state.LastOutput = core.RenderOutput{Lines: lines, Text: fullText, Rects: rects, Width: cols}; return state.LastOutput
 }
 
-// RunCLI parses `antigravity-hud dashboard` flags (`--dump-tab <1..4>`, `--tab <1..4>`,
-// `--session <id>`, `--width <cols>`, `--height <rows>`) and executes Run.
-func RunCLI(ctx context.Context, args []string, base Options) error {
-	fs := flag.NewFlagSet("dashboard", flag.ContinueOnError)
-	dumpTab := fs.Int("dump-tab", base.DumpTab, "Render tab 1..4 to stdout and exit")
-	tab := fs.Int("tab", base.InitialTab, "Initial tab 1..4")
-	session := fs.String("session", base.SessionID, "Conversation/session ID")
-	width := fs.Int("width", base.Width, "Viewport width override")
-	height := fs.Int("height", base.Height, "Viewport height override")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
+func renderTab1(fb *frameBuilder, st *State, innerW int, pal dashPalette, cat *i18n.Catalog) {
+	sn, sw, compact, wCnt, wtCnt, dCnt := st.Snap, st.Snap.Swarm, innerW < 96, st.Snap.Swarm.WorkingCount, st.Snap.Swarm.WaitingCount, st.Snap.Swarm.DoneCount
+	if len(sw.Workers) == 0 && sn.Status != nil { for _, sa := range sn.Status.Subagents { switch strings.ToLower(strings.TrimSpace(sa.Status)) { case "working", "running": wCnt++; case "done", "completed": dCnt++; default: wtCnt++ } } }
+	var hdr strings.Builder; hdr.WriteString("▸ " + cat.Tab1LocalAgents + ": " + shortID(firstStr(st.SessionID, sn.ConversationID, "default")))
+	if sn.Status != nil { if t := strings.TrimSpace(sn.Status.ConversationTitle); t != "" { hdr.WriteString(" · " + t) }; if sn.Status.Model != nil && strings.TrimSpace(sn.Status.Model.DisplayName) != "" { hdr.WriteString(" · " + strings.TrimSpace(sn.Status.Model.DisplayName)) }; if s := strings.TrimSpace(sn.Status.AgentState); s != "" { hdr.WriteString(" · " + locState(cat, s)) }; if sn.Status.ContextWindow != nil && sn.Status.ContextWindow.UsedPercentage != nil { hdr.WriteString(" · " + cat.LabelCtx + " " + strconv.FormatFloat(*sn.Status.ContextWindow.UsedPercentage, 'f', 0, 64) + "%") } }
+	if sn.Transcript.StepCount > 0 { hdr.WriteString(" · " + cat.LabelSteps + " " + strconv.Itoa(sn.Transcript.StepCount)) }
+	fb.addRow(); fb.raw(pal.accent); fb.trunc(hdr.String(), innerW); fb.raw(term.SeqResetSGR); fb.addRow()
+	fb.addRow(); fb.raw(pal.accent); fb.trunc(fmt.Sprintf("▸ %s: %s (%d %s · %d %s · %d %s)", cat.Tab1SwarmHeader, firstStr(sw.Title, cat.Tab1LocalAgents), wCnt, cat.StateWorking, wtCnt, cat.StateWaiting, dCnt, cat.StateDone), innerW); fb.raw(term.SeqResetSGR)
+	if sw.Goal != "" { fb.addRow(); fb.raw(pal.muted); fb.textW("  ", 2); fb.trunc(cat.Tab1GoalLabel+": "+sw.Goal, max(12, innerW-2)); fb.raw(term.SeqResetSGR) }
+	stIcon := func(s string) (string, string) { switch strings.ToLower(strings.TrimSpace(s)) { case "working", "running": return pal.warn, "⟳"; case "waiting": return pal.muted, "◌"; default: return pal.ok, "●" } }
+	if len(sw.Workers) == 0 && sn.Status != nil && len(sn.Status.Subagents) > 0 { nw, swW := 18, 10; if compact { nw, swW = 14, 8 }; for i, sa := range sn.Status.Subagents { fb.addRow(); if i == st.Cursor { fb.styled(pal.accent, "▶ ") } else { fb.textW("  ", 2) }; sc, si := stIcon(sa.Status); fb.styled(sc, si); fb.textW(" ", 1); fb.fit(sa.Name, nw); fb.textW("  ", 2); fb.fit(locState(cat, sa.Status), swW); fb.textW("  ", 2); fb.trunc(sa.Model, max(8, innerW-fb.col())) } } else if len(sw.Workers) == 0 { fb.addRow(); fb.raw(pal.muted); fb.textW("  ", 2); fb.trunc(cat.Tab1NoSwarmWorkers, max(12, innerW-2)); fb.raw(term.SeqResetSGR) } else { insL := "[" + cat.BtnInspect + "]"; insW, nw, swW, mw := visW(insL), 18, 9, 16; if compact { nw, swW, mw = 14, 8, 12 }; for i, w := range sw.Workers { fb.addRow(); if i == st.Cursor { fb.styled(pal.accent, "▶ ") } else { fb.textW("  ", 2) }; sc, si := stIcon(w.State); fb.styled(sc, si); fb.textW(" ", 1); fb.fit(w.Name, nw); fb.textW("  ", 2); fb.fit(locState(cat, w.State), swW); fb.textW("  ", 2); fb.fit(w.Model, mw); fb.textW("  ", 2); tb := innerW - fb.col() - 1; if w.ConversationID != "" { tb -= insW + 1; if tb > 4 { fb.fit(w.Task, tb); fb.textW(" ", 1) } else { fb.clipCol(fb.rows[fb.cur].s, fb.rows[fb.cur].r0, max(12, innerW-insW-2)); fb.textW(" ", 1) }; fb.btn("swarm:worker:"+strconv.Itoa(i), pal.accent, insL, "dash://session/select/"+w.ConversationID, "", cat.BtnInspect+" "+w.Name) } else if tb > 4 { fb.fit(w.Task, tb) } } }
+	if len(sw.RecentMessages) > 0 { fb.addRow(); fb.addRow(); fb.raw(pal.accent); fb.trunc(fmt.Sprintf("▸ %s (%s #%d)", cat.Tab1BoardFeedHeader, cat.Tab1HeadLabel, sw.RecentBoardSeq), innerW); fb.raw(term.SeqResetSGR); aw := 16; if compact { aw = 12 }; for _, m := range sw.RecentMessages { fb.addRow(); fb.textW("  ", 2); fb.raw(pal.muted); fb.textW("#", 1); fb.intS(m.Seq); fb.raw(term.SeqResetSGR); fb.textW(" @", 2); fb.fit(m.Agent, aw); fb.textW(" ", 1); fb.trunc(strings.ReplaceAll(m.Text, "\n", " "), max(12, innerW-fb.col())) } }
+}
 
-	base.DumpTab = *dumpTab
-	base.InitialTab = *tab
-	base.SessionID = *session
-	base.Width = *width
-	base.Height = *height
-	return Run(ctx, base)
+func renderTab2(fb *frameBuilder, st *State, innerW int, pal dashPalette, cat *i18n.Catalog) {
+	sn, inT, outT, cR, cC, maxT, pct := st.Snap, 0, 0, 0, 0, 200000, 0.0
+	if sn.Status != nil && sn.Status.ContextWindow != nil { cw := sn.Status.ContextWindow; inT, outT = cw.TotalInputTokens, cw.TotalOutputTokens; if cw.ContextWindowSize > 0 { maxT = cw.ContextWindowSize }; if cw.UsedPercentage != nil { pct = *cw.UsedPercentage } else { pct = float64(inT+outT) * 100 / float64(maxT) }; if cw.CurrentUsage != nil { cR, cC = cw.CurrentUsage.CacheReadInputTokens, cw.CurrentUsage.CacheCreationInputTokens } }
+	fb.addRow(); fb.styled(pal.accent, "▸ "+cat.Tab2ContextHeader+" "); fb.btn("xray:copy", pal.ok, "[📋 "+cat.BtnCopyDiagnostics+"]", dashURI(st.SessionID, fmt.Sprintf("copy?text=Context+%.1f%%25+(%d/%d+tokens)", pct, inT+outT, maxT)), "", cat.Tab2CopyReportTip)
+	pCol := pal.ok; if pct >= 90 { pCol = pal.crit } else if pct >= 80 { pCol = pal.orange } else if pct >= 60 { pCol = pal.warn }
+	lw, ubW, bW, tot := max(visW(cat.Tab2Utilization)+1, visW(cat.Tab2FreshInput)+1, visW(cat.Tab2CacheRead)+1, visW(cat.Tab2ModelOutput)+1), 28, 20, float64(max(1, inT+cR+cC+outT)); if innerW < 96 { ubW, bW = 18, 14 }
+	fb.addRow(); fb.textW("  ", 2); fb.pad(cat.Tab2Utilization+":", lw); fb.textW("  ", 2); fb.raw(pCol); fb.meter(pct, ubW); fb.text(fmt.Sprintf("  %5.1f%%", pct)); fb.raw(term.SeqResetSGR); fb.textW("  (", 3); fb.intS(inT + outT); fb.textW(" / ", 3); fb.intS(maxT); fb.textW(" ", 1); fb.text(cat.UnitTokens); fb.textW(")", 1)
+	fb.addRow(); fb.textW("  ", 2); fb.pad(cat.Tab2FreshInput+":", lw); fb.textW("  ", 2); fb.raw(pal.accent); fb.meter(float64(inT)*100/tot, bW); fb.raw(term.SeqResetSGR); fb.text(fmt.Sprintf("  %8d %s (%4.1f%%)", inT, cat.UnitTokShort, float64(inT)*100/tot))
+	fb.addRow(); fb.textW("  ", 2); fb.pad(cat.Tab2CacheRead+":", lw); fb.textW("  ", 2); fb.raw(pal.ok); fb.meter(float64(cR)*100/tot, bW); fb.raw(term.SeqResetSGR); fb.text(fmt.Sprintf("  %8d %s (%4.1f%%) · %s: %d %s", cR, cat.UnitTokShort, float64(cR)*100/tot, cat.Tab2CacheCreation, cC, cat.UnitTokShort))
+	fb.addRow(); fb.textW("  ", 2); fb.pad(cat.Tab2ModelOutput+":", lw); fb.textW("  ", 2); fb.raw(pal.warn); fb.meter(float64(outT)*100/tot, bW); fb.raw(term.SeqResetSGR); fb.text(fmt.Sprintf("  %8d %s (%4.1f%%) · %s: %.1f %s", outT, cat.UnitTokShort, float64(outT)*100/tot, cat.Tab2Velocity, sn.Transcript.TokPerSec, cat.UnitTokPerSec))
+	fb.addRow(); fb.addRow(); fb.styled(pal.accent, "▸ "+cat.Tab2CompactionHeader); th := sn.Transcript.AutoCompactThresholdPct; if th <= 0 { th = 80 }
+	fb.addRow(); if sn.Transcript.EstTurnsToCompact > 0 { fb.text(fmt.Sprintf("  %s: %.0f%%  ·  %s: +%d %s  ·  ", cat.Tab2AutoCompactTarget, th, cat.Tab2AvgDelta, sn.Transcript.AvgTurnDelta, cat.UnitTokPerTurn)); fb.styled(pal.warn, fmt.Sprintf(cat.Tab2TurnsRemainingFmt, sn.Transcript.EstTurnsToCompact)) } else { fb.text(fmt.Sprintf("  %s: %.0f%%  ·  %s", cat.Tab2AutoCompactTarget, th, cat.Tab2HeadroomOK)) }
+	if len(sn.Transcript.TurnTokenHistory) > 0 { fb.addRow(); fb.text("  " + cat.Tab2TurnSparkline + ": "); fb.styled(pal.accent, brailleSpark(sn.Transcript.TurnTokenHistory)) }
+	fb.addRow(); fb.addRow(); fb.styled(pal.accent, "▸ "+cat.Tab2TopHogsHeader)
+	if len(sn.Transcript.TopTokenHogs) == 0 { fb.addRow(); fb.styled(pal.muted, "  "+cat.Tab2NoHogs) } else { oL := "[" + cat.BtnOpenInIDE + "]"; oW := visW(oL); for i, h := range sn.Transcript.TopTokenHogs { fb.addRow(); fb.text(fmt.Sprintf("  #%d [%s %-3d · ", i+1, cat.LabelStep, h.StepIndex)); fb.fit(h.Kind, 6); fb.text(fmt.Sprintf("]  +%7d %s  ", h.Tokens, cat.UnitTokShort)); lb := innerW - fb.col() - 1; if h.Path != "" { lb -= oW + 1 }; fb.fit(h.Label, max(10, lb)); fb.textW(" ", 1); if h.Path != "" { fb.btn("hog:open:"+strconv.Itoa(i), pal.accent, oL, actions.BuildEditorURI(sn.Config.PreferredEditor, h.Path, 0), "", cat.BtnOpen+" "+h.Path) } } }
+	fb.addRow(); qa := render.AnalyzeQuota(sn.Status, time.Now()); fb.addRow(); fb.raw(pal.accent); fb.text("▸ " + cat.Tab2QuotaHeader); if qa.RawPlanTier != "" { fb.text(" (" + qa.RawPlanTier + ")") }; fb.raw(term.SeqResetSGR)
+	if !qa.HasData() { fb.addRow(); fb.styled(pal.muted, "  "+cat.QuotaEmpty) } else { qLW, qBW := max(11, visW(cat.QuotaWeekLimit), visW(cat.QuotaFiveHourLimit)), 20; if innerW < 92 { qBW = 14 }; for _, g := range qa.Groups { for _, ex := range g.ExtraBuckets { qLW = max(qLW, visW(ex.Label)) } }; addW := func(lbl string, w *render.QuotaWindow) { if w == nil { return }; qc := pal.ok; if w.Pct <= 10 { qc = pal.crit } else if w.Pct <= 30 { qc = pal.warn }; fb.addRow(); fb.textW("    ", 4); fb.pad(lbl, qLW); fb.textW(" ", 1); fb.raw(qc); fb.meter(w.Pct, qBW); fb.text(fmt.Sprintf("  %6.2f%%", w.Pct)); fb.raw(term.SeqResetSGR); fb.textW("  ", 2); if w.UnusedFull { fb.styled(pal.muted, cat.QuotaAvailable) } else if w.ResetSec > 0 { fb.styled(pal.muted, "↻ "+render.FormatDurationSpaced(w.ResetSec)) }; fb.textW("  ", 2); if w.PaceSafe { fb.styled(pal.ok, "▲"+cat.QuotaPaceSafe) } else { fb.styled(pal.warn, "▼"+cat.QuotaPaceFast) } }; for _, g := range qa.Groups { fb.addRow(); fb.textW("  ", 2); fb.styled(pal.accent, g.Title); if g.Active { fb.textW(" ", 1); fb.styled(pal.ok, "▸ "+cat.QuotaActiveBadge) }; fb.textW("  ", 2); fb.raw(pal.muted); fb.textW("(", 1); fb.trunc(g.ModelsDesc, max(12, innerW-fb.col()-2)); fb.textW(")", 1); fb.raw(term.SeqResetSGR); addW(cat.QuotaWeekLimit, g.Weekly); addW(cat.QuotaFiveHourLimit, g.FiveHour); for i := range g.ExtraBuckets { addW(g.ExtraBuckets[i].Label, &g.ExtraBuckets[i]) } }; if qa.CreditsRemaining != nil || qa.BankedResets > 0 { fb.addRow(); fb.textW("  ", 2); if qa.CreditsRemaining != nil { fb.text(cat.QuotaCredits + ": "); fb.raw(pal.accent); fb.intS(int(*qa.CreditsRemaining)); fb.raw(term.SeqResetSGR) }; if qa.BankedResets > 0 { if qa.CreditsRemaining != nil { fb.textW("  ·  ", 5) }; fb.text(cat.QuotaBankedResets + ": "); fb.raw(pal.ok); fb.intS(qa.BankedResets); fb.raw(term.SeqResetSGR); if qa.BankedClaimable > 0 { fb.textW(" ", 1); fb.text(fmt.Sprintf(cat.QuotaClaimableFmt, qa.BankedClaimable)) } } } }
+}
+
+func renderTab3(fb *frameBuilder, st *State, innerW int, pal dashPalette, cat *i18n.Catalog) {
+	sn, cid, entries, pCnt, sCnt := st.Snap, st.SessionID, st.MediaEntries(), 0, 0; for _, e := range entries { if e.Kind == "pasted" { pCnt++ } else { sCnt++ } }
+	fb.addRow(); fb.styled(pal.accent, fmt.Sprintf("▸ %s (%s · +%d/-%d · %d %s) ", cat.Tab3GitHeader, firstStr(sn.Git.Branch, cat.GitNoBranch), sn.Git.AddedLines, sn.Git.DeletedLines, len(sn.Git.ModifiedPaths), cat.UnitFiles)); if sn.Git.Branch != "" { fb.btn("git:copy-branch", pal.ok, "[📋 "+cat.BtnCopyBranch+"]", dashURI(cid, "copy?text="+url.QueryEscape(sn.Git.Branch)), "", cat.DrawerGitCopyBranchTip) }
+	fpW := min(38, max(16, innerW-24)); for i, fc := range sn.Git.ModifiedPaths[:min(3, len(sn.Git.ModifiedPaths))] { full := fc.Path; if sn.Git.RepoRoot != "" && !filepath.IsAbs(full) { full = filepath.Join(sn.Git.RepoRoot, fc.Path) }; fb.addRow(); fb.textW("  ", 2); fb.btn("git:file:"+strconv.Itoa(i), pal.accent, "["+fc.Status+"] "+padCell(truncCell(fc.Path, fpW), fpW), actions.BuildEditorURI(sn.Config.PreferredEditor, full, fc.FirstLine), dashURI(cid, "copy?text="+url.QueryEscape(fc.Path)), cat.BtnOpenInIDE); fb.textW("  ", 2); fb.raw(pal.ok); fb.textW("+", 1); fb.intS(fc.Added); fb.raw(term.SeqResetSGR); fb.textW(" / ", 3); fb.raw(pal.crit); fb.textW("-", 1); fb.intS(fc.Deleted); fb.raw(term.SeqResetSGR) }
+	fb.addRow(); fb.styled(pal.accent, fmt.Sprintf("▸ %s (/undo · %d %s)", cat.Tab3CheckpointsHeader, len(sn.Checkpoints), cat.UnitSnapshots)); if len(sn.Checkpoints) == 0 { fb.addRow(); fb.styled(pal.muted, "  "+cat.Tab3NoCheckpoints) } else { for i := len(sn.Checkpoints) - 1; i >= max(0, len(sn.Checkpoints)-3); i-- { cp := sn.Checkpoints[i]; fb.addRow(); fb.textW("  ", 2); fb.btn("chk:undo:"+strconv.Itoa(cp.Turn), pal.warn, fmt.Sprintf("[↶ %s #%d]", cat.BtnUndo, cp.Turn), dashURI(cid, "checkpoint/undo/"+strconv.Itoa(cp.Turn)), "", fmt.Sprintf(cat.CheckpointRestoreWorkspaceTipFmt, cp.Turn)); fb.text(fmt.Sprintf("  %s  (%d %s)  ", cp.Timestamp.Format("15:04:05"), len(cp.FilesChanged), cat.UnitFiles)); fb.trunc(cp.PromptPreview, max(12, innerW-fb.col())) } }
+	fb.addRow(); clrL, clrW, mh := "[🗑 "+cat.BtnClearAll+"]", 0, fmt.Sprintf("▸ %s (0)", cat.Tab3MediaHeader); if len(entries) > 0 { clrW = visW(clrL) + 1; mh = fmt.Sprintf("▸ %s (%d · %d %s · %d %s)", cat.Tab3MediaHeader, len(entries), pCnt, cat.MediaPasted, sCnt, cat.MediaStaged); if visW(mh)+clrW > innerW { mh = fmt.Sprintf("▸ %s (%d)", cat.Tab3MediaHeader, len(entries)) } }
+	fb.raw(pal.accent); fb.trunc(mh, max(12, innerW-clrW)); fb.textW(" ", 1); fb.raw(term.SeqResetSGR); if len(entries) > 0 { fb.btn("media:clear-all", pal.crit, clrL, "dash://media/clear_all", "", cat.BtnClearAll) }
+	if sn.Clipboard != nil && sn.Clipboard.HasImage { fb.addRow(); fb.text(fmt.Sprintf("  📋 %s: %dx%d (%s · ~%d %s) ", cat.MediaClipboard, sn.Clipboard.Width, sn.Clipboard.Height, fmtBytes(sn.Clipboard.Bytes), sn.Clipboard.EstTokens, cat.UnitTokShort)); fb.btn("clip:opt", pal.accent, "[⚡ "+cat.BtnOptimizeClip+"]", dashURI(cid, "clip/optimize"), "", cat.DrawerMediaClipCompressTip); fb.textW(" ", 1); fb.btn("clip:clear", pal.crit, "[× "+cat.BtnClear+"]", dashURI(cid, "clip/clear"), "", cat.DrawerMediaClipClearTip) }
+	if sn.RecentScreenshot != nil && sn.RecentScreenshot.Path != "" { fb.addRow(); fb.text("  📸 " + cat.MediaRecentScreenshot + ": "); fb.trunc(sn.RecentScreenshot.Name, max(12, innerW-36)); fb.textW(" ", 1); fb.btn("shot:stage", pal.ok, "[+ "+cat.BtnStage+"]", dashURI(cid, "stage/add-screenshot?path="+url.QueryEscape(sn.RecentScreenshot.Path)), "", cat.BtnStage) }
+	pCols := 30; if innerW < 96 { pCols = 22 }; leftW := max(36, innerW-pCols-3); pCols = max(14, innerW-leftW-3)
+	pLines, pHas := buildThumbSlot(st, entries, pCols, 6, pal, cat); canZ, splitR, selI := pHas && len(entries) > 0, max(5, max(len(entries), len(pLines)+1)), min(max(0, st.SelectedMedia), max(0, len(entries)-1))
+	for i := range splitR {
+		fb.addRow(); rs0, rr0 := len(fb.buf), len(fb.rects)
+		if i < len(entries) { e, ns, is := entries[i], pal.accent, strconv.Itoa(i); if i == selI { fb.styled(pal.ok, "▶ "); ns = pal.ok } else { fb.textW("  ", 2) }; fb.btn("media:view:"+is, pal.accent, "[👁]", "dash://media/select/"+is, "", cat.BtnPreview+" "+e.Name); fb.textW(" ", 1); fb.btn("media:zoom:"+is, pal.ok, "[🔍]", "dash://media/zoom/"+is, "", cat.DrawerMediaZoomTip); fb.textW(" ", 1); fb.btn("media:rm:"+e.ID, pal.crit, "[×]", "dash://media/delete/"+is, "", cat.BtnDelete+" "+e.Name); fb.textW(" ", 1); bd, bc, mt := "["+cat.MediaStaged+"]", pal.ok, ""; if e.Kind == "pasted" { bd, bc = "["+cat.MediaPasted+"]", pal.warn }; if e.Width > 0 && e.Height > 0 && leftW >= 62 { mt = fmt.Sprintf(" %dx%d %s ~%d%s", e.Width, e.Height, fmtBytes(e.Bytes), e.EstTokens, cat.UnitTokShort) } else if e.EstTokens > 0 { mt = fmt.Sprintf(" %s ~%d%s", fmtBytes(e.Bytes), e.EstTokens, cat.UnitTokShort) } else if e.Bytes > 0 { mt = " " + fmtBytes(e.Bytes) }; bw, mw := visW(bd), visW(mt); av := leftW - fb.col() - bw - 1 - mw; if av < 8 && mt != "" { if sm := " " + fmtBytes(e.Bytes); e.Bytes > 0 && leftW-fb.col()-bw-1-visW(sm) >= 8 { mt, mw = sm, visW(sm); av = leftW - fb.col() - bw - 1 - mw } else { mt, mw = "", 0; av = leftW - fb.col() - bw - 1 } }; fb.btnRaw("media:sel:"+is, bc+bd+term.SeqResetSGR+" "+ns+truncCell(e.Name, max(6, av))+term.SeqResetSGR, "dash://media/select/"+is, "", cat.BtnPreview+" "+e.Name); if mt != "" && fb.col()+mw <= leftW { fb.styled(pal.muted, mt) } } else if i == 0 && len(entries) == 0 { fb.raw(pal.muted); fb.textW("  ", 2); fb.trunc(cat.Tab3MediaEmpty, max(12, leftW-2)); fb.raw(term.SeqResetSGR) }
+		fb.clipCol(rs0, rr0, leftW); fb.styled(pal.border, " │ ")
+		if i == 0 { zb, hmW := "[🔍]", pCols-3; if canZ { hmW -= visW(zb) + 1 }; fb.raw(pal.accent); fb.text("🖼 "); fb.trunc(cat.Tab3PreviewHeader, max(6, hmW)); fb.raw(term.SeqResetSGR); if canZ { fb.textW(" ", 1); fb.btn("media:zoom-btn", pal.ok, zb, "dash://media/zoom_selected", "", cat.DrawerMediaZoomTip) } } else if i-1 < len(pLines) { pl := padCell(pLines[i-1], pCols); if canZ { fb.btnRaw("media:preview-canvas", pl, "dash://media/zoom_selected", "", cat.DrawerMediaZoomTip) } else { fb.text(pl) } }
+	}
+	for _, x := range sn.Stashes[:min(2, len(sn.Stashes))] { fb.addRow(); pL, rL := "["+cat.BtnPop+"]", "[×]"; fb.text("  📦 " + cat.StashLabel + " " + x.ID + " ("); fb.trunc(x.Text, max(10, innerW-fb.col()-visW(pL)-visW(rL)-6)); fb.textW(") ", 2); fb.btn("stash:pop:"+x.ID, pal.ok, pL, dashURI(cid, "stash/pop/"+x.ID), "", cat.StashPopTip); fb.textW(" ", 1); fb.btn("stash:rm:"+x.ID, pal.crit, rL, dashURI(cid, "stash/rm/"+x.ID), "", cat.StashDeleteTip) }
+}
+
+func renderTabLightbox(fb *frameBuilder, st *State, innerW, bodyMax int, pal dashPalette, cat *i18n.Catalog) {
+	entries := st.MediaEntries(); if len(entries) == 0 { fb.addRow(); fb.styled(pal.accent, "🖼 "+cat.LightboxTitle); fb.addRow(); fb.btn("lightbox:back", pal.accent, "[✕ "+cat.BtnBack+"]", "dash://media/zoom_close", "", cat.LightboxBackToGallery); cr := max(2, bodyMax-2); for r := range cr { fb.addRow(); if r == cr/2 { m := truncCell(cat.Tab3MediaEmpty, innerW); fb.sp(max(0, (innerW-visW(m))/2)); fb.styled(pal.muted, m) } }; return }
+	idx := min(max(0, st.SelectedMedia), len(entries)-1); e := entries[idx]; bd, bc := "["+cat.MediaStaged+"]", pal.ok; if e.Kind == "pasted" { bd, bc = "["+cat.MediaPasted+"]", pal.warn }
+	var mp []string; if e.Width > 0 && e.Height > 0 { mp = append(mp, fmt.Sprintf("%dx%d", e.Width, e.Height)) }; if e.Bytes > 0 { mp = append(mp, fmtBytes(e.Bytes)) }; if e.EstTokens > 0 { mp = append(mp, fmt.Sprintf("~%d %s", e.EstTokens, cat.UnitTokShort)) }; ms := strings.Join(mp, " · ")
+	fb.addRow(); fb.styled(pal.accent, "🖼 "+cat.LightboxTitle); fb.text(fmt.Sprintf(" [%d/%d] ", idx+1, len(entries))); fb.styled(bc, bd); fb.textW(" ", 1); if nb, mw := innerW-fb.col(), visW(ms); mw > 0 && nb > mw+12 { fb.trunc(e.Name, nb-mw-2); fb.textW("  ", 2); fb.styled(pal.muted, ms) } else { fb.trunc(e.Name, max(8, nb)) }
+	fb.addRow(); fb.textW(" ", 1); fb.btn("lightbox:prev", pal.accent, "[◀ "+cat.BtnPrev+"]", "dash://media/prev", "", cat.BtnPrev); fb.textW("  ", 2); fb.btn("lightbox:next", pal.accent, "["+cat.BtnNext+" ▶]", "dash://media/next", "", cat.BtnNext); fb.textW("  ", 2); fb.btn("lightbox:delete", pal.crit, "[🗑 "+cat.BtnDelete+" ×]", "dash://media/delete_selected", "", cat.BtnDelete+" "+e.Name); fb.textW("  ", 2); fb.btn("lightbox:back", pal.ok, "[✕ "+cat.BtnBack+"]", "dash://media/zoom_close", "", cat.LightboxBackToGallery)
+	pc, pr := max(4, innerW), max(2, bodyMax-2); imgL := loadThumbLines(st, e.Path, pc, pr)
+	if len(imgL) == 0 { imgL = []string{pal.warn + "⚠ " + cat.LightboxDecodeError + term.SeqResetSGR, pal.muted + cat.MediaMetaFile + ": " + truncCell(e.Name, max(12, pc-12)) + term.SeqResetSGR}; if ms != "" { imgL = append(imgL, pal.muted+cat.MediaMetaSource+": "+e.Source+" · "+ms+term.SeqResetSGR) } } else if len(imgL) > pr { imgL = imgL[:pr] }
+	top := max(0, (pr-len(imgL))/2); for r := range pr { fb.addRow(); if ii := r - top; ii >= 0 && ii < len(imgL) { ln := term.TruncateANSI(imgL[ii], pc); fb.sp(max(0, (pc-visW(ln))/2)); fb.text(ln) } }
+}
+func loadThumbLines(st *State, path string, cols, rows int) []string {
+	if path == "" { return nil }; if st.Opts.ThumbnailRenderFunc != nil { if r := st.Opts.ThumbnailRenderFunc(path, cols, rows); r != "" { ls := strings.Split(strings.TrimRight(r, "\n"), "\n"); for i, ln := range ls { if !strings.HasSuffix(ln, term.SeqResetSGR) { ls[i] = ln + term.SeqResetSGR } }; return ls } }
+	if _, err := os.Stat(path); err == nil { if t, err := RenderHalfBlockPreview(path, cols, rows); err == nil && len(t) > 0 { return t } }; return nil
+}
+func buildThumbSlot(st *State, entries []MediaEntry, cols, rows int, pal dashPalette, cat *i18n.Catalog) ([]string, bool) {
+	var p, lbl string; var w, h int; var sz int64
+	if len(entries) > 0 { it := entries[min(max(0, st.SelectedMedia), len(entries)-1)]; p, lbl, w, h, sz = it.Path, it.Name, it.Width, it.Height, it.Bytes } else if st.Snap.Clipboard != nil && st.Snap.Clipboard.HasImage { c := st.Snap.Clipboard; p, lbl, w, h, sz = c.Path, firstStr(c.Name, "clipboard.png"), c.Width, c.Height, c.Bytes }
+	if img := loadThumbLines(st, p, cols, max(2, rows-2)); len(img) > 0 { return append(append(append([]string(nil), img[:min(len(img), max(2, rows-2))]...), pal.muted+truncCell(lbl, cols)+term.SeqResetSGR), pal.muted+truncCell(cat.LightboxZoomHint, cols)+term.SeqResetSGR), true }
+	if lbl != "" { return []string{pal.ok + "┌──────────┐" + term.SeqResetSGR, pal.ok + "│  🖼  IMG  │" + term.SeqResetSGR, pal.ok + "└──────────┘" + term.SeqResetSGR, truncCell(lbl, cols), pal.muted + truncCell(fmt.Sprintf("%dx%d · %s", w, h, fmtBytes(sz)), cols) + term.SeqResetSGR, pal.muted + truncCell(cat.LightboxZoomHint, cols) + term.SeqResetSGR}, true }
+	if cols <= 4 { return []string{pal.muted + truncCell(cat.Tab3PreviewEmpty, max(1, cols)) + term.SeqResetSGR}, false }
+	words, cur, out := strings.Fields(cat.Tab3PreviewEmpty), "", []string(nil); if len(words) <= 1 { for rem := cat.Tab3PreviewEmpty; rem != "" && len(out) < 4; { ck := term.TruncateANSI(rem, cols); if ck == "" { break }; out = append(out, pal.muted+ck+term.SeqResetSGR); rem = strings.TrimPrefix(rem, ck) }; return out, false }
+	for _, wd := range words { cand := wd; if cur != "" { cand = cur + " " + wd }; if visW(cand) <= cols { cur = cand } else { if cur != "" { out = append(out, pal.muted+cur+term.SeqResetSGR) }; cur = truncCell(wd, cols); if len(out) >= 3 { break } } }; if cur != "" && len(out) < 4 { out = append(out, pal.muted+cur+term.SeqResetSGR) }; return out, false
+}
+
+func renderTab4(fb *frameBuilder, st *State, innerW int, pal dashPalette, cat *i18n.Catalog) {
+	cfg, actLang, b0 := st.Snap.Config, st.effectiveLanguage(), len(fb.rows)
+	fb.addRow(); fb.styled(pal.accent, "▸ "+cat.Tab4LivePreviewHeader+" ("+fmt.Sprintf(cat.Tab4SavesAtomicallyFmt, filepath.Base(core.PrimaryUserConfigPath()))+") "); fb.btn("studio:reset", pal.warn, "[↺ "+cat.BtnReset+"]", "dash://studio/reset", "", cat.BannerResetConfig)
+	fb.addRow(); if st.Opts.RenderPreviewFunc != nil { if po := st.Opts.RenderPreviewFunc(st.Snap); len(po.Lines) > 0 { fb.textW("  ", 2); fb.text(term.TruncateANSI(po.Lines[0], innerW-4)) } } else { bs := barSamples[cfg.Display.BarStyle]; if bs == "" { bs = "█████▋░░" }; fb.textW("  ", 2); fb.styled(pal.accent, "✦ Gemini 3.1 Pro"); fb.textW(" │ ", 3); fb.styled(pal.ok, "🌿 main*"); fb.textW(" │ ", 3); fb.styled(pal.warn, "🧠 68% "+bs); fb.textW(" │ ", 3); fb.styled(pal.tabAct, "[◈ "+strings.ToUpper(string(cfg.Preset))+" ▾]"); fb.text("  (" + cfg.Theme + " "); fb.text(getPal(cfg.Theme).swatch); fb.textW(")", 1) }
+	fb.addRow(); lw := max(visW(cat.LabelPresets)+1, visW(cat.LabelThemes)+1, visW(cat.LabelLanguage)+1, visW(cat.LabelIconsBar)+1) + 1
+	fb.addRow(); fb.raw(pal.accent); fb.pad(cat.LabelPresets+":", lw); fb.raw(term.SeqResetSGR); for _, p := range [4]core.Preset{core.PresetZen, core.PresetCompact, core.PresetStandard, core.PresetFull} { s := pal.muted; if core.NormalizePreset(string(cfg.Preset)) == p { s = pal.tabAct }; fb.btn("studio:preset:"+string(p), s, "["+strings.ToUpper(string(p))+"]", "dash://studio/preset/"+string(p), "", cat.LabelPresets+": "+string(p)); fb.textW(" ", 1) }
+	cTh := innerW < 96; for r := range 2 { fb.addRow(); if r == 0 { fb.raw(pal.accent); fb.pad(cat.LabelThemes+":", lw); fb.raw(term.SeqResetSGR) } else { fb.sp(lw) }; for _, th := range core.BuiltInThemes[r*4 : min(len(core.BuiltInThemes), r*4+4)] { s := pal.muted; if strings.EqualFold(cfg.Theme, th) { s = pal.tabAct }; lbl := s + " " + th + " " + term.SeqResetSGR + " " + getPal(th).swatch; if cTh { lbl = s + th + term.SeqResetSGR + " " + getPal(th).swatch }; fb.btnRaw("studio:theme:"+th, lbl, "dash://studio/theme/"+th, "", cat.LabelThemes+": "+th); if cTh { fb.textW(" ", 1) } else { fb.textW("  ", 2) } } }
+	fb.addRow(); fb.raw(pal.accent); fb.pad(cat.LabelLanguage+":", lw); fb.raw(term.SeqResetSGR); for _, li := range i18n.AllLanguages() { s, l := pal.muted, "["+li.ShortLabel+"]"; if actLang == li.Code { s, l = pal.tabAct, "▸["+li.ShortLabel+"]" }; fb.btn("studio:lang:"+li.Code, s, l, "dash://studio/lang/"+li.Code, "", fmt.Sprintf(cat.BannerLanguageChangedFmt, li.NativeName)); fb.textW(" ", 1) }
+	fb.addRow(); fb.sp(lw); fb.raw(pal.muted); fb.trunc(cat.LanguageScopeNote, max(16, innerW-lw)); fb.raw(term.SeqResetSGR)
+	fb.addRow(); fb.raw(pal.accent); fb.pad(cat.LabelIconsBar+":", lw); fb.raw(term.SeqResetSGR); for _, im := range [3]core.IconMode{core.IconModeUnicode, core.IconModeNerdFont, core.IconModeASCII} { s := pal.muted; if cfg.IconMode == im { s = pal.tabAct }; fb.btn("studio:icon:"+string(im), s, "["+string(im)+"]", "dash://studio/icon/"+string(im), "", "iconMode="+string(im)); fb.textW(" ", 1) }
+	bars, needW := [5]core.BarStyle{core.BarStyleSmooth, core.BarStyleBlock, core.BarStyleDot, core.BarStyleBraille, core.BarStyleASCII}, 3; for _, bs := range bars { needW += len(bs) + 3 }; if fb.col()+needW > innerW { fb.addRow(); fb.sp(lw) } else { fb.textW("│ ", 2) }
+	for _, bs := range bars { s := pal.muted; if cfg.Display.BarStyle == bs { s = pal.tabAct }; fb.btn("studio:bar:"+string(bs), s, "["+string(bs)+"]", "dash://studio/bar/"+string(bs), "", "barStyle="+string(bs)); fb.textW(" ", 1) }
+	fb.addRow(); fb.addRow(); fb.styled(pal.accent, "▸ "+cat.Tab4TogglesHeader); st.lastTogglesStartRow = len(fb.rows) - b0; colW := max(30, (innerW-2)/2)
+	emitBox := func(idx, budget int) { it := StudioToggles[idx]; fb.textW("  ", 2); lbl := firstStr(cat.ToggleLabel(it.Key), it.Label); bx, ls := pal.muted+"[☐]", ""; if it.Get(&cfg) { bx = pal.ok + "[☑]" }; if idx == st.Cursor%len(StudioToggles) { ls = pal.accent }; fb.btnRaw("studio:toggle:"+it.Key, bx+term.SeqResetSGR+" "+ls+truncCell(lbl, max(10, budget-6))+term.SeqResetSGR, "dash://studio/toggle/"+it.Key, "", lbl) }
+	for i := 0; i < len(StudioToggles); i += 2 { fb.addRow(); rs0, rr0 := len(fb.buf), len(fb.rects); emitBox(i, colW); fb.clipCol(rs0, rr0, colW); fb.textW("  ", 2); if i+1 < len(StudioToggles) { emitBox(i+1, max(16, innerW-fb.col())) } }
+	fb.addRow(); fb.addRow(); fb.raw(pal.accent); fb.trunc(fmt.Sprintf("▸ %s (%d %s)", cat.Tab4GlobalAgentsHeader, len(st.Sessions), cat.Tab1Discovered), innerW); fb.raw(term.SeqResetSGR)
+	if len(st.Sessions) == 0 { fb.addRow(); fb.raw(pal.muted); fb.textW("  ", 2); fb.trunc(cat.Tab4NoGlobalSessions, max(12, innerW-2)); fb.raw(term.SeqResetSGR) } else { cs := innerW < 96; idW, mW, sW, gap, rLbl := 14, 16, 10, "  ", "[📋 "+cat.BtnCopyResume+"]"; if cs { idW, mW, sW, gap = 10, 10, 8, " " }; rW := visW(rLbl); for _, sess := range st.Sessions[:min(6, len(st.Sessions))] { fb.addRow(); if sess.ConversationID == st.SessionID { fb.styled(pal.ok, "▶ ") } else { fb.textW("  ", 2) }; fb.btn("sess:select:"+sess.ConversationID, pal.accent, padCell(truncCell(shortID(sess.ConversationID), idW), idW), "dash://session/select/"+sess.ConversationID, dashURI(st.SessionID, "copy?text="+url.QueryEscape("/resume "+sess.ConversationID)), fmt.Sprintf(cat.BannerInspectingSessionFmt, sess.ConversationID)); swP, stats := "", fmt.Sprintf("%s %3.0f%%%s%s %-3d%s", cat.LabelCtx, sess.ContextPct, gap, cat.LabelSteps, sess.StepCount, gap); if cs { stats = fmt.Sprintf("%s %.0f%%%s%s %d%s", cat.LabelCtx, sess.ContextPct, gap, cat.LabelSteps, sess.StepCount, gap) }; if sess.SwarmWorkers > 0 { if cs { swP = pal.accent + "🐝" + strconv.Itoa(sess.SwarmWorkers) + term.SeqResetSGR + gap } else { swP = pal.accent + "🐝 " + strconv.Itoa(sess.SwarmWorkers) + term.SeqResetSGR + gap } }; avM := innerW - fb.col() - (visW(swP) + visW(stats) + rW) - len(gap)*3; if avM < 12 { stats = fmt.Sprintf("%.0f%% %ds%s", sess.ContextPct, sess.StepCount, gap); avM = innerW - fb.col() - (visW(swP) + visW(stats) + rW) - len(gap)*3 }; eM, eS := mW, sW; if avM < eM+eS { eS = min(eS, max(5, avM/3)); eM = max(5, avM-eS) }; mid, maxM := gap+padCell(truncCell(sess.Model, eM), eM)+gap+padCell(truncCell(locState(cat, sess.AgentState), eS), eS)+gap+swP+stats, max(0, innerW-fb.col()-rW); if visW(mid) > maxM { mid = padCell(term.TruncateANSI(mid, maxM), maxM) }; fb.text(mid); fb.btn("sess:resume:"+sess.ConversationID, pal.ok, rLbl, dashURI(st.SessionID, "copy?text="+url.QueryEscape("/resume "+sess.ConversationID)), "", cat.Tab1CopyResumeTip) } }
+}
+
+func RenderHalfBlockPreview(path string, maxCols, maxRows int) ([]string, error) {
+	if maxCols < 4 { maxCols = 16 }; if maxRows < 2 { maxRows = 6 }; info, err := os.Stat(path); if err != nil { return nil, err }; mod, sz := info.ModTime().UnixNano(), info.Size()
+	thumbMu.RLock(); for i := range thumbCache { if e := &thumbCache[i]; e.path == path && e.modUnix == mod && e.size == sz && e.cols == maxCols && e.rows == maxRows && len(e.lines) > 0 { out := append([]string(nil), e.lines...); thumbMu.RUnlock(); return out, nil } }; thumbMu.RUnlock()
+	f, err := os.Open(path); if err != nil { return nil, err }; defer f.Close(); img, _, err := image.Decode(f); if err != nil { return nil, err }
+	b := img.Bounds(); srcW, srcH := b.Dx(), b.Dy(); if srcW <= 0 || srcH <= 0 { return nil, fmt.Errorf("dashboard: empty image bounds") }
+	scale := min(float64(maxCols)/float64(srcW), float64(maxRows*2)/float64(srcH)); cols, pixH := max(2, min(maxCols, int(float64(srcW)*scale))), max(2, min(maxRows*2, int(float64(srcH)*scale))); if pixH%2 != 0 { pixH++ }; if pixH > maxRows*2 { pixH = maxRows * 2 }
+	rgba, isRGBA := img.(*image.RGBA); px := func(sx, sy int) (uint8, uint8, uint8) { if isRGBA { o := rgba.PixOffset(sx, sy); return rgba.Pix[o], rgba.Pix[o+1], rgba.Pix[o+2] }; r, g, bl, _ := img.At(sx, sy).RGBA(); return uint8(r >> 8), uint8(g >> 8), uint8(bl >> 8) }
+	rows, lines, buf := pixH/2, make([]string, 0, pixH/2), make([]byte, 0, cols*40)
+	for row := range rows {
+		buf = buf[:0]; sy1, sy2 := min(b.Max.Y-1, b.Min.Y+(row*2)*srcH/pixH), min(b.Max.Y-1, b.Min.Y+(row*2+1)*srcH/pixH); var pr1, pg1, pb1, pr2, pg2, pb2 uint8
+		for col := range cols { sx := min(b.Max.X-1, b.Min.X+col*srcW/cols); r1, g1, b1 := px(sx, sy1); r2, g2, b2 := px(sx, sy2); if col == 0 || r1 != pr1 || g1 != pg1 || b1 != pb1 || r2 != pr2 || g2 != pg2 || b2 != pb2 { buf = append(append(append(append(append(append(append(append(append(append(append(append(buf, "\x1b[38;2;"...), u8Str[r1]...), ';'), u8Str[g1]...), ';'), u8Str[b1]...), ";48;2;"...), u8Str[r2]...), ';'), u8Str[g2]...), ';'), u8Str[b2]...); buf = append(buf, 'm'); pr1, pg1, pb1, pr2, pg2, pb2 = r1, g1, b1, r2, g2, b2 }; buf = append(buf, "▀"...) }
+		lines = append(lines, string(append(buf, term.SeqResetSGR...)))
+	}
+	thumbMu.Lock(); thumbCache[thumbNext%len(thumbCache)] = thumbEntry{path, mod, sz, maxCols, maxRows, append([]string(nil), lines...)}; thumbNext++; thumbMu.Unlock(); return lines, nil
 }

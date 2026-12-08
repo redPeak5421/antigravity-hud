@@ -1,711 +1,113 @@
 package ptywrap
 
-import (
-	"bytes"
-	"strconv"
-	"strings"
+import ("bytes"; "github.com/redpeak5421/antigravity-hud/internal/core")
 
-	"github.com/redpeak5421/antigravity-hud/internal/core"
-)
-
-// InputActionKind classifies parsed chunks coming from realStdin.
-type InputActionKind uint8
-
-const (
-	ActionPassThrough InputActionKind = iota + 1
-	ActionMouse
-	ActionOpenModal
-	ActionOpenMediaModal
-	ActionBracketedPaste
+type (
+	InputActionKind    uint8
+	MouseEvent         struct { Button, Col, Row int; Press bool; Raw []byte }
+	InputAction        struct { Kind InputActionKind; Data, Payload []byte; Mouse MouseEvent }
+	InputRouter        struct { pending, pasteBuf, pasteRaw []byte; inPaste, pasteOverflow bool }
+	decodedEnhancedKey struct { codepoint, shiftedCodepoint, baseCodepoint, modBits, eventType int }
 )
 
 const (
-	bracketedPasteStart    = "\x1b[200~"
-	bracketedPasteEnd      = "\x1b[201~"
-	maxBracketedPasteBytes = 64 << 10
+	ActionPassThrough, ActionMouse, ActionOpenModal, ActionOpenMediaModal, ActionBracketedPaste InputActionKind = 1, 2, 3, 4, 5
+	bracketedPasteStart, bracketedPasteEnd, maxBracketedPasteBytes                                              = "\x1b[200~", "\x1b[201~", 64 << 10
 )
 
-var (
-	bracketedPasteStartBytes = []byte(bracketedPasteStart)
-	bracketedPasteEndBytes   = []byte(bracketedPasteEnd)
-)
+var bracketedPasteStartBytes, bracketedPasteEndBytes = []byte(bracketedPasteStart), []byte(bracketedPasteEnd)
 
-// MouseEvent holds a decoded SGR (\x1b[<btn;col;rowM/m) or classic X10 (\x1b[M<cb><cx><cy>) mouse event.
-// Col and Row are 1-based terminal coordinates.
-type MouseEvent struct {
-	Button int
-	Col    int
-	Row    int
-	Press  bool
-	Raw    []byte
-}
-
-// InputAction represents one routed input item produced by InputRouter.
-type InputAction struct {
-	Kind    InputActionKind
-	Data    []byte
-	Payload []byte
-	Mouse   MouseEvent
-}
-
-// InputRouter parses streaming raw bytes from realStdin into immediate pass-through
-// chunks, SGR/X10 mouse events, bracketed pastes, and Alt+h/Alt+i modal triggers with
-// zero buffering delay on normal ASCII, Chinese UTF-8, and standard escape keys.
-type InputRouter struct {
-	pending       []byte
-	inPaste       bool
-	pasteOverflow bool
-	pasteBuf      []byte
-	pasteRaw      []byte
-}
-
-// NewInputRouter creates a stateful InputRouter.
-func NewInputRouter() *InputRouter {
-	return &InputRouter{}
-}
-
-// HasPending reports whether an incomplete escape sequence is awaiting more bytes or flush timeout.
-func (r *InputRouter) HasPending() bool {
-	return len(r.pending) > 0
-}
-
-// ResetPending discards any buffered incomplete escape tail or paste state (e.g. when entering modal).
-func (r *InputRouter) ResetPending() {
-	r.pending = r.pending[:0]
-	r.inPaste = false
-	r.pasteOverflow = false
-	r.pasteBuf = r.pasteBuf[:0]
-	r.pasteRaw = r.pasteRaw[:0]
-}
-
-// FlushPending flushes any buffered incomplete escape tail verbatim as ActionPassThrough
-// (called when the 8ms idle timer fires so bare Esc reaches `agy` immediately).
-// Active bracketed pastes (\x1b[200~ ... \x1b[201~) are never interrupted by FlushPending.
-func (r *InputRouter) FlushPending() []InputAction {
-	if r.inPaste || len(r.pending) == 0 {
-		return nil
-	}
-	out := []InputAction{{
-		Kind: ActionPassThrough,
-		Data: cloneBytes(r.pending),
-	}}
-	r.pending = r.pending[:0]
-	return out
-}
-
-// Feed consumes chunk from realStdin and returns all ready InputActions.
+func NewInputRouter() *InputRouter      { return &InputRouter{} }
+func (r *InputRouter) HasPending() bool { return len(r.pending) > 0 }
+func (r *InputRouter) ResetPending()    { r.pending, r.pasteBuf, r.pasteRaw, r.inPaste, r.pasteOverflow = r.pending[:0], r.pasteBuf[:0], r.pasteRaw[:0], false, false }
+func (r *InputRouter) FlushPending() []InputAction { if r.inPaste || len(r.pending) == 0 { return nil }; out := []InputAction{{Kind: ActionPassThrough, Data: cloneBytes(r.pending)}}; r.pending = r.pending[:0]; return out }
 func (r *InputRouter) Feed(chunk []byte) []InputAction {
-	if len(chunk) == 0 {
-		return nil
-	}
-
-	// Zero-delay fast-path when no incomplete escape sequence or bracketed paste is active and chunk contains no ESC.
-	if len(r.pending) == 0 && !r.inPaste {
-		if bytes.IndexByte(chunk, 0x1b) < 0 {
-			return []InputAction{{
-				Kind: ActionPassThrough,
-				Data: cloneBytes(chunk),
-			}}
-		}
-	}
-
-	var buf []byte
-	if len(r.pending) > 0 {
-		buf = make([]byte, len(r.pending)+len(chunk))
-		copy(buf, r.pending)
-		copy(buf[len(r.pending):], chunk)
-		r.pending = r.pending[:0]
-	} else {
-		buf = chunk
-	}
-
-	var acts []InputAction
-	appendPass := func(data []byte) {
-		if len(data) == 0 {
-			return
-		}
-		if n := len(acts); n > 0 && acts[n-1].Kind == ActionPassThrough {
-			acts[n-1].Data = append(acts[n-1].Data, data...)
-			return
-		}
-		acts = append(acts, InputAction{
-			Kind: ActionPassThrough,
-			Data: cloneBytes(data),
-		})
-	}
-
-	i := 0
-	n := len(buf)
-	for i < n {
+	if len(chunk) == 0 { return nil }
+	if len(r.pending) == 0 && !r.inPaste && bytes.IndexByte(chunk, 0x1b) < 0 { return []InputAction{{Kind: ActionPassThrough, Data: cloneBytes(chunk)}} }
+	var buf []byte; if len(r.pending) > 0 { buf = make([]byte, len(r.pending)+len(chunk)); copy(buf, r.pending); copy(buf[len(r.pending):], chunk); r.pending = r.pending[:0] } else { buf = cloneBytes(chunk) }
+	acts, endLen := make([]InputAction, 0, 8), len(bracketedPasteEndBytes)
+	pass := func(d []byte) { if len(d) == 0 { return }; if n := len(acts); n > 0 && acts[n-1].Kind == ActionPassThrough { acts[n-1].Data = append(acts[n-1].Data, d...); return }; acts = append(acts, InputAction{Kind: ActionPassThrough, Data: d[:len(d):len(d)]}) }
+	for i, n := 0, len(buf); i < n; {
 		if r.inPaste {
-			endLen := len(bracketedPasteEndBytes)
 			if r.pasteOverflow {
-				// Streaming overflow mode: emit bytes straight through until \x1b[201~ arrives,
-				// keeping only a 5-byte sliding tail to detect cross-chunk end markers.
-				if tailLen := len(r.pasteBuf); tailLen > 0 {
-					headLen := endLen - 1
-					if headLen > n-i {
-						headLen = n - i
-					}
-					var win [12]byte
-					copy(win[:tailLen], r.pasteBuf)
-					copy(win[tailLen:tailLen+headLen], buf[i:i+headLen])
-					if idx := bytes.Index(win[:tailLen+headLen], bracketedPasteEndBytes); idx >= 0 {
-						consumed := (idx + endLen) - tailLen
-						if consumed > 0 {
-							appendPass(buf[i : i+consumed])
-							i += consumed
-						}
-						r.inPaste = false
-						r.pasteOverflow = false
-						r.pasteBuf = nil
-						r.pasteRaw = nil
-						continue
-					}
-				}
-				if relEnd := bytes.Index(buf[i:], bracketedPasteEndBytes); relEnd >= 0 {
-					endPos := i + relEnd + endLen
-					appendPass(buf[i:endPos])
-					i = endPos
-					r.inPaste = false
-					r.pasteOverflow = false
-					r.pasteBuf = nil
-					r.pasteRaw = nil
-					continue
-				}
-				appendPass(buf[i:])
-				r.pasteBuf = updatePasteTail(r.pasteBuf, buf[i:], endLen-1)
-				break
+				if tl := len(r.pasteBuf); tl > 0 { hl := min(endLen-1, n-i); var win [12]byte; copy(win[:tl], r.pasteBuf); copy(win[tl:tl+hl], buf[i:i+hl]); if idx := bytes.Index(win[:tl+hl], bracketedPasteEndBytes); idx >= 0 { if cons := idx + endLen - tl; cons > 0 { pass(buf[i : i+cons]); i += cons }; r.inPaste, r.pasteOverflow, r.pasteBuf, r.pasteRaw = false, false, nil, nil; continue } }
+				if rel := bytes.Index(buf[i:], bracketedPasteEndBytes); rel >= 0 { ep := i + rel + endLen; pass(buf[i:ep]); i = ep; r.inPaste, r.pasteOverflow, r.pasteBuf, r.pasteRaw = false, false, nil, nil; continue }
+				pass(buf[i:]); r.pasteBuf = keepTail(r.pasteBuf, buf[i:], endLen-1); break
 			}
-
-			// Normal bracketed paste buffering (<= maxBracketedPasteBytes).
-			prevLen := len(r.pasteBuf)
-			if prevLen > 0 {
-				tailStart := prevLen - (endLen - 1)
-				if tailStart < 0 {
-					tailStart = 0
-				}
-				tailLen := prevLen - tailStart
-				headLen := endLen - 1
-				if headLen > n-i {
-					headLen = n - i
-				}
-				var win [12]byte
-				copy(win[:tailLen], r.pasteBuf[tailStart:])
-				copy(win[tailLen:tailLen+headLen], buf[i:i+headLen])
-				if idx := bytes.Index(win[:tailLen+headLen], bracketedPasteEndBytes); idx >= 0 {
-					payloadEnd := tailStart + idx
-					consumed := (idx + endLen) - tailLen
-					raw := make([]byte, len(r.pasteRaw)+consumed)
-					copy(raw, r.pasteRaw)
-					copy(raw[len(r.pasteRaw):], buf[i:i+consumed])
-					acts = append(acts, InputAction{
-						Kind:    ActionBracketedPaste,
-						Data:    raw,
-						Payload: cloneBytes(r.pasteBuf[:payloadEnd]),
-					})
-					i += consumed
-					r.inPaste = false
-					r.pasteOverflow = false
-					r.pasteBuf = r.pasteBuf[:0]
-					r.pasteRaw = r.pasteRaw[:0]
-					continue
-				}
+			prevL := len(r.pasteBuf)
+			if prevL > 0 { ts := max(0, prevL-(endLen-1)); tl, hl := prevL-ts, min(endLen-1, n-i); var win [12]byte; copy(win[:tl], r.pasteBuf[ts:]); copy(win[tl:tl+hl], buf[i:i+hl]); if idx := bytes.Index(win[:tl+hl], bracketedPasteEndBytes); idx >= 0 { cons := idx + endLen - tl; acts = append(acts, InputAction{Kind: ActionBracketedPaste, Data: append(cloneBytes(r.pasteRaw), buf[i:i+cons]...), Payload: cloneBytes(r.pasteBuf[:ts+idx])}); i += cons; r.inPaste, r.pasteBuf, r.pasteRaw = false, r.pasteBuf[:0], r.pasteRaw[:0]; continue } }
+			if rel := bytes.Index(buf[i:], bracketedPasteEndBytes); rel >= 0 {
+				ep := i + rel + endLen
+				if prevL+rel <= maxBracketedPasteBytes {
+					var dataB, payB []byte
+					if prevL == 0 && len(r.pasteRaw) == len(bracketedPasteStartBytes) && i >= len(bracketedPasteStartBytes) && bytes.Equal(buf[i-len(bracketedPasteStartBytes):i], bracketedPasteStartBytes) { dataB, payB = buf[i-len(bracketedPasteStartBytes):ep:ep], buf[i:i+rel:i+rel] } else { dataB, payB = append(cloneBytes(r.pasteRaw), buf[i:ep]...), append(cloneBytes(r.pasteBuf), buf[i:i+rel]...) }
+					acts = append(acts, InputAction{Kind: ActionBracketedPaste, Data: dataB, Payload: payB})
+				} else { pass(cloneBytes(r.pasteRaw)); pass(buf[i:ep]) }
+				i = ep; r.inPaste, r.pasteBuf, r.pasteRaw = false, r.pasteBuf[:0], r.pasteRaw[:0]; continue
 			}
-
-			if relEnd := bytes.Index(buf[i:], bracketedPasteEndBytes); relEnd >= 0 {
-				totalPayload := prevLen + relEnd
-				endPos := i + relEnd + endLen
-				if totalPayload <= maxBracketedPasteBytes {
-					payload := make([]byte, totalPayload)
-					copy(payload, r.pasteBuf)
-					copy(payload[prevLen:], buf[i:i+relEnd])
-					raw := make([]byte, len(r.pasteRaw)+relEnd+endLen)
-					copy(raw, r.pasteRaw)
-					copy(raw[len(r.pasteRaw):], buf[i:endPos])
-					acts = append(acts, InputAction{
-						Kind:    ActionBracketedPaste,
-						Data:    raw,
-						Payload: payload,
-					})
-				} else {
-					appendPass(r.pasteRaw)
-					appendPass(buf[i:endPos])
-				}
-				i = endPos
-				r.inPaste = false
-				r.pasteOverflow = false
-				r.pasteBuf = r.pasteBuf[:0]
-				r.pasteRaw = r.pasteRaw[:0]
-				continue
-			}
-
-			if prevLen+(n-i) > maxBracketedPasteBytes {
-				tail := updatePasteTail(nil, r.pasteBuf, endLen-1)
-				appendPass(r.pasteRaw)
-				r.pasteBuf = tail
-				r.pasteRaw = nil
-				r.pasteOverflow = true
-				continue
-			}
-
-			r.pasteBuf = append(r.pasteBuf, buf[i:]...)
-			r.pasteRaw = append(r.pasteRaw, buf[i:]...)
-			break
+			if prevL+(n-i) > maxBracketedPasteBytes { pass(cloneBytes(r.pasteRaw)); r.pasteBuf, r.pasteRaw, r.pasteOverflow = keepTail(nil, r.pasteBuf, endLen-1), nil, true; continue }
+			r.pasteBuf, r.pasteRaw = append(r.pasteBuf, buf[i:]...), append(r.pasteRaw, buf[i:]...); break
 		}
-
-		if buf[i] != 0x1b {
-			rel := bytes.IndexByte(buf[i:], 0x1b)
-			if rel < 0 {
-				appendPass(buf[i:])
-				break
-			}
-			appendPass(buf[i : i+rel])
-			i += rel
-			continue
-		}
-
-		// buf[i] == 0x1b
-		if i+1 >= n {
-			r.pending = append(r.pending[:0], buf[i:]...)
-			break
-		}
-
-		next := buf[i+1]
-		switch next {
-		case 'h':
-			// Alt+h opens the in-process interactive Dashboard modal!
-			acts = append(acts, InputAction{Kind: ActionOpenModal})
-			i += 2
-
-		case 'i':
-			// Alt+i opens the in-process interactive Dashboard modal directly on Tab 3 (Git, Media & Stash)!
-			acts = append(acts, InputAction{Kind: ActionOpenMediaModal})
-			i += 2
-
+		if buf[i] != 0x1b { if rel := bytes.IndexByte(buf[i:], 0x1b); rel < 0 { pass(buf[i:]); break } else { pass(buf[i : i+rel]); i += rel; continue } }
+		if i+1 >= n { r.pending = append(r.pending[:0], buf[i:]...); break }
+		switch buf[i+1] {
+		case 'h': acts = append(acts, InputAction{Kind: ActionOpenModal}); i += 2
+		case 'i': acts = append(acts, InputAction{Kind: ActionOpenMediaModal}); i += 2
 		case '[':
-			if i+2 >= n {
-				r.pending = append(r.pending[:0], buf[i:]...)
-				return acts
-			}
-			third := buf[i+2]
-			switch third {
-			case '<':
-				// SGR mouse: \x1b[<btn;col;rowM or \x1b[<btn;col;rowm
-				consumed, mev, incomplete, validMouse := parseSGRMouse(buf[i:])
-				if incomplete {
-					r.pending = append(r.pending[:0], buf[i:]...)
-					return acts
-				}
-				if validMouse {
-					acts = append(acts, InputAction{
-						Kind:  ActionMouse,
-						Mouse: mev,
-					})
-				} else {
-					appendPass(buf[i : i+consumed])
-				}
-				i += consumed
-
-			case 'M':
-				// Classic 6-byte X10 mouse: \x1b[M<cb><cx><cy>
-				if i+6 > n {
-					r.pending = append(r.pending[:0], buf[i:]...)
-					return acts
-				}
-				cb := int(buf[i+3]) - 32
-				cx := int(buf[i+4]) - 32
-				cy := int(buf[i+5]) - 32
-				if cb >= 0 && cx >= 1 && cy >= 1 {
-					acts = append(acts, InputAction{
-						Kind: ActionMouse,
-						Mouse: MouseEvent{
-							Button: cb,
-							Col:    cx,
-							Row:    cy,
-							Press:  (cb & 3) != 3,
-							Raw:    cloneBytes(buf[i : i+6]),
-						},
-					})
-				} else {
-					appendPass(buf[i : i+6])
-				}
-				i += 6
-
+			if i+2 >= n { r.pending = append(r.pending[:0], buf[i:]...); return acts }
+			switch buf[i+2] {
+			case '<': cons, mev, inc, ok := parseSGRMouseB(buf[i:]); if inc { r.pending = append(r.pending[:0], buf[i:]...); return acts }; if ok { acts = append(acts, InputAction{Kind: ActionMouse, Mouse: mev}) } else { pass(buf[i : i+cons]) }; i += cons
+			case 'M': if i+6 > n { r.pending = append(r.pending[:0], buf[i:]...); return acts }; cb, cx, cy := int(buf[i+3])-32, int(buf[i+4])-32, int(buf[i+5])-32; if cb >= 0 && cx >= 1 && cy >= 1 { acts = append(acts, InputAction{Kind: ActionMouse, Mouse: MouseEvent{cb, cx, cy, cb&3 != 3, buf[i : i+6 : i+6]}}) } else { pass(buf[i : i+6]) }; i += 6
 			default:
-				// Any other CSI sequence (arrows, Shift+Tab, bracketed paste \x1b[200~, Fn keys, etc.)
-				consumed, incomplete := scanGenericCSI(buf[i:])
-				if incomplete {
-					r.pending = append(r.pending[:0], buf[i:]...)
-					return acts
-				}
-				seq := buf[i : i+consumed]
-				if bytes.Equal(seq, bracketedPasteStartBytes) {
-					r.inPaste = true
-					r.pasteOverflow = false
-					r.pasteBuf = r.pasteBuf[:0]
-					r.pasteRaw = append(r.pasteRaw[:0], seq...)
-					i += consumed
-					continue
-				}
-				if k, ok := decodeEnhancedKeySeq(seq); ok && k.modBits == 2 {
-					if k.matchesASCII('h') {
-						if k.eventType != 3 {
-							acts = append(acts, InputAction{Kind: ActionOpenModal})
-						}
-						i += consumed
-						continue
-					}
-					if k.matchesASCII('i') {
-						if k.eventType != 3 {
-							acts = append(acts, InputAction{Kind: ActionOpenMediaModal})
-						}
-						i += consumed
-						continue
-					}
-				}
-				appendPass(seq)
-				i += consumed
+				cons, inc := scanGenericCSI(buf[i:]); if inc { r.pending = append(r.pending[:0], buf[i:]...); return acts }; seq := buf[i : i+cons]
+				if bytes.Equal(seq, bracketedPasteStartBytes) { r.inPaste, r.pasteOverflow, r.pasteBuf, r.pasteRaw = true, false, r.pasteBuf[:0], append(r.pasteRaw[:0], seq...); i += cons; continue }
+				if k, ok := decodeEnhancedKeySeq(seq); ok && k.modBits == 2 { if k.matchesASCII('h') { if k.eventType != 3 { acts = append(acts, InputAction{Kind: ActionOpenModal}) }; i += cons; continue }; if k.matchesASCII('i') { if k.eventType != 3 { acts = append(acts, InputAction{Kind: ActionOpenMediaModal}) }; i += cons; continue } }
+				pass(seq); i += cons
 			}
-
-		case 'O':
-			// SS3 sequence (\x1bOA..\x1bOS)
-			if i+2 >= n {
-				r.pending = append(r.pending[:0], buf[i:]...)
-				return acts
-			}
-			appendPass(buf[i : i+3])
-			i += 3
-
-		case 0x1b:
-			// Double ESC: pass the first ESC immediately and parse the second normally.
-			appendPass(buf[i : i+1])
-			i++
-
-		default:
-			// Other Alt+<key> sequences pass through immediately.
-			appendPass(buf[i : i+2])
-			i += 2
+		case 'O': if i+2 >= n { r.pending = append(r.pending[:0], buf[i:]...); return acts }; pass(buf[i : i+3]); i += 3
+		case 0x1b: pass(buf[i : i+1]); i++
+		default: pass(buf[i : i+2]); i += 2
 		}
 	}
-
 	return acts
 }
 
-func updatePasteTail(prev, chunk []byte, maxTail int) []byte {
-	if maxTail <= 0 {
-		return nil
+func keepTail(prev, chunk []byte, maxT int) []byte { if len(chunk) >= maxT { return cloneBytes(chunk[len(chunk)-maxT:]) }; kp := min(len(prev), maxT-len(chunk)); return append(cloneBytes(prev[len(prev)-kp:]), chunk...) }
+func parseSGRMouseB(seq []byte) (int, MouseEvent, bool, bool) {
+	var v [3]int; part, cur, dig := 0, 0, false
+	for j := 3; j < len(seq) && j <= 48; j++ {
+		if ch := seq[j]; ch >= '0' && ch <= '9' { cur, dig = cur*10+int(ch-'0'), true } else if ch == ';' { if !dig || part >= 2 { return j + 1, MouseEvent{}, false, false }; v[part], part, cur, dig = cur, part+1, 0, false } else if ch == 'M' || ch == 'm' { if dig && part == 2 && v[0] >= 0 && v[1] >= 1 && cur >= 1 { return j + 1, MouseEvent{v[0], v[1], cur, ch == 'M', seq[:j+1 : j+1]}, false, true }; return j + 1, MouseEvent{}, false, false } else { return j + 1, MouseEvent{}, false, false }
 	}
-	if len(chunk) >= maxTail {
-		out := make([]byte, maxTail)
-		copy(out, chunk[len(chunk)-maxTail:])
-		return out
-	}
-	keepPrev := maxTail - len(chunk)
-	if keepPrev > len(prev) {
-		keepPrev = len(prev)
-	}
-	out := make([]byte, keepPrev+len(chunk))
-	copy(out, prev[len(prev)-keepPrev:])
-	copy(out[keepPrev:], chunk)
-	return out
+	return 0, MouseEvent{}, len(seq) <= 49, false
 }
-
-func parseSGRMouse(seq []byte) (consumed int, mev MouseEvent, incomplete bool, validMouse bool) {
-	// seq starts with "\x1b[<"
-	const maxSGRLen = 48
-	for j := 3; j < len(seq); j++ {
-		ch := seq[j]
-		if ch == 'M' || ch == 'm' {
-			body := string(seq[3:j])
-			parts := strings.Split(body, ";")
-			if len(parts) == 3 {
-				btn, e1 := strconv.Atoi(parts[0])
-				col, e2 := strconv.Atoi(parts[1])
-				row, e3 := strconv.Atoi(parts[2])
-				if e1 == nil && e2 == nil && e3 == nil && btn >= 0 && col >= 1 && row >= 1 {
-					return j + 1, MouseEvent{
-						Button: btn,
-						Col:    col,
-						Row:    row,
-						Press:  ch == 'M',
-						Raw:    cloneBytes(seq[:j+1]),
-					}, false, true
-				}
-			}
-			return j + 1, MouseEvent{}, false, false
-		}
-		if (ch < '0' || ch > '9') && ch != ';' {
-			return j + 1, MouseEvent{}, false, false
-		}
-		if j >= maxSGRLen {
-			return j + 1, MouseEvent{}, false, false
-		}
-	}
-	return 0, MouseEvent{}, true, false
-}
-
-func scanGenericCSI(seq []byte) (consumed int, incomplete bool) {
-	// seq starts with "\x1b["
-	const maxCSILen = 64
-	for j := 2; j < len(seq); j++ {
-		ch := seq[j]
-		if ch >= 0x40 && ch <= 0x7e {
-			return j + 1, false
-		}
-		if ch < 0x20 || ch > 0x3f || j >= maxCSILen {
-			if j == 2 {
-				return 3, false
-			}
-			return j, false
-		}
-	}
-	return 0, true
-}
-
-// decodedEnhancedKey represents a key event decoded from either Kitty Keyboard Protocol
-// (`CSI <cp>[:<shifted>[:<base>]][;<mods>[:<event>]][;<text>] u`) or xterm modifyOtherKeys
-// (`CSI 27;<mods>;<cp> ~`).
-type decodedEnhancedKey struct {
-	codepoint        int
-	shiftedCodepoint int
-	baseCodepoint    int
-	modBits          int // 1=Shift, 2=Alt, 4=Ctrl, 8=Super, 16=Hyper, 32=Meta (CapsLock/NumLock masked via & 0x3F)
-	eventType        int // 1=press, 2=repeat, 3=release
-}
-
-func (k decodedEnhancedKey) matchesASCII(lower byte) bool {
-	return asciiLowerMatches(k.codepoint, lower) ||
-		asciiLowerMatches(k.shiftedCodepoint, lower) ||
-		asciiLowerMatches(k.baseCodepoint, lower)
-}
-
-func asciiLowerMatches(cp int, lower byte) bool {
-	if lower < 'a' || lower > 'z' {
-		return false
-	}
-	if cp == int(lower) {
-		return true
-	}
-	if cp >= 'A' && cp <= 'Z' && byte(cp-'A'+'a') == lower {
-		return true
-	}
-	return false
-}
-
-func parseNonNegASCIIInt(s string) (int, bool) {
-	if s == "" {
-		return 0, false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return 0, false
-		}
-	}
-	v, err := strconv.Atoi(s)
-	if err != nil || v < 0 {
-		return 0, false
-	}
-	return v, true
-}
-
+func scanGenericCSI(seq []byte) (int, bool) { for j := 2; j < len(seq); j++ { if ch := seq[j]; ch >= 0x40 && ch <= 0x7e { return j + 1, false } else if ch < 0x20 || ch > 0x3f || j >= 64 { return max(3, j), false } }; return 0, true }
+func (k decodedEnhancedKey) matchesASCII(lo byte) bool { m := func(cp int) bool { return cp == int(lo) || (cp >= 'A' && cp <= 'Z' && byte(cp-'A'+'a') == lo) }; return m(k.codepoint) || m(k.shiftedCodepoint) || m(k.baseCodepoint) }
+func parseASCIIIntB(b []byte) (int, bool) { if len(b) == 0 { return 0, false }; v := 0; for _, c := range b { if c < '0' || c > '9' { return 0, false }; v = v*10 + int(c-'0') }; return v, true }
+func splitBytes3(b []byte, sep byte) ([3][]byte, int) { var p [3][]byte; cnt := 0; for i := 0; i <= len(b); cnt++ { s := i; for i < len(b) && b[i] != sep { i++ }; if cnt < 3 { p[cnt] = b[s:i] }; i++ }; return p, cnt }
 func decodeEnhancedKeySeq(seq []byte) (decodedEnhancedKey, bool) {
-	if len(seq) < 4 || seq[0] != 0x1b || seq[1] != '[' {
-		return decodedEnhancedKey{}, false
+	if len(seq) < 4 || seq[0] != 0x1b || seq[1] != '[' { return decodedEnhancedKey{}, false }; final, body := seq[len(seq)-1], seq[2:len(seq)-1]; if len(body) == 0 { return decodedEnhancedKey{}, false }
+	parts, cnt := splitBytes3(body, ';')
+	if final == 'u' {
+		if cnt > 3 { return decodedEnhancedKey{}, false }; kp, kcnt := splitBytes3(parts[0], ':'); if kcnt > 3 { return decodedEnhancedKey{}, false }
+		cp, ok := parseASCIIIntB(kp[0]); if !ok || cp <= 0 { return decodedEnhancedKey{}, false }; sh, base := 0, 0
+		if len(kp[1]) > 0 { if sh, ok = parseASCIIIntB(kp[1]); !ok { return decodedEnhancedKey{}, false } }; if len(kp[2]) > 0 { if base, ok = parseASCIIIntB(kp[2]); !ok { return decodedEnhancedKey{}, false } }
+		mod, ev := 1, 1; if cnt >= 2 && len(parts[1]) > 0 { mp, mcnt := splitBytes3(parts[1], ':'); if mcnt > 2 { return decodedEnhancedKey{}, false }; if len(mp[0]) > 0 { if mod, ok = parseASCIIIntB(mp[0]); !ok || mod < 1 { return decodedEnhancedKey{}, false } }; if mcnt == 2 && len(mp[1]) > 0 { if ev, ok = parseASCIIIntB(mp[1]); !ok || ev < 1 || ev > 3 { return decodedEnhancedKey{}, false } } }
+		if cnt == 3 { for _, c := range parts[2] { if (c < '0' || c > '9') && c != ':' { return decodedEnhancedKey{}, false } } }
+		return decodedEnhancedKey{cp, sh, base, max(0, mod-1) & 0x3F, ev}, true
 	}
-	final := seq[len(seq)-1]
-	body := string(seq[2 : len(seq)-1])
-	if body == "" {
-		return decodedEnhancedKey{}, false
-	}
-
-	switch final {
-	case 'u':
-		params := strings.Split(body, ";")
-		if len(params) == 0 || len(params) > 3 {
-			return decodedEnhancedKey{}, false
-		}
-
-		// Param 1: <codepoint>[:<shifted>[:<base>]]
-		keyParts := strings.Split(params[0], ":")
-		if len(keyParts) == 0 || len(keyParts) > 3 || keyParts[0] == "" {
-			return decodedEnhancedKey{}, false
-		}
-		cp, ok := parseNonNegASCIIInt(keyParts[0])
-		if !ok || cp <= 0 {
-			return decodedEnhancedKey{}, false
-		}
-		shifted := 0
-		if len(keyParts) >= 2 && keyParts[1] != "" {
-			v, vok := parseNonNegASCIIInt(keyParts[1])
-			if !vok {
-				return decodedEnhancedKey{}, false
-			}
-			shifted = v
-		}
-		base := 0
-		if len(keyParts) >= 3 && keyParts[2] != "" {
-			v, vok := parseNonNegASCIIInt(keyParts[2])
-			if !vok {
-				return decodedEnhancedKey{}, false
-			}
-			base = v
-		}
-
-		// Param 2 (optional): <modifiers>[:<eventType>]
-		modifiers := 1
-		eventType := 1
-		if len(params) >= 2 && params[1] != "" {
-			modParts := strings.Split(params[1], ":")
-			if len(modParts) > 2 {
-				return decodedEnhancedKey{}, false
-			}
-			if modParts[0] != "" {
-				m, mok := parseNonNegASCIIInt(modParts[0])
-				if !mok || m < 1 {
-					return decodedEnhancedKey{}, false
-				}
-				modifiers = m
-			}
-			if len(modParts) == 2 && modParts[1] != "" {
-				ev, evok := parseNonNegASCIIInt(modParts[1])
-				if !evok || ev < 1 || ev > 3 {
-					return decodedEnhancedKey{}, false
-				}
-				eventType = ev
-			}
-		}
-
-		// Param 3 (optional, Kitty flag 8): associated text codepoints (colon-separated digits) — ignore cleanly.
-		if len(params) == 3 && params[2] != "" {
-			for i := 0; i < len(params[2]); i++ {
-				ch := params[2][i]
-				if (ch < '0' || ch > '9') && ch != ':' {
-					return decodedEnhancedKey{}, false
-				}
-			}
-		}
-
-		modBits := 0
-		if modifiers > 1 {
-			modBits = (modifiers - 1) & 0x3F
-		}
-		return decodedEnhancedKey{
-			codepoint:        cp,
-			shiftedCodepoint: shifted,
-			baseCodepoint:    base,
-			modBits:          modBits,
-			eventType:        eventType,
-		}, true
-
-	case '~':
-		// xterm modifyOtherKeys: \x1b[27;<modifiers>;<codepoint>~
-		parts := strings.Split(body, ";")
-		if len(parts) != 3 || parts[0] != "27" {
-			return decodedEnhancedKey{}, false
-		}
-		modifiers, ok1 := parseNonNegASCIIInt(parts[1])
-		if !ok1 || modifiers < 1 {
-			return decodedEnhancedKey{}, false
-		}
-		cp, ok2 := parseNonNegASCIIInt(parts[2])
-		if !ok2 || cp <= 0 {
-			return decodedEnhancedKey{}, false
-		}
-		modBits := 0
-		if modifiers > 1 {
-			modBits = (modifiers - 1) & 0x3F
-		}
-		return decodedEnhancedKey{
-			codepoint: cp,
-			modBits:   modBits,
-			eventType: 1,
-		}, true
-
-	default:
-		return decodedEnhancedKey{}, false
-	}
+	if final == '~' && cnt == 3 && len(parts[0]) == 2 && parts[0][0] == '2' && parts[0][1] == '7' { if mod, ok1 := parseASCIIIntB(parts[1]); ok1 && mod >= 1 { if cp, ok2 := parseASCIIIntB(parts[2]); ok2 && cp > 0 { return decodedEnhancedKey{codepoint: cp, modBits: max(0, mod-1) & 0x3F, eventType: 1}, true } } }
+	return decodedEnhancedKey{}, false
 }
-
-// HitTest resolves 1-based terminal mouse coordinates (col1, row1) against hitmap,
-// using tracked 1-based topRow (falling back to bottom-anchored rows when topRow <= 0).
-// Returns whether the click fell inside the HUD's vertical row band and the smallest-area
-// matching core.Rect (if any).
-func HitTest(hitmap *core.PtyHitmap, topRow, termRows, col1, row1 int) (inHudArea bool, hit *core.Rect) {
-	if hitmap == nil || hitmap.LineCount <= 0 {
-		return false, nil
-	}
-	top := topRow
-	if top <= 0 {
-		top = termRows - hitmap.LineCount + 1
-		if top < 1 {
-			top = 1
-		}
-	}
-	relY := row1 - top
-	relX := col1 - 1
-	if relY < 0 || relY >= hitmap.LineCount {
-		return false, nil
-	}
-	if relX < 0 {
-		return true, nil
-	}
-
-	var best *core.Rect
-	bestArea := int(^uint(0) >> 1)
-	for i := range hitmap.Rects {
-		r := hitmap.Rects[i]
-		if !r.Contains(relX, relY) {
-			continue
-		}
-		area := r.W * r.H
-		if best == nil || area < bestArea {
-			cp := r
-			best = &cp
-			bestArea = area
-		}
-	}
-	return true, best
+func HitTest(hm *core.PtyHitmap, topRow, termRows, col1, row1 int) (bool, *core.Rect) {
+	if hm == nil || hm.LineCount <= 0 { return false, nil }; top := topRow; if top <= 0 { top = max(1, termRows-hm.LineCount+1) }
+	relY, relX := row1-top, col1-1; if relY < 0 || relY >= hm.LineCount { return false, nil }; if relX < 0 { return true, nil }
+	var best *core.Rect; for i, bestA := 0, int(^uint(0)>>1); i < len(hm.Rects); i++ { if r := hm.Rects[i]; r.Contains(relX, relY) && (best == nil || r.W*r.H < bestA) { cp := r; best, bestA = &cp, r.W*r.H } }; return true, best
 }
-
-// HitTestWithScreen resolves 1-based terminal mouse coordinates (col1, row1) against hitmap
-// using a two-layer ultraviolet-proof row resolution pipeline:
-//  1. Live 2D virtual screen matching against hitmap.PlainLines (checking the clicked row directly
-//     first, then scanning bottom-up via tracker.FindPlainLineTopRow).
-//  2. Tracked sentinel OSC 8 / legacy 7777 anchorTopRow.
-//  3. Bottom-anchored fallback (max(1, termRows - hitmap.LineCount + 1)).
-func HitTestWithScreen(hitmap *core.PtyHitmap, anchorTopRow, termRows int, tracker *OutputTracker, col1, row1 int) (inHudArea bool, hit *core.Rect) {
-	inHudArea, hit, _ = hitTestWithScreenRow(hitmap, anchorTopRow, termRows, tracker, col1, row1)
-	return inHudArea, hit
+func HitTestWithScreen(hm *core.PtyHitmap, anchorTopRow, termRows int, tracker *OutputTracker, col1, row1 int) (bool, *core.Rect) { in, hit, _ := hitTestWithScreenRow(hm, anchorTopRow, termRows, tracker, col1, row1); return in, hit }
+func hitTestWithScreenRow(hm *core.PtyHitmap, anchorTopRow, termRows int, tracker *OutputTracker, col1, row1 int) (bool, *core.Rect, int) {
+	if hm == nil || hm.LineCount <= 0 { return false, nil, 0 }; top := 0
+	if tracker != nil && len(hm.PlainLines) > 0 { if top = tracker.matchDirectRowTopRow(row1, hm.PlainLines); top <= 0 { top = tracker.FindPlainLineTopRow(hm.PlainLines) } }
+	if top <= 0 && anchorTopRow > 0 { top = anchorTopRow }; if top <= 0 { top = max(1, termRows-hm.LineCount+1) }
+	in, rect := HitTest(hm, top, termRows, col1, row1); return in, rect, top
 }
-
-func hitTestWithScreenRow(hitmap *core.PtyHitmap, anchorTopRow, termRows int, tracker *OutputTracker, col1, row1 int) (inHudArea bool, hit *core.Rect, resolvedTopRow int) {
-	if hitmap == nil || hitmap.LineCount <= 0 {
-		return false, nil, 0
-	}
-	topRow := 0
-	if tracker != nil && len(hitmap.PlainLines) > 0 {
-		if directTop := tracker.matchDirectRowTopRow(row1, hitmap.PlainLines); directTop > 0 {
-			topRow = directTop
-		} else if found := tracker.FindPlainLineTopRow(hitmap.PlainLines); found > 0 {
-			topRow = found
-		}
-	}
-	if topRow <= 0 && anchorTopRow > 0 {
-		topRow = anchorTopRow
-	}
-	if topRow <= 0 {
-		topRow = termRows - hitmap.LineCount + 1
-		if topRow < 1 {
-			topRow = 1
-		}
-	}
-	inHud, rect := HitTest(hitmap, topRow, termRows, col1, row1)
-	return inHud, rect, topRow
-}
-
-func cloneBytes(b []byte) []byte {
-	cp := make([]byte, len(b))
-	copy(cp, b)
-	return cp
-}
+func cloneBytes(b []byte) []byte { cp := make([]byte, len(b)); copy(cp, b); return cp }
