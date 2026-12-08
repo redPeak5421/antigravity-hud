@@ -47,7 +47,7 @@ func TestUpdaterCoreSecurityAndEndToEnd(t *testing.T) {
 		if strings.Contains(req.URL, "api.github.com") { apiAuth = req.Headers["Authorization"] }
 		switch req.URL {
 		case "https://api.github.com/repos/redpeak5421/antigravity-hud/releases/latest":
-			if mode == "rl" { return &FetchResponse{StatusCode: 403}, nil }; if mode == "404" { return &FetchResponse{StatusCode: 404}, nil }; return &FetchResponse{StatusCode: 200, Body: []byte(`{"tag_name":"v0.2.0"}`)}, nil
+			if mode == "rl" { return &FetchResponse{StatusCode: 403}, nil }; if mode == "404" { return &FetchResponse{StatusCode: 404}, nil }; if mode == "file-redir" { return &FetchResponse{StatusCode: 302, Location: "file:///etc/passwd"}, nil }; return &FetchResponse{StatusCode: 200, Body: []byte(`{"tag_name":"v0.2.0"}`)}, nil
 		case "https://api.github.com/repos/redpeak5421/antigravity-hud/releases/tags/v0.2.0": return &FetchResponse{StatusCode: 429}, nil
 		case "https://github.com/redpeak5421/antigravity-hud/releases/latest": return &FetchResponse{StatusCode: 302, Location: "https://github.com/redpeak5421/antigravity-hud/releases/tag/v0.2.0"}, nil
 		case "https://raw.githubusercontent.com/redpeak5421/antigravity-hud/main/plugin.json": return &FetchResponse{StatusCode: 200, Body: []byte(`{"name":"antigravity-hud","version":"0.2.0"}`)}, nil
@@ -63,6 +63,7 @@ func TestUpdaterCoreSecurityAndEndToEnd(t *testing.T) {
 	mode = "rl"; if res, e := Run(context.Background(), Options{CheckOnly: true, Fetcher: ft}); e != nil || !res.RateLimitFallback || res.TargetVersion != "0.2.0" { t.Fatalf("rl: %+v %v", res, e) }
 	mode = "404"; if res, e := Run(context.Background(), Options{CheckOnly: true, Fetcher: ft}); e != nil || !res.NoReleasesYet || res.TargetVersion != "0.2.0" { t.Fatalf("404: %+v %v", res, e) }
 	mode = ""; if res, e := Run(context.Background(), Options{Version: "0.2.0", CheckOnly: true, Fetcher: ft}); e != nil || !res.RateLimitFallback || res.TargetVersion != "0.2.0" { t.Fatalf("pin429: %+v %v", res, e) }
+	mode = "file-redir"; if _, e := Run(context.Background(), Options{CheckOnly: true, Fetcher: ft}); e == nil || !strings.Contains(e.Error(), "unsupported scheme") { t.Fatalf("file redirect must fail: %v", e) }
 	mode = "tamper"; if _, e := Run(context.Background(), Options{Fetcher: ft}); e == nil || !strings.Contains(e.Error(), "SHA-256 mismatch") { t.Fatalf("tamper: %v", e) }
 	mode = ""; if res, e := Run(context.Background(), Options{Fetcher: ft}); e != nil || !res.Updated || cdnAuth != "" || readManifestVer(filepath.Join(plug, "plugin.json")) != "0.2.0" || isReg(staleDup) { t.Fatalf("upd: %+v %v cdn=%q dup=%v", res, e, cdnAuth, isReg(staleDup)) }
 	if c, e := ReadUpdateCheckCache(); e != nil || c.LatestVersion != "0.2.0" || c.UpdateAvailable { t.Fatalf("cache: %+v %v", c, e) }

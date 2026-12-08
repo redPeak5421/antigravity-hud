@@ -201,7 +201,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	fetch := func(rawURL string, isAPI, follow bool, maxB int64, dest string) (*FetchResponse, error) {
 		for cur, hop := rawURL, 0; hop <= 10; hop++ {
 			u, err := url.Parse(cur); if err != nil { return nil, err }
-			if strings.EqualFold(u.Scheme, "file") {
+			if hop == 0 && strings.EqualFold(u.Scheme, "file") {
 				p, err := fileURLToPath(u); if err != nil { return nil, err }; info, err := os.Stat(p); if err != nil { if errors.Is(err, os.ErrNotExist) { return &FetchResponse{StatusCode: 404}, nil }; if errors.Is(err, os.ErrPermission) { return &FetchResponse{StatusCode: 403}, nil }; return nil, err }
 				if info.IsDir() { return &FetchResponse{StatusCode: 404}, nil }; if maxB > 0 && info.Size() > maxB { return nil, errors.New("file exceeds limit") }
 				if dest != "" { in, err := os.Open(p); if err != nil { return nil, err }; defer in.Close(); _, err = writeBounded(dest, in, maxB, 0o600, false); return &FetchResponse{StatusCode: 200}, err }; b, err := os.ReadFile(p); return &FetchResponse{StatusCode: 200, Body: b}, err
