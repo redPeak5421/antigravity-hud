@@ -1,987 +1,116 @@
 package render
 
 import (
-	"fmt"
-	"net/url"
-	"sort"
-	"strings"
-	"time"
-
-	"github.com/redpeak5421/antigravity-hud/internal/core"
-	"github.com/redpeak5421/antigravity-hud/internal/i18n"
-	"github.com/redpeak5421/antigravity-hud/internal/theme"
-	"github.com/redpeak5421/antigravity-hud/internal/width"
+	"strconv"; "strings"
+	"github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/i18n"; "github.com/redpeak5421/antigravity-hud/internal/width"
 )
 
-// RenderDrawer renders any of the 8 expandable grokbuild-style contextual inspector drawers
-// (`quota`, `context`, `media`, `git`, `agents`, `tools`, `checkpoints`, `theme`) bounded strictly
-// to `targetWidth` columns with pixel-accurate `core.Rect` mouse hit-targets.
+type hdrBtn struct { id, act, tip strRef; lbl string; ci int }
+type drawerCtx struct { rc *renderCtx; cat *i18n.Catalog; li, w int; active core.DrawerKind; closeU strRef }
+
 func RenderDrawer(snap *core.HudSnapshot, drawer core.DrawerKind, targetWidth int) core.RenderOutput {
-	if snap == nil {
-		snap = &core.HudSnapshot{Config: core.DefaultConfig()}
-	}
-	effW := targetWidth
-	if effW <= 0 {
-		effW = resolveEffectiveWidth(snap)
-	}
-	if effW < 20 {
-		effW = 20
-	}
-
-	if drawer == "" || drawer == core.DrawerNone || !drawer.IsValid() {
-		return core.RenderOutput{Width: effW}
-	}
-
-	cfg := resolveEffectiveConfig(snap)
-	pal := theme.ResolveForSnapshot(&core.HudSnapshot{Config: cfg, UI: snap.UI})
-	icons := IconsFor(cfg.IconMode)
-
-	convID := strings.TrimSpace(snap.ConversationID)
-	if convID == "" && snap.Status != nil {
-		convID = snap.Status.EffectiveSessionID()
-	}
-	if convID == "" {
-		convID = strings.TrimSpace(snap.SessionID)
-	}
-	now := snap.GeneratedAt
-	if now.IsZero() {
-		now = time.Now()
-	}
-
-	rc := &renderCtx{
-		snap:     snap,
-		cfg:      cfg,
-		preset:   cfg.Preset,
-		pal:      pal,
-		icons:    icons,
-		stage:    classifyStage(effW),
-		effWidth: effW,
-		convID:   convID,
-		hovered:  strings.TrimSpace(snap.UI.HoveredID),
-		now:      now,
-	}
-
-	lang := cfg.Language
-	if strings.TrimSpace(snap.Config.Language) == "" && strings.TrimSpace(snap.UI.ActiveLanguage) != "" {
-		lang = core.NormalizeLanguage(snap.UI.ActiveLanguage)
-	}
-	cat := i18n.Lookup(lang)
-
-	db := newDrawerBuilder(rc, effW, drawer, cat)
-	switch drawer {
-	case core.DrawerQuota:
-		db.buildQuotaDrawer()
-	case core.DrawerContext:
-		db.buildContextDrawer()
-	case core.DrawerMedia:
-		db.buildMediaDrawer()
-	case core.DrawerGit:
-		db.buildGitDrawer()
-	case core.DrawerAgents:
-		db.buildAgentsDrawer()
-	case core.DrawerTools:
-		db.buildToolsDrawer()
-	case core.DrawerCheckpoints:
-		db.buildCheckpointsDrawer()
-	case core.DrawerTheme:
-		db.buildThemeDrawer()
-	}
-
-	return db.finish()
+	if snap == nil { snap = &core.HudSnapshot{Config: core.DefaultConfig()} }; effW := max(20, pick(targetWidth > 0, targetWidth, resolveWidth(snap))); if drawer == "" || drawer == core.DrawerNone || !drawer.IsValid() { return core.RenderOutput{Width: effW} }
+	rc := acquireCtx(snap, effW); defer rc.release(); lang := rc.cfg.Language; if strings.TrimSpace(snap.Config.Language) == "" && strings.TrimSpace(snap.UI.ActiveLanguage) != "" { lang = core.NormalizeLanguage(snap.UI.ActiveLanguage) }
+	li := max(0, langIdx(core.NormalizeLanguage(lang))); db := drawerCtx{rc: rc, cat: &catCache[li], li: li, w: effW, active: drawer, closeU: uRef(uDrClose)}
+	switch drawer { case core.DrawerQuota: db.dQuota(); case core.DrawerContext: db.dContext(); case core.DrawerMedia: db.dMedia(); case core.DrawerGit: db.dGit(); case core.DrawerAgents: db.dAgents(); case core.DrawerTools: db.dTools(); case core.DrawerCheckpoints: db.dCheckpoints(); case core.DrawerTheme: db.dTheme() }; return rc.materialize()
 }
-
-type drawerBuilder struct {
-	rc           *renderCtx
-	cat          i18n.Catalog
-	width        int
-	activeDrawer core.DrawerKind
-	lines        []string
-	rects        []core.Rect
+func (db *drawerCtx) appPadCell(dst []byte, s string, cols int) []byte { tr := truncTo(db.rc.sb3[:0], s, cols); dst = append(dst, tr...); if p := cols - visW(tr); p > 0 { dst = appRep(dst, repSpc, 1, p) }; return dst }
+func (db *drawerCtx) pushLine(b []byte) { rc := db.rc; if len(rc.lines) > 0 { rc.lineBuf = append(rc.lineBuf, '\n') }; s := int32(len(rc.lineBuf)); rc.lineBuf = append(rc.lineBuf, b...); rc.lines = append(rc.lines, lineRef{s, int32(len(rc.lineBuf))}) }
+func (db *drawerCtx) appBoxH(dst []byte, n int) []byte { if n <= 0 { return dst }; h := db.rc.sb2[:0]; if db.rc.ic.BoxH == "─" { h = appRep(h, repBoxH, 3, n) } else { h = appRep(h, repDsh, 1, n) }; return appSeqWrap(dst, db.rc.cp.dim, b2s(h)) }
+func (db *drawerCtx) emptyRow(msg string) { db.row(func(rc *renderCtx) { rc.dm(msg) }) }
+func (db *drawerCtx) footer() { ic := db.rc.ic; b := append(db.rc.sb1[:0], ic.BoxBL...); if inner := max(0, db.w-2); inner > 0 { if ic.BoxH == "─" { b = appRep(b, repBoxH, 3, inner) } else { b = appRep(b, repDsh, 1, inner) } }; out := appSeqWrap(db.rc.tmp[:0], db.rc.cp.dim, b2s(append(b, ic.BoxBR...))); if db.w < 2 { out = append(out[:0], width.Truncate(b2s(out), db.w, "")...) }; db.pushLine(out) }
+func (db *drawerCtx) header(title string, extra *hdrBtn) {
+	rc, ic, ed := db.rc, db.rc.ic, &boxEdges[db.rc.icIdx]; type rBtn struct { s, e, w int; sp spanRef; hasSp bool }
+	mk := func(b hdrBtn) rBtn { s0, sp0 := len(rc.buf), len(rc.spans); rc.segW = 0; rc.btn(b.id, b.lbl, b.ci, b.act, strRef{}, b.tip); var sp spanRef; has := len(rc.spans) > sp0; if has { sp = rc.spans[sp0] }; return rBtn{s0, len(rc.buf), rc.segW, sp, has} }
+	rc.buf, rc.spans = rc.buf[:0], rc.spans[:0]; closeB := mk(hdrBtn{lRef(lDrClose), db.closeU, rc.put(db.cat.DrawerCloseTip), ic.CloseX, cCrit}); var btns [2]rBtn; nB := 1; if extra != nil { btns[0], btns[1], nB = mk(*extra), closeB, 2 } else { btns[0] = closeB }
+	btnsW, pref, suff := btns[0].w+pick(nB == 2, 1+btns[1].w, 0), ed[0], ed[1]; if db.w < 36 { pref, suff = ed[2], ed[3] }; pW, sW := visW(pref), visW(suff); avail := db.w - pW - 1 - btnsW - sW
+	if avail < 4 { btns[0], nB, btnsW = closeB, 1, closeB.w; avail = db.w - pW - 1 - btnsW - sW; if avail < 4 { pref, suff = ed[2], ed[3]; pW, sW = visW(pref), visW(suff); avail = db.w - pW - 1 - btnsW - sW }; avail = max(1, avail) }
+	cleanT := truncTo(rc.sb3[:0], title, avail); b := appBoldWrap(appSeqWrap(rc.tmp[:0], rc.cp.dim, pref), rc.cp.p.Tier, rc.cp.seq[cAccent], cleanT); curX, y := pW+visW(cleanT), len(rc.lines)
+	if gap := db.w - curX - btnsW - sW; gap >= 2 { b = append(db.appBoxH(append(b, ' '), gap-2), ' '); curX += gap } else if gap == 1 { b = append(b, ' '); curX++ }
+	for i := range nB { bt := btns[i]; if i > 0 && curX+1+bt.w+sW <= db.w { b = append(b, ' '); curX++ }; if curX+bt.w+sW > db.w { break }; if bt.hasSp { rc.addSpanClamped(bt.sp, curX, y, bt.w, db.w) }; b = append(b, rc.buf[bt.s:bt.e]...); curX += bt.w }
+	if rem := db.w - curX - sW; rem > 0 { b = db.appBoxH(b, rem); curX += rem }; if curX+sW <= db.w { b = appSeqWrap(b, rc.cp.dim, suff); curX += sW }; if curX > db.w { b = append(b[:0], width.Truncate(b2s(b), db.w, "…")...) }; db.pushLine(b)
+	if db.w >= 68 { dot := pick(rc.cfg.IconMode == core.IconModeASCII, "* ", "● "); db.row(func(rc *renderCtx) { for i, dk := range core.AllDrawerKinds { if i > 0 { rc.sp() }; lbl, ci := tabLbls[db.li][i], cMuted; if dk == db.active { lbl, ci = b2s(append(append(rc.sb1[:0], dot...), lbl...)), cOK }; rc.btn(lRef(lDrTab0+i), lbl, ci, uRef(i), db.closeU, rc.put(tabTips[db.li][i])) } }) }
 }
-
-func newDrawerBuilder(rc *renderCtx, w int, active core.DrawerKind, cat i18n.Catalog) *drawerBuilder {
-	return &drawerBuilder{rc: rc, cat: cat, width: w, activeDrawer: active}
+func (db *drawerCtx) row(fn func(rc *renderCtx)) {
+	rc, ic := db.rc, db.rc.ic; rc.buf, rc.spans = rc.buf[:0], rc.spans[:0]; rc.begin(); fn(rc); lW, rW, inW := 2, 2, db.w-4; if inW < 6 { lW, rW, inW = 0, 0, db.w }
+	y, vis, raw := len(rc.lines), rc.segW, rc.buf; spLim := vis; if vis > inW { tr := width.Truncate(b2s(raw), inW, "…"); vis = width.VisibleWidth(tr); spLim = max(0, vis-1); raw = append(rc.tmp[:0], tr...) }
+	rc.addClamped(rc.spans, lW, y, spLim, db.w-rW); if len(rc.lines) > 0 { rc.lineBuf = append(rc.lineBuf, '\n') }; s := len(rc.lineBuf); if lW > 0 { rc.lineBuf = appSeqWrap(rc.lineBuf, rc.cp.dim, ic.BoxV+" ") }; rc.lineBuf = append(rc.lineBuf, raw...); if pad := inW - vis; pad > 0 { rc.lineBuf = appRep(rc.lineBuf, repSpc, 1, pad) }; if rW > 0 { rc.lineBuf = appSeqWrap(rc.lineBuf, rc.cp.dim, " "+ic.BoxV) }
+	if lW == 0 && width.VisibleWidth(b2s(rc.lineBuf[s:])) > db.w { tr := width.Truncate(b2s(rc.lineBuf[s:]), db.w, "…"); rc.lineBuf = append(rc.lineBuf[:s], tr...) }; rc.lines = append(rc.lines, lineRef{int32(s), int32(len(rc.lineBuf))})
 }
-
-func padCell(s string, cols int) string {
-	return width.PadRight(width.Truncate(s, cols, "…"), cols)
+func (db *drawerCtx) dQuota() {
+	rc, cat := db.rc, db.cat; analyzeQuotaInto(&rc.qa, &rc.qwBuf, &rc.qgBuf, &rc.qcBuf, &rc.lkBuf, rc.snap.Status, rc.now); t0 := len(rc.meta); rc.meta = rc.qa.appendSummary(rc.meta)
+	ttl := append(append(append(rc.sb1[:0], rc.ic.Quota...), ' '), cat.DrawerQuotaTitle...); if rc.qa.RawPlanTier != "" { ttl = append(append(ttl, " · "...), rc.qa.RawPlanTier...) }
+	db.header(b2s(ttl), &hdrBtn{lRef(lDrQuotaCopy), rc.putCopy(b2s(rc.meta[t0:])), rc.put(cat.DrawerQuotaCopyTip), cat.BtnCopy, cAccent}); if !rc.qa.HasData() { db.emptyRow(cat.QuotaEmpty); db.footer(); return }
+	barW, isAsc := pick(db.w < 56, 6, 10), rc.cfg.IconMode == core.IconModeASCII; caret, pSafe, pFast, wlW := pick(isAsc, ">", "▸"), pick(isAsc, "+", "▲")+cat.QuotaPaceSafe, pick(isAsc, "-", "▼")+cat.QuotaPaceFast, max(12, max(visW(cat.QuotaWeekLimit), visW(cat.QuotaFiveHourLimit))+2)
+	addW := func(lbl string, w *QuotaWindow) {
+		if w == nil { return }; db.row(func(rc *renderCtx) {
+			wci, dm := rc.quotaCol(w.Pct), rc.cp.dim; rc.buf = appBarSeq(appSeqWrap(rc.buf, dm, b2s(db.appPadCell(append(rc.sb1[:0], "  "...), lbl, wlW))), w.Pct, barW, rc.cfg.Display.BarStyle, rc.cfg.IconMode, rc.cp.seq[wci], dm)
+			pRaw := append(strconv.AppendFloat(rc.sb1[:0], w.Pct, 'f', 2, 64), '%'); pf := append(append(rc.sb2[:0], repSpc[:max(0, 7-len(pRaw))]...), pRaw...); rc.buf = append(appSeqWrap(append(rc.buf, ' '), rc.cp.seq[wci], b2s(pf)), "  "...); rc.segW += 2 + wlW + barW + 1 + len(pf) + 2
+			if w.UnusedFull { rc.dm(cat.QuotaAvailable) } else if w.ResetSec > 0 { s := appDur(append(append(rc.sb1[:0], rc.ic.Reset...), ' '), w.ResetSec, " "); rc.buf = appSeqWrap(rc.buf, dm, b2s(s)); rc.segW += visW(rc.ic.Reset) + len(s) - len(rc.ic.Reset) }
+			rc.buf = append(rc.buf, "  "...); rc.segW += 2; rc.fg(pick(w.PaceSafe, cOK, cWarn), pick(w.PaceSafe, pSafe, pFast))
+		})
+	}
+	for _, g := range rc.qa.Groups { db.row(func(rc *renderCtx) { rc.bd(pick(g.Active, cAccent, cMuted), b2s(append(append(append(rc.sb1[:0], caret...), ' '), g.Title...))); if g.Active { rc.sp(); rc.fg(cOK, b2s(append(append(append(rc.sb1[:0], caret...), ' '), cat.QuotaActiveBadge...))) }; if g.ModelsDesc != "" { rc.dm(b2s(append(append(append(rc.sb1[:0], "  ("...), g.ModelsDesc...), ')'))) } }); addW(cat.QuotaWeekLimit, g.Weekly); addW(cat.QuotaFiveHourLimit, g.FiveHour); for i := range g.ExtraBuckets { addW(g.ExtraBuckets[i].Label, &g.ExtraBuckets[i]) } }
+	if rc.qa.CreditsRemaining != nil || rc.qa.BankedResets > 0 { db.row(func(rc *renderCtx) { if rc.qa.CreditsRemaining != nil { rc.dm(b2s(append(append(rc.sb1[:0], cat.QuotaCredits...), ": "...))); rc.fg(cAccent, b2s(strconv.AppendInt(rc.sb2[:0], *rc.qa.CreditsRemaining, 10))) }; if rc.qa.BankedResets > 0 { if rc.qa.CreditsRemaining != nil { rc.dm("  ·  ") }; v := strconv.AppendInt(rc.sb2[:0], int64(rc.qa.BankedResets), 10); if rc.qa.BankedClaimable > 0 { pre, suf, _ := strings.Cut(cat.QuotaClaimableFmt, "%d"); v = append(strconv.AppendInt(append(append(v, ' '), pre...), int64(rc.qa.BankedClaimable), 10), suf...) }; rc.dm(b2s(append(append(rc.sb1[:0], cat.QuotaBankedResets...), ": "...))); rc.fg(cOK, b2s(v)) } }) }
+	db.footer()
 }
-
-// addHeader renders `┌─ Title ───────── [Action] [✕] ─┐` bounded strictly to db.width.
-func (db *drawerBuilder) addHeader(title string, extraBtns ...segment) {
-	ic := db.rc.icons
-	pal := db.rc.pal
-	closeSeg := db.makeBtn("drawer.close", ic.CloseX, pal.Critical, "", db.rc.actURI("drawer/close"), "", db.cat.DrawerCloseTip)
-
-	btns := append([]segment{}, extraBtns...)
-	btns = append(btns, closeSeg)
-
-	calcBtnsW := func(list []segment) int {
-		w := 0
-		for i, b := range list {
-			if i > 0 {
-				w++
-			}
-			w += b.Width
-		}
-		return w
-	}
-	btnsW := calcBtnsW(btns)
-
-	compactBorder := db.width < 36
-	prefixStr := ic.BoxTL + ic.BoxH + " "
-	suffixStr := " " + ic.BoxH + ic.BoxTR
-	if compactBorder {
-		prefixStr = ic.BoxTL + " "
-		suffixStr = ic.BoxTR
-	}
-	prefixW := width.VisibleWidth(prefixStr)
-	suffixW := width.VisibleWidth(suffixStr)
-
-	availTitle := db.width - prefixW - 1 - btnsW - suffixW
-	if availTitle < 4 {
-		// Drop extra header buttons (preserving `[✕]`) and switch to compact borders if still tight.
-		btns = []segment{closeSeg}
-		btnsW = calcBtnsW(btns)
-		availTitle = db.width - prefixW - 1 - btnsW - suffixW
-		if availTitle < 4 {
-			compactBorder = true
-			prefixStr = ic.BoxTL + " "
-			suffixStr = ic.BoxTR
-			prefixW = width.VisibleWidth(prefixStr)
-			suffixW = width.VisibleWidth(suffixStr)
-			availTitle = db.width - prefixW - 1 - btnsW - suffixW
-		}
-		if availTitle < 1 {
-			availTitle = 1
-		}
-	}
-
-	cleanTitle := width.Truncate(title, availTitle, "…")
-	titleW := width.VisibleWidth(cleanTitle)
-
-	var lb strings.Builder
-	curX := 0
-	y := len(db.lines)
-
-	lb.WriteString(pal.Dim(prefixStr))
-	curX += prefixW
-
-	styledTitle := pal.FGBold(pal.Accent, cleanTitle)
-	lb.WriteString(styledTitle)
-	curX += titleW
-
-	gap := db.width - curX - btnsW - suffixW
-	if gap >= 2 {
-		lb.WriteByte(' ')
-		curX++
-		fillCount := gap - 2
-		if fillCount > 0 {
-			fill := strings.Repeat(ic.BoxH, fillCount)
-			lb.WriteString(pal.Dim(fill))
-			curX += width.VisibleWidth(fill)
-		}
-		lb.WriteByte(' ')
-		curX++
-	} else if gap == 1 {
-		lb.WriteByte(' ')
-		curX++
-	}
-
-	for i, b := range btns {
-		if i > 0 && curX+1+b.Width+suffixW <= db.width {
-			lb.WriteByte(' ')
-			curX++
-		}
-		if curX+b.Width+suffixW > db.width {
-			break
-		}
-		db.rects = appendClampedSpans(db.rects, b.Spans, curX, y, b.Width, db.width)
-		lb.WriteString(b.Text)
-		curX += b.Width
-	}
-
-	rem := db.width - curX - suffixW
-	if rem > 0 {
-		lb.WriteString(pal.Dim(strings.Repeat(ic.BoxH, rem)))
-		curX += rem
-	}
-	if curX+suffixW <= db.width {
-		lb.WriteString(pal.Dim(suffixStr))
-	}
-
-	line := lb.String()
-	if width.VisibleWidth(line) > db.width {
-		line = width.Truncate(line, db.width, "…")
-	}
-	db.lines = append(db.lines, line)
-	if db.width >= 68 {
-		db.addDrawerSwitcherRow()
-	}
+func (db *drawerCtx) dContext() {
+	rc, cat := db.rc, db.cat; usedPct, inT, caT, outT, maxT := 0.0, 0, 0, 0, 200_000
+	if rc.snap.Status != nil && rc.snap.Status.ContextWindow != nil { cw := rc.snap.Status.ContextWindow; if cw.ContextWindowSize > 0 { maxT = cw.ContextWindowSize }; if cw.UsedPercentage != nil { usedPct = *cw.UsedPercentage }; if cw.CurrentUsage != nil { inT, caT, outT = cw.CurrentUsage.InputTokens+cw.CurrentUsage.CacheCreationInputTokens, cw.CurrentUsage.CacheReadInputTokens, cw.CurrentUsage.OutputTokens } else { inT, outT = cw.TotalInputTokens, cw.TotalOutputTokens } }
+	sum := append(appTok(append(appTok(append(strconv.AppendFloat(append(append(rc.sb1[:0], cat.DrawerContextTitle...), ' '), usedPct, 'f', 1, 64), "% ("...), inT+caT+outT), '/'), maxT), ')')
+	db.header(b2s(append(append(append(rc.sb2[:0], rc.ic.Context...), ' '), sum...)), &hdrBtn{lRef(lDrCtxCopy), rc.putCopy(b2s(sum)), rc.put(cat.DrawerContextCopyTip), cat.BtnCopy, cAccent}); lblW := max(12, max(visW(cat.ContextAllocation), visW(cat.ContextTopHeavy))+2)
+	db.row(func(rc *renderCtx) { bw, dm := pick(db.w < 70, 4, 8), rc.cp.dim; rc.buf = append(appBarSeq(appSeqWrap(rc.buf, dm, b2s(db.appPadCell(rc.sb1[:0], cat.ContextAllocation, lblW))), usedPct, bw, rc.cfg.Display.BarStyle, rc.cfg.IconMode, rc.cp.seq[rc.ctxCol(usedPct)], dm), ' '); rc.segW += lblW + bw + 1; kv := func(sep bool, ci int, k string, n int) { if sep { rc.dm(" · ") }; s := appTok(append(append(rc.sb1[:0], k...), ':'), n); rc.buf = appSeqWrap(rc.buf, rc.cp.seq[ci], b2s(s)); rc.segW += visW(k) + len(s) - len(k) }; kv(false, cModel, cat.ContextIn, inT); kv(true, cOK, cat.ContextCache, caT); kv(true, cEffort, cat.ContextOut, outT); if rc.snap.Transcript.EstTurnsToCompact > 0 { pre, suf, _ := strings.Cut(cat.ContextTurnsToCompactFmt, "%d"); rc.dm(b2s(append(strconv.AppendInt(append(append(rc.sb1[:0], " · "...), pre...), int64(rc.snap.Transcript.EstTurnsToCompact), 10), suf...))) } })
+	if len(rc.snap.Transcript.TopTokenHogs) > 0 { db.row(func(rc *renderCtx) { rc.buf = appSeqWrap(rc.buf, rc.cp.dim, b2s(db.appPadCell(rc.sb1[:0], cat.ContextTopHeavy, lblW))); rc.segW += lblW; for i := range min(3, len(rc.snap.Transcript.TopTokenHogs)) { if i > 0 { rc.dm(" · ") }; h := rc.snap.Transcript.TopTokenHogs[i]; u := rc.putCopy(pick(h.Path != "", h.Path, h.Label)); rc.pill(rc.put("hog.", decTab[i]), b2s(append(appTok(append(append(append(strconv.AppendInt(append(rc.sb1[:0], '#'), int64(h.StepIndex), 10), ' '), truncTo(rc.sb3[:0], h.Label, 14)...), " (+"...), h.Tokens), ')')), cWarn, u, u, rc.put(h.Label)) } }) }
+	db.footer()
 }
-
-// addDrawerSwitcherRow renders a compact clickable in-TUI drawer navigation bar
-// right below the header whenever db.width >= 68 (pure foreground, zero background SGR).
-func (db *drawerBuilder) addDrawerSwitcherRow() {
-	rc := db.rc
-	pal := rc.pal
-	r := db.newRow()
-	activeDot := "● "
-	if rc.cfg.IconMode == core.IconModeASCII {
-		activeDot = "* "
+func (db *drawerCtx) dMedia() {
+	rc, cat := db.rc, db.cat; var ex *hdrBtn; if len(rc.snap.StagedMedia) > 0 { ex = &hdrBtn{lRef(lDrStageClr), uRef(uStageClr), rc.put(cat.DrawerMediaClearStagedTip), rc.ic.CloseX + " " + cat.BtnClearAll, cCrit} }
+	db.header(rc.ic.Media+" "+cat.DrawerMediaTitle, ex); tokU, isAsc := pick(cat.UnitTokShort != "", cat.UnitTokShort, "tok"), rc.cfg.IconMode == core.IconModeASCII; prevIc, pinIc, arr := pick(isAsc, "Z", "🔍"), pick(isAsc, "P", "📌"), pick(isAsc, "->", "→"); prevL, inW := prevIc+" "+cat.BtnPreview, pick(db.w-4 < 6, db.w, db.w-4); rBtnsW, hasAny := 9+visW(prevL)+visW(pinIc)+visW(rc.ic.CloseX), false
+	if rc.cfg.Display.ShowClipboard && rc.snap.Clipboard != nil && rc.snap.Clipboard.HasImage { hasAny = true; cb := rc.snap.Clipboard; db.row(func(rc *renderCtx) { rc.fg(cMedia, b2s(append(append(append(appTok(append(appBytes(append(strconv.AppendInt(append(strconv.AppendInt(append(append(append(append(rc.sb1[:0], rc.ic.Clipboard...), ' '), cat.MediaClipboard...), ": "...), int64(cb.Width), 10), "×"...), int64(cb.Height), 10), " ("...), cb.Bytes), " · ~"...), cb.EstTokens), ' '), tokU...), ") "...))); rc.btn(lRef(lDrClipPrev), prevL, cAccent, uRef(uClipPrev), strRef{}, rc.put(cat.DrawerMediaClipPreviewTip)); rc.sp(); rc.btn(lRef(lDrClipOpt), rc.ic.CompactBolt+" "+cat.BtnCompress, cWarn, uRef(uClipOpt), strRef{}, rc.put(cat.DrawerMediaClipCompressTip)); rc.sp(); rc.btn(lRef(lDrClipClr), rc.ic.CloseX+" "+cat.BtnClear, cCrit, uRef(uClipClr), strRef{}, rc.put(cat.DrawerMediaClipClearTip)) }) }
+	lim := min(6, len(rc.snap.StagedMedia))
+	for i := range lim {
+		m := rc.snap.StagedMedia[i]; hasAny = true; idxS := b2s(strconv.AppendInt(rc.sb2[:0], int64(pick(m.Index > 0, m.Index, i+1)), 10)); id := pick(m.ID != "", m.ID, idxS); var mb [64]byte; mp := mb[:0]; addM := func(fn func([]byte) []byte) { if len(mp) > 0 { mp = append(mp, " · "...) }; mp = fn(mp) }
+		if m.Width > 0 && m.Height > 0 { addM(func(b []byte) []byte { return strconv.AppendInt(append(strconv.AppendInt(b, int64(m.Width), 10), "×"...), int64(m.Height), 10) }) }; if m.Bytes > 0 { addM(func(b []byte) []byte { return appBytes(b, m.Bytes) }) }; if m.EstTokens > 0 { addM(func(b []byte) []byte { return append(append(appTok(append(b, '~'), m.EstTokens), ' '), tokU...) }) }
+		meta, pref := b2s(mp), "#"+idxS+" "; availP := inW - rBtnsW; availN := availP - len(pref) - pick(meta != "", 2+visW(meta), 0); pl := append(rc.sb1[:0], pref...); if availN >= 8 { pl = db.appPadCell(pl, m.Name, min(20, availN)); if meta != "" { pl = append(append(pl, "  "...), meta...) } } else { pl = append(pl, truncTo(rc.sb3[:0], m.Name, pick(availP-len(pref) >= 6, availP-len(pref), 8))...) }
+		vURI := rc.putActEsc("media/viewer/", id, false); var tip strRef; if meta != "" { tip = rc.put(m.Name, " (", meta, ")") } else { tip = rc.put(m.Name) }
+		db.row(func(rc *renderCtx) { rc.pill(rc.put("drawer.stage.item.", idxS), b2s(pl), cMedia, vURI, strRef{}, tip); rc.sp(); rc.btn(rc.put("drawer.stage.preview.", idxS), prevL, cAccent, vURI, strRef{}, rc.put(cat.BtnPreview, " ", m.Name)); rc.sp(); rc.btn(rc.put("drawer.stage.pin.", idxS), pinIc, pick(m.Pinned, cOK, cMuted), rc.putActEsc("stage/pin/", id, false), strRef{}, rc.put(pick(m.Pinned, cat.ViewerBtnPinned, cat.ViewerBtnPin), " ", m.Name)); rc.sp(); rc.btn(rc.put("drawer.stage.rm.", id), rc.ic.CloseX, cCrit, rc.putActEsc("stage/rm/", id, false), strRef{}, rc.put(cat.BtnRemove, " ", m.Name)) })
 	}
-	for i, kind := range core.AllDrawerKinds {
-		if i > 0 {
-			r.space()
-		}
-		col := pal.Muted
-		tabLbl := db.cat.DrawerTabLabel(kind)
-		lbl := tabLbl
-		if kind == db.activeDrawer {
-			col = pal.OK
-			lbl = activeDot + tabLbl
-		}
-		r.addButton(
-			"drawer.tab."+string(kind),
-			lbl,
-			col,
-			"",
-			rc.actURI("drawer/toggle/"+string(kind)),
-			rc.actURI("drawer/close"),
-			fmt.Sprintf(db.cat.DrawerSwitchTipFmt, tabLbl),
-		)
-	}
-	db.addRow(r)
+	if hasAny { hint := prevIc + " / Alt+i " + arr + " " + cat.ViewerTitle + "  ·  " + pinIc + " " + cat.ViewerBtnPin + "  ·  " + rc.ic.CloseX + " " + cat.BtnRemove; if len(rc.snap.StagedMedia) > lim { hint = "+" + strconv.Itoa(len(rc.snap.StagedMedia)-lim) + "  ·  " + hint }; db.emptyRow(hint) } else { db.emptyRow(cat.DrawerMediaEmpty) }; db.footer()
 }
-
-// addRow renders `│ <content padded/truncated to innerWidth> │` and shifts span Rects to exact X/Y.
-func (db *drawerBuilder) addRow(sb *segBuilder) {
-	ic := db.rc.icons
-	pal := db.rc.pal
-	leftBorder := pal.Dim(ic.BoxV + " ")
-	rightBorder := pal.Dim(" " + ic.BoxV)
-	leftW := 2
-	rightW := 2
-	innerW := db.width - leftW - rightW
-	if innerW < 6 {
-		leftBorder = ""
-		rightBorder = ""
-		leftW = 0
-		rightW = 0
-		innerW = db.width
-	}
-
-	y := len(db.lines)
-	rawContent := sb.buf.String()
-	visW := width.VisibleWidth(rawContent)
-	spanLimit := visW
-	if visW > innerW {
-		rawContent = width.Truncate(rawContent, innerW, "…")
-		visW = width.VisibleWidth(rawContent)
-		spanLimit = visW
-		if spanLimit > 0 {
-			spanLimit-- // exclude trailing 1-cell ellipsis `…`
-		}
-	}
-	db.rects = appendClampedSpans(db.rects, sb.spans, leftW, y, spanLimit, db.width-rightW)
-
-	paddedContent := width.PadRight(rawContent, innerW)
-	line := leftBorder + paddedContent + rightBorder
-	if width.VisibleWidth(line) > db.width {
-		line = width.Truncate(line, db.width, "…")
-	}
-	db.lines = append(db.lines, line)
+func (db *drawerCtx) dGit() {
+	rc, cat, g := db.rc, db.cat, db.rc.snap.Git; br := g.Branch; if br == "" && rc.snap.Status != nil && rc.snap.Status.VCS != nil { br = rc.snap.Status.VCS.Branch }; if br == "" { br = cat.GitNoBranch }
+	ttl := append(append(append(strconv.AppendInt(append(strconv.AppendInt(append(strconv.AppendInt(append(append(append(append(append(append(rc.sb1[:0], rc.ic.Git...), ' '), cat.DrawerGitTitle...), ": "...), br...), " (+"...), int64(g.AddedLines), 10), "/-"...), int64(g.DeletedLines), 10), " · "...), int64(g.ChangedFiles), 10), ' '), cat.UnitFiles...), ')')
+	db.header(b2s(ttl), &hdrBtn{lRef(lDrGitCopy), rc.putCopy(br), rc.put(cat.DrawerGitCopyBranchTip), cat.BtnCopyBranch, cGitBr})
+	if len(g.ModifiedPaths) == 0 { db.row(func(rc *renderCtx) { rc.fg(pick(g.Dirty, cGitDirty, cOK), pick(g.Dirty, cat.GitWorkingTreeDirty, cat.GitWorkingTreeClean)) }) } else { for i := range min(5, len(g.ModifiedPaths)) { fc := g.ModifiedPaths[i]; full := pick(g.RepoRoot != "" && !strings.HasPrefix(fc.Path, "/"), g.RepoRoot+"/"+fc.Path, fc.Path); sc := pick(fc.Status == "A", cGitAdd, pick(fc.Status == "D", cGitDel, cGitDirty)); db.row(func(rc *renderCtx) { rc.buf = appSeqWrap(rc.buf, rc.cp.seq[sc], b2s(append(db.appPadCell(rc.sb1[:0], fc.Status, 2), ' '))); rc.segW += 3; rc.pill(rc.put("drawer.git.file.", decTab[i]), truncTo(rc.sb3[:0], fc.Path, 38), cProject, rc.putCopy(full), rc.putCopy(fc.Path), rc.put(full)); if fc.Added > 0 || fc.Deleted > 0 { a, d := strconv.AppendInt(append(rc.sb1[:0], '+'), int64(fc.Added), 10), strconv.AppendInt(append(rc.sb2[:0], '-'), int64(fc.Deleted), 10); rc.sp(); rc.buf = appSeqWrap(appSeqWrap(appSeqWrap(rc.buf, rc.cp.seq[cGitAdd], b2s(a)), rc.cp.dim, "/"), rc.cp.seq[cGitDel], b2s(d)); rc.segW += 1 + len(a) + len(d) } }) } }; db.footer()
 }
-
-func (db *drawerBuilder) addFooter() {
-	ic := db.rc.icons
-	pal := db.rc.pal
-	inner := db.width - 2
-	if inner < 0 {
-		inner = 0
-	}
-	line := pal.Dim(ic.BoxBL + strings.Repeat(ic.BoxH, inner) + ic.BoxBR)
-	if width.VisibleWidth(line) > db.width {
-		line = width.Truncate(line, db.width, "")
-	}
-	db.lines = append(db.lines, line)
+func (db *drawerCtx) locState(s string) string { switch strings.ToLower(strings.TrimSpace(s)) { case "working", "running": return db.cat.StateWorking; case "waiting": return db.cat.StateWaiting; case "done", "completed": return db.cat.StateDone }; return s }
+func (db *drawerCtx) dAgents() {
+	rc, cat, rows := db.rc, db.cat, 0; db.header(rc.ic.Swarm+" "+cat.DrawerAgentsTitle+pick(rc.snap.Swarm.Title != "", ": "+rc.snap.Swarm.Title, ""), &hdrBtn{lRef(lDrAgentsDash), uRef(uDashOpen), rc.put(cat.DrawerOpenFullDashTip), rc.ic.Dashboard + " " + cat.BtnDashboard, cModel})
+	for i := range min(5, len(rc.snap.Swarm.Workers)) { w := rc.snap.Swarm.Workers[i]; rows++; db.row(func(rc *renderCtx) { rc.buf = appSeqWrap(appSeqWrap(rc.buf, rc.cp.seq[pick(w.State == "working", cToolRun, pick(w.State == "done", cOK, cMuted))], b2s(append(db.appPadCell(append(rc.sb1[:0], "● "...), w.Name, 16), ' '))), rc.cp.seq[cAgent], b2s(append(db.appPadCell(rc.sb2[:0], db.locState(w.State), 10), ' '))); rc.segW += 30; if w.Task != "" { rc.dm(truncTo(rc.sb3[:0], w.Task, 36)) } }) }
+	if rows == 0 && rc.snap.Status != nil { for i := range min(5, len(rc.snap.Status.Subagents)) { sa := rc.snap.Status.Subagents[i]; rows++; db.row(func(rc *renderCtx) { rc.buf = appSeqWrap(rc.buf, rc.cp.seq[cAgent], b2s(append(append(db.appPadCell(append(db.appPadCell(append(rc.sb1[:0], "● "...), sa.Name, 16), ' '), db.locState(sa.Status), 10), ' '), sa.Model...))); rc.segW += 30 + visW(sa.Model) }) } }
+	if rows == 0 { db.emptyRow(cat.DrawerAgentsEmpty) }; db.footer()
 }
-
-func (db *drawerBuilder) makeBtn(id, label string, fg theme.ColorSpec, oscURI, actURI, rightURI, tip string) segment {
-	sb := newSegBuilder(db.rc.pal, db.rc.cfg, db.rc.hovered)
-	sb.addButton(id, label, fg, oscURI, actURI, rightURI, tip)
-	seg, _ := sb.finish("btn", 0, 0)
-	return seg
+func (db *drawerCtx) dTools() {
+	rc, cat, tr := db.rc, db.cat, db.rc.snap.Transcript; db.header(rc.ic.ToolRunning+" "+cat.DrawerToolsTitle, nil); start := len(rc.lines)
+	for i := range min(3, len(tr.ActiveTools)) { t := tr.ActiveTools[i]; db.row(func(rc *renderCtx) { rc.fg(cToolRun, b2s(append(append(db.appPadCell(append(append(rc.sb1[:0], rc.ic.ToolRunning...), ' '), t.Name, 14), ' '), truncTo(rc.sb3[:0], t.Target, 36)...))) }) }
+	if len(tr.ToolCounts) > 0 { var ka [16]string; keys := ka[:0]; if len(tr.ToolCounts) > 16 { keys = make([]string, 0, len(tr.ToolCounts)) }; for k := range tr.ToolCounts { keys = append(keys, k) }; sortStrs(keys); db.row(func(rc *renderCtx) { rc.dm(cat.ToolsCompleted + ": "); for i, k := range keys { if i > 0 { rc.dm(" · ") }; s := strconv.AppendInt(append(append(rc.sb1[:0], k...), "×"...), int64(tr.ToolCounts[k]), 10); rc.buf = appSeqWrap(rc.buf, rc.cp.seq[cToolDone], b2s(s)); rc.segW += visW(k) + len(s) - len(k) - 1 } }) }
+	for i := range min(4, len(tr.UpdateSteps)) { st := tr.UpdateSteps[i]; gl, ci := "○", cMuted; switch st.Status { case "done": gl, ci = rc.ic.ToolDone, cOK; case "in_progress": gl, ci = rc.ic.StepActive, cAccent; case "failed": gl, ci = rc.ic.ToolError, cCrit }; db.row(func(rc *renderCtx) { rc.fg(ci, b2s(append(append(append(rc.sb1[:0], gl...), ' '), truncTo(rc.sb3[:0], st.Title, 52)...))) }) }
+	if len(rc.lines) == start { db.emptyRow(cat.DrawerToolsEmpty) }; db.footer()
 }
-
-func (db *drawerBuilder) newRow() *segBuilder {
-	return newSegBuilder(db.rc.pal, db.rc.cfg, db.rc.hovered)
+func (db *drawerCtx) dCheckpoints() {
+	rc, cat, shown := db.rc, db.cat, 0; db.header(rc.ic.Checkpoint+" "+cat.DrawerCheckpointsTitle, nil)
+	for i := len(rc.snap.Checkpoints) - 1; i >= 0 && shown < 4; i-- { cp := rc.snap.Checkpoints[i]; shown++; db.row(func(rc *renderCtx) { sha := cp.CommitSHA; if len(sha) > 7 { sha = sha[:7] }; ts := b2s(strconv.AppendInt(rc.sb2[:0], int64(cp.Turn), 10)); tp := append(append(append(append(rc.sb1[:0], cat.CheckpointTurn...), " #"...), ts...), repSpc[:max(0, 3-len(ts))]...); rc.fg(cModel, b2s(append(tp, ' '))); rc.dm(sha + " "); rc.buf = appSeqWrap(rc.buf, rc.cp.dim, b2s(append(db.appPadCell(rc.sb1[:0], cp.PromptPreview, 24), ' '))); rc.segW += 25; pre, suf, _ := strings.Cut(cat.CheckpointRestoreTipFmt, "%d"); rc.btn(rc.put("drawer.checkpoint.undo.", ts), rc.ic.Checkpoint+" "+cat.BtnUndo, cAccent, rc.putAct("checkpoint/undo/", ts), strRef{}, rc.put(pre, ts, suf)) }) }
+	for i := range min(2, len(rc.snap.Stashes)) { st := rc.snap.Stashes[i]; shown++; db.row(func(rc *renderCtx) { rc.fg(cStash, b2s(append(db.appPadCell(append(db.appPadCell(append(append(append(append(rc.sb1[:0], rc.ic.Stash...), ' '), cat.StashLabel...), ' '), st.ID, 8), ' '), st.Text, 20), ' '))); rc.btn(rc.put("drawer.stash.pop.", st.ID), cat.BtnPop, cOK, rc.putActEsc("stash/pop/", st.ID, false), strRef{}, rc.put(cat.StashPopTip)); rc.sp(); rc.btn(rc.put("drawer.stash.rm.", st.ID), rc.ic.CloseX, cCrit, rc.putActEsc("stash/rm/", st.ID, false), strRef{}, rc.put(cat.StashDeleteTip)) }) }
+	if shown == 0 { db.emptyRow(cat.DrawerCheckpointsEmpty) }; db.footer()
 }
-
-func (db *drawerBuilder) finish() core.RenderOutput {
-	return core.RenderOutput{
-		Lines: db.lines,
-		Text:  strings.Join(db.lines, "\n"),
-		Rects: db.rects,
-		Width: db.width,
-	}
-}
-
-func (db *drawerBuilder) buildQuotaDrawer() {
-	rc := db.rc
-	pal := rc.pal
-	cat := db.cat
-	qa := AnalyzeQuota(rc.snap.Status, rc.now)
-
-	title := rc.icons.Quota + " " + cat.DrawerQuotaTitle
-	if qa.RawPlanTier != "" {
-		title += " · " + qa.RawPlanTier
-	}
-	copyBtn := db.makeBtn("drawer.quota.copy", cat.BtnCopy, pal.Accent, "", rc.copyURI(qa.SummaryText()), "", cat.DrawerQuotaCopyTip)
-	db.addHeader(title, copyBtn)
-
-	if !qa.HasData() {
-		r := db.newRow()
-		r.writeRaw(pal.Dim(cat.QuotaEmpty))
-		db.addRow(r)
-		db.addFooter()
-		return
-	}
-
-	barW := 10
-	if db.width < 56 {
-		barW = 6
-	}
-	caret := "▸"
-	paceSafeLbl := "▲" + cat.QuotaPaceSafe
-	paceFastLbl := "▼" + cat.QuotaPaceFast
-	if rc.cfg.IconMode == core.IconModeASCII {
-		caret = ">"
-		paceSafeLbl = "+" + cat.QuotaPaceSafe
-		paceFastLbl = "-" + cat.QuotaPaceFast
-	}
-
-	winLblW := max(12, max(width.VisibleWidth(cat.QuotaWeekLimit), width.VisibleWidth(cat.QuotaFiveHourLimit))+2)
-
-	addWindowRow := func(label string, w *QuotaWindow) {
-		if w == nil {
-			return
-		}
-		r := db.newRow()
-		wCol := pal.QuotaRemainingColor(w.Pct, rc.cfg.Thresholds)
-		r.writeRaw(pal.Dim("  " + padCell(label, winLblW)))
-		r.writeRaw(RenderBar(w.Pct, barW, rc.cfg.Display.BarStyle, rc.cfg.IconMode, pal, wCol))
-		r.writeRaw(" " + pal.FG(wCol, fmt.Sprintf("%6.2f%%", w.Pct)) + "  ")
-		if w.UnusedFull {
-			r.writeRaw(pal.Dim(cat.QuotaAvailable))
-		} else if w.ResetSec > 0 {
-			r.writeRaw(pal.Dim(rc.icons.Reset + " " + FormatDurationSpaced(w.ResetSec)))
-		}
-		r.writeRaw("  ")
-		if w.PaceSafe {
-			r.writeRaw(pal.FG(pal.OK, paceSafeLbl))
-		} else {
-			r.writeRaw(pal.FG(pal.Warning, paceFastLbl))
-		}
-		db.addRow(r)
-	}
-
-	for _, g := range qa.Groups {
-		rt := db.newRow()
-		if g.Active {
-			rt.writeRaw(pal.FGBold(pal.Accent, caret+" "+g.Title))
-			rt.writeRaw(" " + pal.FG(pal.OK, caret+" "+cat.QuotaActiveBadge))
-		} else {
-			rt.writeRaw(pal.FGBold(pal.Muted, caret+" "+g.Title))
-		}
-		if g.ModelsDesc != "" {
-			rt.writeRaw(pal.Dim("  (" + g.ModelsDesc + ")"))
-		}
-		db.addRow(rt)
-
-		addWindowRow(cat.QuotaWeekLimit, g.Weekly)
-		addWindowRow(cat.QuotaFiveHourLimit, g.FiveHour)
-		for i := range g.ExtraBuckets {
-			ex := g.ExtraBuckets[i]
-			addWindowRow(ex.Label, &ex)
-		}
-	}
-
-	if qa.CreditsRemaining != nil || qa.BankedResets > 0 {
-		rf := db.newRow()
-		var meta []string
-		if qa.CreditsRemaining != nil {
-			meta = append(meta, pal.Dim(cat.QuotaCredits+": ")+pal.FG(pal.Accent, fmt.Sprintf("%d", *qa.CreditsRemaining)))
-		}
-		if qa.BankedResets > 0 {
-			brTxt := fmt.Sprintf("%d", qa.BankedResets)
-			if qa.BankedClaimable > 0 {
-				brTxt += " " + fmt.Sprintf(cat.QuotaClaimableFmt, qa.BankedClaimable)
-			}
-			meta = append(meta, pal.Dim(cat.QuotaBankedResets+": ")+pal.FG(pal.OK, brTxt))
-		}
-		rf.writeRaw(strings.Join(meta, pal.Dim("  ·  ")))
-		db.addRow(rf)
-	}
-
-	db.addFooter()
-}
-
-func (db *drawerBuilder) buildContextDrawer() {
-	rc := db.rc
-	pal := rc.pal
-	cat := db.cat
-	usedPct := 0.0
-	inTok, cacheTok, outTok, maxTok := 0, 0, 0, 200_000
-	if rc.snap.Status != nil && rc.snap.Status.ContextWindow != nil {
-		cw := rc.snap.Status.ContextWindow
-		if cw.ContextWindowSize > 0 {
-			maxTok = cw.ContextWindowSize
-		}
-		if cw.UsedPercentage != nil {
-			usedPct = *cw.UsedPercentage
-		}
-		if cw.CurrentUsage != nil {
-			inTok = cw.CurrentUsage.InputTokens + cw.CurrentUsage.CacheCreationInputTokens
-			cacheTok = cw.CurrentUsage.CacheReadInputTokens
-			outTok = cw.CurrentUsage.OutputTokens
-		} else {
-			inTok = cw.TotalInputTokens
-			outTok = cw.TotalOutputTokens
-		}
-	}
-	summary := fmt.Sprintf("%s %.1f%% (%s/%s)", cat.DrawerContextTitle, usedPct, FormatTokens(inTok+cacheTok+outTok), FormatTokens(maxTok))
-	copyBtn := db.makeBtn("drawer.ctx.copy", cat.BtnCopy, pal.Accent, "", rc.copyURI(summary), "", cat.DrawerContextCopyTip)
-	db.addHeader(rc.icons.Context+" "+summary, copyBtn)
-
-	ctxLblW := max(12, max(width.VisibleWidth(cat.ContextAllocation), width.VisibleWidth(cat.ContextTopHeavy))+2)
-
-	// Row 1: Allocation bars
-	r1 := db.newRow()
-	barW := 8
-	if db.width < 70 {
-		barW = 4
-	}
-	r1.writeRaw(pal.Dim(padCell(cat.ContextAllocation, ctxLblW)))
-	r1.writeRaw(RenderBar(usedPct, barW, rc.cfg.Display.BarStyle, rc.cfg.IconMode, pal, pal.ContextColor(usedPct, rc.cfg.Thresholds)))
-	r1.writeRaw(" ")
-	r1.writeRaw(pal.FG(pal.Model, fmt.Sprintf("%s:%s", cat.ContextIn, FormatTokens(inTok))))
-	r1.writeRaw(pal.Dim(" · "))
-	r1.writeRaw(pal.FG(pal.OK, fmt.Sprintf("%s:%s", cat.ContextCache, FormatTokens(cacheTok))))
-	r1.writeRaw(pal.Dim(" · "))
-	r1.writeRaw(pal.FG(pal.Effort, fmt.Sprintf("%s:%s", cat.ContextOut, FormatTokens(outTok))))
-	if rc.snap.Transcript.EstTurnsToCompact > 0 {
-		r1.writeRaw(pal.Dim(" · " + fmt.Sprintf(cat.ContextTurnsToCompactFmt, rc.snap.Transcript.EstTurnsToCompact)))
-	}
-	db.addRow(r1)
-
-	// Row 2: Top token hogs
-	if len(rc.snap.Transcript.TopTokenHogs) > 0 {
-		r2 := db.newRow()
-		r2.writeRaw(pal.Dim(padCell(cat.ContextTopHeavy, ctxLblW)))
-		limit := len(rc.snap.Transcript.TopTokenHogs)
-		if limit > 3 {
-			limit = 3
-		}
-		for i := 0; i < limit; i++ {
-			hog := rc.snap.Transcript.TopTokenHogs[i]
-			if i > 0 {
-				r2.writeRaw(pal.Dim(" · "))
-			}
-			lbl := fmt.Sprintf("#%d %s (+%s)", hog.StepIndex, width.Truncate(hog.Label, 14, "…"), FormatTokens(hog.Tokens))
-			copyTarget := hog.Path
-			if copyTarget == "" {
-				copyTarget = hog.Label
-			}
-			r2.addPill(fmt.Sprintf("hog.%d", i), lbl, pal.Warning, "", rc.copyURI(copyTarget), rc.copyURI(copyTarget), hog.Label)
-		}
-		db.addRow(r2)
-	}
-	db.addFooter()
-}
-
-func (db *drawerBuilder) buildMediaDrawer() {
-	rc := db.rc
-	pal := rc.pal
-	cat := db.cat
-	var extra []segment
-	if len(rc.snap.StagedMedia) > 0 {
-		extra = append(extra, db.makeBtn("drawer.stage.clear", rc.icons.CloseX+" "+cat.BtnClearAll, pal.Critical, "", rc.actURI("stage/clear"), "", cat.DrawerMediaClearStagedTip))
-	}
-	db.addHeader(rc.icons.Media+" "+cat.DrawerMediaTitle, extra...)
-
-	tokUnit := cat.UnitTokShort
-	if tokUnit == "" {
-		tokUnit = "tok"
-	}
-
-	previewIcon := "🔍"
-	pinIcon := "📌"
-	arrowSep := "→"
-	if rc.cfg.IconMode == core.IconModeASCII {
-		previewIcon = "Z"
-		pinIcon = "P"
-		arrowSep = "->"
-	}
-	previewBtnLabel := previewIcon + " " + cat.BtnPreview
-
-	innerW := db.width - 4
-	if innerW < 6 {
-		innerW = db.width
-	}
-	rightBtnsW := 1 + width.VisibleWidth("["+previewBtnLabel+"]") + 1 + width.VisibleWidth("["+pinIcon+"]") + 1 + width.VisibleWidth("["+rc.icons.CloseX+"]")
-
-	hasAny := false
-	if rc.cfg.Display.ShowClipboard && rc.snap.Clipboard != nil && rc.snap.Clipboard.HasImage {
-		hasAny = true
-		cb := rc.snap.Clipboard
-		r := db.newRow()
-		r.writeRaw(pal.FG(pal.Media, fmt.Sprintf("%s %s: %d×%d (%s · ~%s %s) ", rc.icons.Clipboard, cat.MediaClipboard, cb.Width, cb.Height, FormatBytes(cb.Bytes), FormatTokens(cb.EstTokens), tokUnit)))
-		r.addButton("drawer.clip.preview", previewBtnLabel, pal.Accent, "", rc.actURI("media/viewer/clipboard"), "", cat.DrawerMediaClipPreviewTip)
-		r.space()
-		r.addButton("drawer.clip.optimize", rc.icons.CompactBolt+" "+cat.BtnCompress, pal.Warning, "", rc.actURI("clip/optimize"), "", cat.DrawerMediaClipCompressTip)
-		r.space()
-		r.addButton("drawer.clip.clear", rc.icons.CloseX+" "+cat.BtnClear, pal.Critical, "", rc.actURI("clip/clear"), "", cat.DrawerMediaClipClearTip)
-		db.addRow(r)
-	}
-
-	limit := len(rc.snap.StagedMedia)
-	if limit > 6 {
-		limit = 6
-	}
-	for i := 0; i < limit; i++ {
-		m := rc.snap.StagedMedia[i]
-		hasAny = true
-		idx := m.Index
-		if idx <= 0 {
-			idx = i + 1
-		}
-		id := m.ID
-		if id == "" {
-			id = fmt.Sprintf("%d", idx)
-		}
-		viewerURI := rc.actURI("media/viewer/" + url.PathEscape(id))
-
-		var metaParts []string
-		if m.Width > 0 && m.Height > 0 {
-			metaParts = append(metaParts, fmt.Sprintf("%d×%d", m.Width, m.Height))
-		}
-		if m.Bytes > 0 {
-			metaParts = append(metaParts, FormatBytes(m.Bytes))
-		}
-		if m.EstTokens > 0 {
-			metaParts = append(metaParts, fmt.Sprintf("~%s %s", FormatTokens(m.EstTokens), tokUnit))
-		}
-		meta := strings.Join(metaParts, " · ")
-
-		prefix := fmt.Sprintf("#%d ", idx)
-		prefixW := width.VisibleWidth(prefix)
-		availPill := innerW - rightBtnsW
-		metaFullW := 0
-		if meta != "" {
-			metaFullW = 2 + width.VisibleWidth(meta)
-		}
-		availName := availPill - prefixW - metaFullW
-
-		var pillLabel string
-		switch {
-		case availName >= 8:
-			nameColW := availName
-			if nameColW > 20 {
-				nameColW = 20
-			}
-			if meta != "" {
-				pillLabel = prefix + padCell(m.Name, nameColW) + "  " + meta
-			} else {
-				pillLabel = prefix + padCell(m.Name, nameColW)
-			}
-		case availPill-prefixW >= 6:
-			pillLabel = prefix + width.Truncate(m.Name, availPill-prefixW, "…")
-		default:
-			pillLabel = prefix + width.Truncate(m.Name, 8, "…")
-		}
-
-		tip := m.Name
-		if meta != "" {
-			tip = fmt.Sprintf("%s (%s)", m.Name, meta)
-		}
-
-		r := db.newRow()
-		r.addPill(fmt.Sprintf("drawer.stage.item.%d", idx), pillLabel, pal.Media, "", viewerURI, "", tip)
-		r.space()
-		r.addButton(fmt.Sprintf("drawer.stage.preview.%d", idx), previewBtnLabel, pal.Accent, "", viewerURI, "", cat.BtnPreview+" "+m.Name)
-		r.space()
-		pinCol := pal.Muted
-		pinTip := cat.ViewerBtnPin + " " + m.Name
-		if m.Pinned {
-			pinCol = pal.OK
-			pinTip = cat.ViewerBtnPinned + " " + m.Name
-		}
-		r.addButton(fmt.Sprintf("drawer.stage.pin.%d", idx), pinIcon, pinCol, "", rc.actURI("stage/pin/"+url.PathEscape(id)), "", pinTip)
-		r.space()
-		r.addButton(fmt.Sprintf("drawer.stage.rm.%s", id), rc.icons.CloseX, pal.Critical, "", rc.actURI("stage/rm/"+url.PathEscape(id)), "", cat.BtnRemove+" "+m.Name)
-		db.addRow(r)
-	}
-
-	if hasAny {
-		hint := fmt.Sprintf("%s / Alt+i %s %s  ·  %s %s  ·  %s %s",
-			previewIcon, arrowSep, cat.ViewerTitle, pinIcon, cat.ViewerBtnPin, rc.icons.CloseX, cat.BtnRemove)
-		if len(rc.snap.StagedMedia) > limit {
-			hint = fmt.Sprintf("+%d  ·  %s", len(rc.snap.StagedMedia)-limit, hint)
-		}
-		hr := db.newRow()
-		hr.writeRaw(pal.Dim(hint))
-		db.addRow(hr)
-	} else {
-		r := db.newRow()
-		r.writeRaw(pal.Dim(cat.DrawerMediaEmpty))
-		db.addRow(r)
-	}
-	db.addFooter()
-}
-
-func (db *drawerBuilder) buildGitDrawer() {
-	rc := db.rc
-	pal := rc.pal
-	cat := db.cat
-	br := rc.snap.Git.Branch
-	if br == "" && rc.snap.Status != nil && rc.snap.Status.VCS != nil {
-		br = rc.snap.Status.VCS.Branch
-	}
-	if br == "" {
-		br = cat.GitNoBranch
-	}
-	copyBtn := db.makeBtn("drawer.git.copy", cat.BtnCopyBranch, pal.GitBranch, "", rc.copyURI(br), "", cat.DrawerGitCopyBranchTip)
-	title := fmt.Sprintf("%s %s: %s (+%d/-%d · %d %s)", rc.icons.Git, cat.DrawerGitTitle, br, rc.snap.Git.AddedLines, rc.snap.Git.DeletedLines, rc.snap.Git.ChangedFiles, cat.UnitFiles)
-	db.addHeader(title, copyBtn)
-
-	if len(rc.snap.Git.ModifiedPaths) == 0 {
-		r := db.newRow()
-		if rc.snap.Git.Dirty {
-			r.writeRaw(pal.FG(pal.GitDirty, cat.GitWorkingTreeDirty))
-		} else {
-			r.writeRaw(pal.FG(pal.OK, cat.GitWorkingTreeClean))
-		}
-		db.addRow(r)
-	} else {
-		limit := len(rc.snap.Git.ModifiedPaths)
-		if limit > 5 {
-			limit = 5
-		}
-		for i := 0; i < limit; i++ {
-			fc := rc.snap.Git.ModifiedPaths[i]
-			r := db.newRow()
-			fullPath := fc.Path
-			if rc.snap.Git.RepoRoot != "" && !strings.HasPrefix(fullPath, "/") {
-				fullPath = rc.snap.Git.RepoRoot + "/" + fc.Path
-			}
-			stColor := pal.GitDirty
-			switch fc.Status {
-			case "A":
-				stColor = pal.GitAdded
-			case "D":
-				stColor = pal.GitDeleted
-			}
-			r.writeRaw(pal.FG(stColor, padCell(fc.Status, 2)+" "))
-			r.addPill(fmt.Sprintf("drawer.git.file.%d", i), width.Truncate(fc.Path, 38, "…"), pal.Project, "", rc.copyURI(fullPath), rc.copyURI(fc.Path), fullPath)
-			if fc.Added > 0 || fc.Deleted > 0 {
-				r.space()
-				r.writeRaw(pal.FG(pal.GitAdded, fmt.Sprintf("+%d", fc.Added)) + pal.Dim("/") + pal.FG(pal.GitDeleted, fmt.Sprintf("-%d", fc.Deleted)))
-			}
-			db.addRow(r)
-		}
-	}
-	db.addFooter()
-}
-
-func localizedWorkerState(cat i18n.Catalog, state string) string {
-	switch strings.ToLower(strings.TrimSpace(state)) {
-	case "working", "running":
-		return cat.StateWorking
-	case "waiting":
-		return cat.StateWaiting
-	case "done", "completed":
-		return cat.StateDone
-	default:
-		return state
-	}
-}
-
-func (db *drawerBuilder) buildAgentsDrawer() {
-	rc := db.rc
-	pal := rc.pal
-	cat := db.cat
-	dashBtn := db.makeBtn("drawer.agents.dash", rc.icons.Dashboard+" "+cat.BtnDashboard, pal.Model, "", rc.actURI("dashboard/open"), "", cat.DrawerOpenFullDashTip)
-	title := rc.icons.Swarm + " " + cat.DrawerAgentsTitle
-	if rc.snap.Swarm.Title != "" {
-		title += ": " + rc.snap.Swarm.Title
-	}
-	db.addHeader(title, dashBtn)
-
-	rows := 0
-	for i, w := range rc.snap.Swarm.Workers {
-		if i >= 5 {
-			break
-		}
-		rows++
-		r := db.newRow()
-		stCol := pal.Muted
-		if w.State == "working" {
-			stCol = pal.ToolRunning
-		} else if w.State == "done" {
-			stCol = pal.OK
-		}
-		r.writeRaw(pal.FG(stCol, fmt.Sprintf("● %s ", padCell(w.Name, 16))))
-		r.writeRaw(pal.FG(pal.Agent, padCell(localizedWorkerState(cat, w.State), 10)+" "))
-		if w.Task != "" {
-			r.writeRaw(pal.Dim(width.Truncate(w.Task, 36, "…")))
-		}
-		db.addRow(r)
-	}
-	if rows == 0 && rc.snap.Status != nil {
-		for i, sa := range rc.snap.Status.Subagents {
-			if i >= 5 {
-				break
-			}
-			rows++
-			r := db.newRow()
-			r.writeRaw(pal.FG(pal.Agent, fmt.Sprintf("● %s %s %s", padCell(sa.Name, 16), padCell(localizedWorkerState(cat, sa.Status), 10), sa.Model)))
-			db.addRow(r)
-		}
-	}
-	if rows == 0 {
-		r := db.newRow()
-		r.writeRaw(pal.Dim(cat.DrawerAgentsEmpty))
-		db.addRow(r)
-	}
-	db.addFooter()
-}
-
-func (db *drawerBuilder) buildToolsDrawer() {
-	rc := db.rc
-	pal := rc.pal
-	cat := db.cat
-	db.addHeader(rc.icons.ToolRunning + " " + cat.DrawerToolsTitle)
-	bodyStart := len(db.lines)
-
-	for i, t := range rc.snap.Transcript.ActiveTools {
-		if i >= 3 {
-			break
-		}
-		r := db.newRow()
-		r.writeRaw(pal.FG(pal.ToolRunning, fmt.Sprintf("%s %s %s", rc.icons.ToolRunning, padCell(t.Name, 14), width.Truncate(t.Target, 36, "…"))))
-		db.addRow(r)
-	}
-
-	if len(rc.snap.Transcript.ToolCounts) > 0 {
-		keys := make([]string, 0, len(rc.snap.Transcript.ToolCounts))
-		for k := range rc.snap.Transcript.ToolCounts {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		r := db.newRow()
-		r.writeRaw(pal.Dim(cat.ToolsCompleted + ": "))
-		for i, k := range keys {
-			if i > 0 {
-				r.writeRaw(pal.Dim(" · "))
-			}
-			r.writeRaw(pal.FG(pal.ToolDone, fmt.Sprintf("%s×%d", k, rc.snap.Transcript.ToolCounts[k])))
-		}
-		db.addRow(r)
-	}
-
-	for i, st := range rc.snap.Transcript.UpdateSteps {
-		if i >= 4 {
-			break
-		}
-		r := db.newRow()
-		glyph := "○"
-		col := pal.Muted
-		switch st.Status {
-		case "done":
-			glyph = rc.icons.ToolDone
-			col = pal.OK
-		case "in_progress":
-			glyph = rc.icons.StepActive
-			col = pal.Accent
-		case "failed":
-			glyph = rc.icons.ToolError
-			col = pal.Critical
-		}
-		r.writeRaw(pal.FG(col, glyph+" "+width.Truncate(st.Title, 52, "…")))
-		db.addRow(r)
-	}
-
-	if len(db.lines) == bodyStart {
-		r := db.newRow()
-		r.writeRaw(pal.Dim(cat.DrawerToolsEmpty))
-		db.addRow(r)
-	}
-	db.addFooter()
-}
-
-func (db *drawerBuilder) buildCheckpointsDrawer() {
-	rc := db.rc
-	pal := rc.pal
-	cat := db.cat
-	db.addHeader(rc.icons.Checkpoint + " " + cat.DrawerCheckpointsTitle)
-
-	shown := 0
-	for i := len(rc.snap.Checkpoints) - 1; i >= 0 && shown < 4; i-- {
-		cp := rc.snap.Checkpoints[i]
-		shown++
-		r := db.newRow()
-		sha := cp.CommitSHA
-		if len(sha) > 7 {
-			sha = sha[:7]
-		}
-		r.writeRaw(pal.FG(pal.Model, fmt.Sprintf("%s #%-3d ", cat.CheckpointTurn, cp.Turn)))
-		r.writeRaw(pal.Dim(sha + " "))
-		r.writeRaw(pal.Dim(padCell(cp.PromptPreview, 24) + " "))
-		r.addButton(fmt.Sprintf("drawer.checkpoint.undo.%d", cp.Turn), rc.icons.Checkpoint+" "+cat.BtnUndo, pal.Accent, "", rc.actURI(fmt.Sprintf("checkpoint/undo/%d", cp.Turn)), "", fmt.Sprintf(cat.CheckpointRestoreTipFmt, cp.Turn))
-		db.addRow(r)
-	}
-
-	for i, st := range rc.snap.Stashes {
-		if i >= 2 {
-			break
-		}
-		shown++
-		r := db.newRow()
-		r.writeRaw(pal.FG(pal.Stash, fmt.Sprintf("%s %s %s %s ", rc.icons.Stash, cat.StashLabel, padCell(st.ID, 8), padCell(st.Text, 20))))
-		r.addButton("drawer.stash.pop."+st.ID, cat.BtnPop, pal.OK, "", rc.actURI("stash/pop/"+url.PathEscape(st.ID)), "", cat.StashPopTip)
-		r.space()
-		r.addButton("drawer.stash.rm."+st.ID, rc.icons.CloseX, pal.Critical, "", rc.actURI("stash/rm/"+url.PathEscape(st.ID)), "", cat.StashDeleteTip)
-		db.addRow(r)
-	}
-
-	if shown == 0 {
-		r := db.newRow()
-		r.writeRaw(pal.Dim(cat.DrawerCheckpointsEmpty))
-		db.addRow(r)
-	}
-	db.addFooter()
-}
-
-func (db *drawerBuilder) buildThemeDrawer() {
-	rc := db.rc
-	pal := rc.pal
-	cat := db.cat
-	studioBtn := db.makeBtn("drawer.theme.studio", rc.icons.Dashboard+" "+cat.BtnStudio, pal.Model, "", rc.actURI("dashboard/open/studio"), "", cat.DrawerOpenStudioTip)
-	db.addHeader(rc.icons.Theme+" "+cat.DrawerThemeTitle, studioBtn)
-
-	dot := "● "
-	if rc.cfg.IconMode == core.IconModeASCII {
-		dot = "* "
-	}
-
-	presetsLbl := cat.LabelPresets + ":"
-	themesLbl := cat.LabelThemes + ":"
-	langLbl := cat.LabelLanguage + ":"
-	lblW := max(width.VisibleWidth(presetsLbl), max(width.VisibleWidth(themesLbl), width.VisibleWidth(langLbl))) + 1
-
-	// Presets row
-	rPreset := db.newRow()
-	rPreset.writeRaw(pal.Dim(padCell(presetsLbl, lblW)))
-	for i, p := range []core.Preset{core.PresetZen, core.PresetCompact, core.PresetStandard, core.PresetFull} {
-		if i > 0 {
-			rPreset.space()
-		}
-		col := pal.Muted
-		lbl := string(p)
-		if p == rc.preset {
-			col = pal.OK
-			lbl = dot + lbl
-		}
-		rPreset.addButton("drawer.preset."+string(p), lbl, col, "", rc.actURI("preset/set/"+string(p)), "", string(p))
-	}
-	db.addRow(rPreset)
-
-	// Themes rows (4 per row so narrow drawers stay clean)
-	for chunkStart := 0; chunkStart < len(core.BuiltInThemes); chunkStart += 4 {
-		rTheme := db.newRow()
-		if chunkStart == 0 {
-			rTheme.writeRaw(pal.Dim(padCell(themesLbl, lblW)))
-		} else {
-			rTheme.writeRaw(strings.Repeat(" ", lblW))
-		}
-		end := chunkStart + 4
-		if end > len(core.BuiltInThemes) {
-			end = len(core.BuiltInThemes)
-		}
-		for i := chunkStart; i < end; i++ {
-			tName := core.BuiltInThemes[i]
-			if i > chunkStart {
-				rTheme.space()
-			}
-			col := pal.Accent
-			lbl := tName
-			if tName == pal.Name {
-				col = pal.OK
-				lbl = dot + tName
-			}
-			rTheme.addButton("drawer.theme."+tName, lbl, col, "", rc.actURI("theme/set/"+tName), "", tName)
-		}
-		db.addRow(rTheme)
-	}
-
-	// Language row(s) with all 8 secondary-menu localization pills
-	allLangs := i18n.AllLanguages()
-	curLang := core.NormalizeLanguage(cat.Code)
-	totalLangPillsW := 0
-	for i, li := range allLangs {
-		if i > 0 {
-			totalLangPillsW++
-		}
-		pw := width.VisibleWidth(li.ShortLabel) + 2 // "[" + label + "]"
-		if li.Code == curLang {
-			pw += width.VisibleWidth(dot)
-		}
-		totalLangPillsW += pw
-	}
-
-	innerW := db.width - 4
-	langsPerRow := len(allLangs)
-	if innerW > 0 && lblW+totalLangPillsW > innerW {
-		langsPerRow = 4
-	}
-	for chunkStart := 0; chunkStart < len(allLangs); chunkStart += langsPerRow {
-		rLang := db.newRow()
-		if chunkStart == 0 {
-			rLang.writeRaw(pal.Dim(padCell(langLbl, lblW)))
-		} else {
-			rLang.writeRaw(strings.Repeat(" ", lblW))
-		}
-		end := chunkStart + langsPerRow
-		if end > len(allLangs) {
-			end = len(allLangs)
-		}
-		for i := chunkStart; i < end; i++ {
-			li := allLangs[i]
-			if i > chunkStart {
-				rLang.space()
-			}
-			col := pal.Accent
-			lbl := li.ShortLabel
-			if li.Code == curLang {
-				col = pal.OK
-				lbl = dot + lbl
-			}
-			rLang.addButton("drawer.lang."+li.Code, lbl, col, "", rc.actURI("lang/set/"+li.Code), "", li.NativeName)
-		}
-		db.addRow(rLang)
-	}
-
-	// Scope note clarifying that localization applies strictly to drawers & dashboard
-	if strings.TrimSpace(cat.LanguageScopeNote) != "" {
-		rNote := db.newRow()
-		if innerW >= lblW+28 {
-			rNote.writeRaw(strings.Repeat(" ", lblW) + pal.Dim(cat.LanguageScopeNote))
-		} else {
-			rNote.writeRaw(pal.Dim(cat.LanguageScopeNote))
-		}
-		db.addRow(rNote)
-	}
-
-	db.addFooter()
+func (db *drawerCtx) dTheme() {
+	rc, cat := db.rc, db.cat; db.header(rc.ic.Theme+" "+cat.DrawerThemeTitle, &hdrBtn{lRef(lDrThemeStudio), uRef(uDashStudio), rc.put(cat.DrawerOpenStudioTip), rc.ic.Dashboard + " " + cat.BtnStudio, cModel})
+	dot, pL, tL, lL := pick(rc.cfg.IconMode == core.IconModeASCII, "* ", "● "), cat.LabelPresets+":", cat.LabelThemes+":", cat.LabelLanguage+":"; lblW := max(visW(pL), max(visW(tL), visW(lL))) + 1
+	chunk := func(head string, n, per int, emit func(*renderCtx, int)) { for s := 0; s < n; s += per { db.row(func(rc *renderCtx) { if s == 0 { rc.buf = appSeqWrap(rc.buf, rc.cp.dim, b2s(db.appPadCell(rc.sb1[:0], head, lblW))) } else { rc.buf = appRep(rc.buf, repSpc, 1, lblW) }; rc.segW += lblW; for i := s; i < min(n, s+per); i++ { if i > s { rc.sp() }; emit(rc, i) } }) } }
+	ps := [4]core.Preset{core.PresetZen, core.PresetCompact, core.PresetStandard, core.PresetFull}
+	chunk(pL, 4, 4, func(rc *renderCtx, i int) { p := ps[i]; act := p == rc.preset; rc.btn(rc.put("drawer.preset.", string(p)), pick(act, dot+string(p), string(p)), pick(act, cOK, cMuted), rc.putAct("preset/set/", string(p)), strRef{}, rc.put(string(p))) })
+	chunk(tL, len(core.BuiltInThemes), 4, func(rc *renderCtx, i int) { tn := core.BuiltInThemes[i]; act := tn == rc.cp.p.Name; rc.btn(rc.put("drawer.theme.", tn), pick(act, dot+tn, tn), pick(act, cOK, cAccent), rc.putAct("theme/set/", tn), strRef{}, rc.put(tn)) })
+	curL, totW, inW := core.NormalizeLanguage(cat.Code), 0, db.w-4; for i, li := range allLangs { totW += pick(i > 0, 1, 0) + visW(li.ShortLabel) + 2 + pick(li.Code == curL, visW(dot), 0) }
+	chunk(lL, len(allLangs), pick(inW > 0 && lblW+totW > inW, 4, len(allLangs)), func(rc *renderCtx, i int) { li := allLangs[i]; act := li.Code == curL; rc.btn(rc.put("drawer.lang.", li.Code), pick(act, dot+li.ShortLabel, li.ShortLabel), pick(act, cOK, cAccent), rc.putAct("lang/set/", li.Code), strRef{}, rc.put(li.NativeName)) })
+	if strings.TrimSpace(cat.LanguageScopeNote) != "" { db.row(func(rc *renderCtx) { if inW >= lblW+28 { rc.buf = appRep(rc.buf, repSpc, 1, lblW); rc.segW += lblW }; rc.dm(cat.LanguageScopeNote) }) }; db.footer()
 }
