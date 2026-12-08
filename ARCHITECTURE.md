@@ -3,7 +3,7 @@
 > **Target Platform:** Google Antigravity CLI (`agy` v1.5.23+) on macOS, Linux, and Windows  
 > **Toolchain:** Go `1.27` — **100% Pure Go Standard Library (Zero external dependencies in `go.mod`)**  
 > **Module Path:** `github.com/redpeak5421/antigravity-hud`  
-> **Binary Target:** `bin/antigravity-hud` (`< 3 ms` cold render latency, zero network calls)
+> **Binary Target:** `bin/antigravity-hud` (portable POSIX self-bootstrapping launcher in Git; atomically self-replaces with a native Mach-O/ELF binary in installed plugins for `< 3 ms` cold render latency and zero runtime network calls)
 
 ---
 
@@ -11,8 +11,8 @@
 
 1. **Zero External Dependencies (`go 1.27` Stdlib Only):**
    - `go.mod` contains zero `require` directives. Everything—JSON/JSONL streaming, PNG/JPEG/GIF/WebP header parsing, pure-Go bilinear image scaling and PNG encoding, Kitty/iTerm2/24-bit `▀` image rendering, `/dev/ptmx` PTY allocation, raw `termios` ioctls, SGR/X10 mouse parsing, Kitty CSI-u / xterm `modifyOtherKeys` key decoding, and atomic file I/O—is implemented directly on the Go standard library.
-2. **100% Passive Telemetry (Zero Network Calls):**
-   - `antigravity-hud` never issues outbound HTTP/API requests. Telemetry is gathered strictly from `agy`'s `statusLine` stdin JSON, incremental `pread` tailing of local `transcript.jsonl` files, passive `/swarm` JSON/JSONL reads, and mtime-gated `git --no-optional-locks` queries.
+2. **100% Passive Runtime Telemetry (Zero Runtime Network Calls):**
+   - `antigravity-hud` never issues outbound HTTP/API requests during runtime (`render`, `statusline`, `wrap`, `dashboard`, `dock`, `media`, `hook`, `doctor`). Telemetry is gathered strictly from `agy`'s `statusLine` stdin JSON, incremental `pread` tailing of local `transcript.jsonl` files, passive `/swarm` JSON/JSONL reads, and mtime-gated `git --no-optional-locks` queries. Outbound network access is strictly confined to explicit `antigravity-hud update` invocations and one-time SHA-256-verified GitHub Release hydration in `bin/antigravity-hud`; an AST test enforces zero `net/http` or `internal/updater` imports across `internal/render`, `internal/hooks`, `internal/telemetry`, and `cmd/antigravity-hud/cmd_render_hook.go`.
 3. **Circuit-Breaker Immunity:**
    - `agy` disables custom `statusLine` commands after consecutive non-zero exits. The `render`, `statusline`, and `hook` subcommands wrap execution in a top-level `recover()` safety net and unconditionally return exit code `0`.
    - `render` and `hook` paths never mutate `/dev/tty` raw mode or emit SGR mouse-capture sequences; interactive mouse tracking is strictly confined to `wrap`, `dock`, `dashboard`, and `media view`.
@@ -22,11 +22,11 @@
    - The inline HUD bar, `Agents` drawer, and Dashboard Tab 1 (`1: Current Agents`) are strictly scoped to the active conversation; cross-workspace multi-session and running-agent discovery lives in Dashboard Tab 4 (`4: Global Settings`).
 5. **Strict Plugin Validation Compliance:**
    - All slash commands live under `skills/<name>/SKILL.md` (no legacy `commands/` or `workflows/` directories), each with exact YAML frontmatter `name: <folder>`, a non-empty `description`, and size `<= 24,000` bytes.
-   - All 19 packages ship hermetic `*_test.go` suites isolating state under `t.TempDir()` (`PLUGIN_DATA` / `AGY_HUD_DATA_DIR` / `ANTIGRAVITY_APP_DATA_DIR`).
+   - All 20 packages ship hermetic `*_test.go` suites isolating state under `t.TempDir()` (`PLUGIN_DATA` / `AGY_HUD_DATA_DIR` / `ANTIGRAVITY_APP_DATA_DIR`).
 
 ---
 
-## 2. Package Dependency Architecture (All 19 Packages)
+## 2. Package Dependency Architecture (All 20 Packages)
 
 ```mermaid
 flowchart TD
@@ -55,10 +55,11 @@ flowchart TD
         STS["internal/stash\nPrompt Draft + Media Vault (/stash)\nPush · Pop (Clipboard + OSC 52) · List"]
     end
 
-    subgraph INFRA["Terminal, Actions, Installer & Core Foundation"]
+    subgraph INFRA["Terminal, Actions, Installer, Updater & Core Foundation"]
         ACT["internal/actions\nagy-hud:// URI Router · External Links\nAtomic UI State Mutations · Signal Notify"]
         TRM["internal/term\nRaw Termios · SGR/X10 Mouse · Key Parser\nDEC 2026 Screen · Mux Panectl · FS Watcher"]
         INS["internal/installer\nAtomic settings.json Merge/Uninstall\nShell Hook · Doctor · OS Link Handlers"]
+        UPD["internal/updater\nGitHub Releases & main Updater\nSemVer 2.0 · SHA-256 · Atomic Swap"]
         CORE["internal/core\nShared Types · Stdin/Hook Models · Config\nCanonical Paths · Atomic JSON/JSONL"]
     end
 
@@ -74,6 +75,7 @@ flowchart TD
     CMD --> STS
     CMD --> ACT
     CMD --> INS
+    CMD --> UPD
 
     PTY --> ACT
     PTY --> TRM
@@ -125,6 +127,7 @@ flowchart TD
     CHK --> CORE
     TRM --> CORE
     INS --> CORE
+    UPD --> CORE
 ```
 
 ---
@@ -169,6 +172,38 @@ Clicking `[🔍]` or any staged pill (`[#1 ui.png 1440×900 🔍 ×]`), pressing
 - **8-Language Secondary Menus (`internal/i18n`):**
   - Translates all 8 inspector drawers (`Quota`, `Context`, `Git`, `Media`, `Agents`, `Tools`, `Checkpoints`, `Theme`), the 4-Tab Dashboard, and the HD Image Preview Sub-Window into `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `ru`, `fr`, and `de`, while preserving the primary inline HUD bar in compact English/symbol layout.
 
+### 3.4 Zero-Clone GitHub Install & Cross-Platform Binary Hydration (`bin/antigravity-hud`)
+
+To support zero-clone direct installation (`agy plugin install https://github.com/redpeak5421/antigravity-hud` or `.../tree/<tag-or-branch>`) across macOS (`arm64`/`amd64`) and Linux (`amd64`/`arm64`) without checking multi-megabyte platform binaries into Git, `bin/antigravity-hud` is a portable `0755` POSIX `#!/bin/sh` self-bootstrapping launcher with two distinct modes:
+
+- **Mode Detection (`installed` vs `git`):** Because `agy plugin install` copies `.git/` into `~/.gemini/config/plugins/<name>/`, mode detection treats any path under `*/.gemini/config/plugins/*` (or `$AGY_GEMINI_CONFIG_DIR/plugins/*`), or any directory lacking `.git`, as **installed-plugin mode** (unless `AGY_HUD_DEV_MODE=1` is set). Only non-installed `.git` repositories enter **developer git-checkout mode**.
+- **Installed-Plugin Mode (Zero Steady-State Overhead):**
+  1. Checks the persistent cache `<DataDir>/bin/antigravity-hud-v<version>-<os>-<arch>` (aligned with `internal/core/paths.go`: `$AGY_HUD_DATA_DIR`, `$PLUGIN_DATA`, `$AGY_GEMINI_CONFIG_DIR/plugin_data/antigravity-hud`, or `~/.gemini/config/plugin_data/antigravity-hud`).
+  2. On cache miss, downloads `antigravity-hud_<version>_<os>_<arch>.tar.gz` and `checksums.txt` from `${AGY_HUD_RELEASE_BASE_URL:-https://github.com/redpeak5421/antigravity-hud/releases/download/v<version>}`, verifies the archive's SHA-256 digest (`shasum`/`sha256sum`/`openssl`), extracts `antigravity-hud`, and runs `--version`.
+  3. If the download or checksum fails (e.g. air-gapped machine or unpublished version) and `go` + `go.mod` + `cmd/antigravity-hud` are available, automatically compiles locally with `CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-s -w"`.
+  4. Saves the verified binary to `<DataDir>/bin/` AND atomically replaces `bin/antigravity-hud` in place (`mv -f`) when writable before `exec`ing—eliminating all shell overhead on subsequent calls.
+- **Developer Git-Checkout Mode:** Never overwrites tracked `bin/antigravity-hud` (preserving a clean `git status`); caches native builds in gitignored `bin/.antigravity-hud-<os>-<arch>` and rebuilds automatically when `cmd/`, `internal/`, `go.mod`, or `go.sum` are newer (or `AGY_HUD_FORCE_REBUILD=1`).
+- **Locking & Circuit-Breaker Safety:** Concurrent hydration is serialized with an atomic `mkdir` lock (reclaiming stale locks older than `60s`). Passive/hook invocations (no args, `render`, `statusline`, `hook`) exit `0` quietly on lock contention or failure so `agy`'s 30-failure `statusLine` circuit breaker never trips; interactive commands wait up to `30s` and emit actionable diagnostics on `stderr`.
+- **Release Packaging (`.github/workflows/release.yml`):** Tagging `v*` cross-compiles all 6 `CGO_ENABLED=0` targets (`darwin`/`linux` `arm64`/`amd64` `.tar.gz` + `windows` `amd64`/`arm64` `.zip`) with `-ldflags="-s -w -X github.com/redpeak5421/antigravity-hud/internal/core.Version=${VERSION}"`, builds a validated `antigravity-hud-plugin.zip`, and publishes `checksums.txt` matching the launcher and updater contracts byte-for-byte.
+
+### 3.5 Pure-Go GitHub Online Updater (`internal/updater` & `cmd_update.go`)
+
+`antigravity-hud update` (aliases: `upgrade`, `self-update`) performs verified online updates directly from GitHub using only the Go standard library:
+
+- **CLI Flags:** `--check` (inspect and cache without modifying files), `--version <ver>` (pin a specific SemVer release; mutually exclusive with `--main`), `--main` (track the `main` branch), `--force` (reinstall, downgrade, or replace inside a `.git` checkout), `--repo <owner/repo>` (default `redpeak5421/antigravity-hud` or `$AGY_HUD_REPO`), and `--json` (structured `updater.Result`).
+- **Release Resolution & Fallbacks:**
+  - Latest release queries `${AGY_HUD_GITHUB_API_URL:-https://api.github.com}/repos/<repo>/releases/latest`. On HTTP `403`/`429` rate limits, it falls back to reading the redirect `Location` from `https://github.com/<repo>/releases/latest` (`/releases/tag/v<ver>`).
+  - Pinned `--version <v>` queries `/releases/tags/v<v>` (with direct download fallback if rate-limited).
+  - When no releases exist (`404`), it reads `https://raw.githubusercontent.com/<repo>/main/plugin.json`: `--check` reports `no_releases_yet` with the `main` version and suggests `--main`, while `update` falls back automatically to the `--main` flow.
+- **SemVer 2.0 Comparison:** Compares the target version against both compiled `core.Version` (`var Version = "0.1.0"`, injected via `-X`) and `<PluginInstallDir>/plugin.json` `"version"` when installed so updating either outdated artifact triggers cleanly.
+- **Verified Atomic Release Swap:**
+  - Downloads `checksums.txt` and `antigravity-hud_<ver>_<GOOS>_<GOARCH>.tar.gz` (`.zip` on Windows; archive reads capped at 128 MiB) from `${AGY_HUD_RELEASE_BASE_URL:-https://github.com/<repo>/releases/download/v<ver>}`, verifies `crypto/sha256` before extraction, rejects zip-slip paths, symlinks, and device nodes, and validates `<bin> --version` on Unix.
+  - When `~/.gemini/config/plugins/antigravity-hud` exists, it also downloads and SHA-256-verifies `antigravity-hud-plugin.zip`, extracts into sibling `<pluginsDir>/.antigravity-hud.stage-<pid>`, installs the verified native binary into `<stageDir>/bin/antigravity-hud` (`0755`) and `<DataDir>/bin/antigravity-hud-v<ver>-<GOOS>-<GOARCH>`, and swaps `<PluginInstallDir>` atomically with backup and automatic rollback on failure.
+  - Standalone executables outside `<PluginInstallDir>` (excluding test binaries and non-`--force` `.git` checkouts) are replaced atomically as well.
+- **`--main` Update Flow:** Updates via `agy plugin install https://github.com/<repo>` when updating an installed plugin and `agy` is available (unless `AGY_HUD_MAIN_TARBALL_URL` is set); otherwise downloads `${AGY_HUD_MAIN_TARBALL_URL:-https://github.com/<repo>/archive/refs/heads/main.tar.gz}`, compiles a pure-Go binary with `-X .../core.Version=<ver>`, and swaps atomically.
+- **Offline Testing & Auth:** Supports injectable `http.RoundTripper` in unit tests and `file://` URLs across `AGY_HUD_GITHUB_API_URL`, `AGY_HUD_RELEASE_BASE_URL`, and `AGY_HUD_MAIN_TARBALL_URL` for sandboxed E2E tests. Honors `GITHUB_TOKEN` / `GH_TOKEN` as Bearer auth on GitHub/configured hosts only (stripped on cross-origin redirects).
+- **Passive `doctor` Integration:** Every `--check` or `update` writes `<CacheDir>/update-check.json` (`core.UpdateCheckCachePath()`). `internal/installer.Doctor()` reads that file passively (`update_status` check, zero network calls) and suggests `antigravity-hud update` when newer versions are cached.
+
 ---
 
 ## 4. Canonical `agy-hud://` Action URI Contract
@@ -204,12 +239,12 @@ Shared across `internal/render` (`Rect.ActionURI` / `Rect.RightURI`), `internal/
 
 ---
 
-## 5. Complete Package Reference (19 Packages)
+## 5. Complete Package Reference (20 Packages)
 
 | Package | Responsibility |
 | :--- | :--- |
-| `cmd/antigravity-hud` | CLI entrypoint and subcommand wiring (`render`, `wrap`, `dock`, `dashboard`, `media`, `checkpoint`/`undo`, `stash`, `config`, `preset`, `theme`, `action`, `install`, `uninstall`, `setup-links`, `doctor`, `hook`, `bench`, `version`). |
-| `internal/core` | Shared data models (`StatusLineData`, `HookInput`/`HookOutput`, `HudSnapshot`, `RenderOutput`, `Rect`, `PtyHitmap`, `Config`, `SessionUIState`), canonical path resolvers (`DataDir`, `WrapSessionPointerPath`, `PtyHitmapPath`, `StagedMediaDir`, etc.), and atomic JSON/JSONL persistence. |
+| `cmd/antigravity-hud` | CLI entrypoint and subcommand wiring (`render`, `wrap`, `dock`, `dashboard`, `media`, `checkpoint`/`undo`, `stash`, `config`, `preset`, `theme`, `action`, `install`, `update`/`upgrade`/`self-update`, `uninstall`, `setup-links`, `doctor`, `hook`, `bench`, `version`). |
+| `internal/core` | Shared data models (`StatusLineData`, `HookInput`/`HookOutput`, `HudSnapshot`, `RenderOutput`, `Rect`, `PtyHitmap`, `Config`, `SessionUIState`), build-time `Version` variable, canonical path resolvers (`DataDir`, `UpdateCheckCachePath`, `WrapSessionPointerPath`, `PtyHitmapPath`, `StagedMediaDir`, etc.), and atomic JSON/JSONL persistence. |
 | `internal/ptywrap` | Direct-child `/dev/ptmx` PTY supervisor (`wrap`), DEC 2026 frame coalescer, 2D virtual screen `OutputTracker`, Kitty CSI-u / `modifyOtherKeys` input router, paste & unmodified-Enter interception, hover underline, native scrollback yield, and in-process modal runner. |
 | `internal/imgviewer` | Dedicated HD TUI Image Preview Sub-Window supporting Kitty Graphics Protocol, iTerm2 OSC 1337, and 24-bit `▀` half-blocks with `100%–400%` zoom, 2D pan, clickable filmstrip, pin toggle, pre-send `[×]` deletion, and 8-language chrome. |
 | `internal/dashboard` | Fullscreen 4-Tab interactive Command Center (`1: Current Agents`, `2: Context & Quota`, `3: Git, Media & Stash` + 24-bit Lightbox, `4: Global Settings` + HUD Studio & multi-session overview). |
@@ -226,4 +261,5 @@ Shared across `internal/render` (`Rect.ActionURI` / `Rect.RightURI`), `internal/
 | `internal/config` | 4-layer partial JSON configuration loader (defaults → user → project → explicit/env), dot-notation key getter/setter, and fault-tolerant clamping validator. |
 | `internal/width` | Zero-dependency ANSI/OSC-8 stripper, East Asian / CJK / Emoji display-width calculator, grapheme-safe ANSI-preserving truncation, fish-style path abbreviation, and 5-step terminal width waterfall. |
 | `internal/hooks` | Lifecycle hook dispatcher (`session-start`, `pre-invocation`, `post-invocation`, `pre-tool`, `post-tool`, `stop`) wiring automatic checkpoints, staged media consumption, and context compaction warnings. |
-| `internal/installer` | Atomic `0600` `~/.gemini/antigravity-cli/settings.json` `statusLine` merge/uninstall (preserving existing keys & BOM), `agy()` shell wrapper hook management, comprehensive `doctor` diagnostics, and optional OS/terminal `agy-hud://` link handler generators. |
+| `internal/installer` | Atomic `0600` `~/.gemini/antigravity-cli/settings.json` `statusLine` merge/uninstall (preserving existing keys & BOM), `agy()` shell wrapper hook management, comprehensive `doctor` diagnostics (recognizing both pre-hydration POSIX bootstrap launcher and hydrated native binary, and passively reading `update-check.json` with zero network calls), and optional OS/terminal `agy-hud://` link handler generators. |
+| `internal/updater` | Pure-Go GitHub online updater (`update` / `upgrade` / `self-update`): SemVer 2.0 comparison, GitHub Releases API + rate-limit redirect fallback + `--main` source flow, SHA-256 verification against `checksums.txt`, zip-slip-safe archive extraction, atomic plugin/binary swap with rollback, `file://` sandbox transport, and `update-check.json` cache persistence. |

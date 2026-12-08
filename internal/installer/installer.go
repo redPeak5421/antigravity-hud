@@ -400,6 +400,39 @@ func isRegularFile(p string) bool {
 	return !info.IsDir()
 }
 
+func isExecutableFile(p string) bool {
+	if p == "" {
+		return false
+	}
+	info, err := os.Stat(p)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	return info.Mode().Perm()&0o111 != 0
+}
+
+// isBootstrapLauncher reports whether p starts with a POSIX shebang (`#!`),
+// identifying the portable self-bootstrapping `bin/antigravity-hud` launcher
+// before it atomically replaces itself with a native binary.
+func isBootstrapLauncher(p string) bool {
+	if p == "" {
+		return false
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var hdr [2]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return false
+	}
+	return hdr[0] == '#' && hdr[1] == '!'
+}
+
 func formatRenderCommand(binPath string) string {
 	binPath = strings.TrimSpace(binPath)
 	if strings.ContainsAny(binPath, " \t\"'\\$") {

@@ -120,6 +120,9 @@ func runWithIO(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	case "install":
 		return runInstall(subArgs, stdout, stderr)
 
+	case "update", "upgrade", "self-update":
+		return runUpdate(ctx, subArgs, stdout, stderr)
+
 	case "uninstall":
 		return runUninstall(subArgs, stdout, stderr)
 
@@ -323,6 +326,8 @@ Usage:
   antigravity-hud theme [name|next|list]
   antigravity-hud action <agy-hud://...>      Dispatch an OSC 8 or interactive HUD action URI (<2ms)
   antigravity-hud install [--stack]           Wire statusLine into ~/.gemini/antigravity-cli/settings.json
+  antigravity-hud update [--check|--main|--version vX.Y.Z]
+                                              Check or update from GitHub Releases/main (aliases: upgrade, self-update)
   antigravity-hud uninstall [--restore]       Remove statusLine cleanly (or restore previous command)
   antigravity-hud setup-links                 Generate tmux, WezTerm & macOS/Linux agy-hud:// handlers
   antigravity-hud doctor                      Run full CLI, settings, color, OSC 8, mux & git diagnostics

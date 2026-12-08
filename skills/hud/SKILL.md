@@ -1,12 +1,13 @@
 ---
 name: hud
 description: >-
-  Configure, install, diagnose, and control the Antigravity HUD statusline,
-  pure-Go PTY wrap, companion dock, and interactive dashboard. Use when the user
-  invokes /hud or asks to install or disable Antigravity HUD, switch presets
-  (zen, compact, standard, full), change color themes or secondary-menu language
-  (en, zh-CN, zh-TW, ja, ko, ru, fr, de), toggle HUD widgets, launch the
-  mouse-interactive wrap/dock/dashboard, or run HUD diagnostics.
+  Configure, install, update, diagnose, and control the Antigravity HUD
+  statusline, pure-Go PTY wrap, companion dock, and interactive dashboard. Use
+  when the user invokes /hud or asks to install, update/upgrade, or disable
+  Antigravity HUD, switch presets (zen, compact, standard, full), change color
+  themes or secondary-menu language (en, zh-CN, zh-TW, ja, ko, ru, fr, de),
+  toggle HUD widgets, launch the mouse-interactive wrap/dock/dashboard, or run
+  HUD diagnostics.
 ---
 
 # Antigravity HUD (`/hud`)
@@ -17,13 +18,26 @@ Manage the `antigravity-hud` real-time statusline, pure-Go direct-child PTY `wra
 
 ## Resolving the `antigravity-hud` Binary
 
-When the plugin is enabled in Antigravity CLI, `antigravity-hud` is automatically exposed on `PATH` (via `~/.gemini/antigravity-cli/bin/antigravity-hud` or `~/.gemini/config/plugins/antigravity-hud/bin/antigravity-hud`). If `command -v antigravity-hud` is not found in a development workspace, invoke `./bin/antigravity-hud` from the plugin directory.
+- **Inside `agy` agent tool calls:** `agy` automatically prepends `~/.gemini/config/plugins/antigravity-hud/bin/` to `PATH`, so bare `antigravity-hud` works directly.
+- **In the user's interactive shell:** `agy plugin install` does **not** create global `PATH` shims; invoke `~/.gemini/config/plugins/antigravity-hud/bin/antigravity-hud` (or add that `bin/` directory to `PATH`, or install via `go install`). In a local git checkout workspace, invoke `./bin/antigravity-hud`.
+- **Automatic cross-platform hydration (`darwin`/`linux`, `arm64`/`amd64`):** `bin/antigravity-hud` ships as a portable POSIX launcher. On first run in an installed plugin, it downloads the SHA-256-verified prebuilt archive from GitHub Releases (falling back automatically to local `CGO_ENABLED=0 go build` if offline and Go 1.27+ is available), caches it in `<DataDir>/bin/`, and atomically self-replaces `bin/antigravity-hud` in place for zero steady-state wrapper overhead.
 
 ## Common Workflows
 
 ### 1. Install, Enable, or Remove the Statusline & PTY `wrap`
 
-Antigravity CLI plugins do not auto-mutate `~/.gemini/antigravity-cli/settings.json` on install, so `antigravity-hud install` performs an atomic `0600` merge into `settings.json` (preserving 100% of existing settings and backing up any previous custom `statusLine`) and wires the pure-Go direct-child PTY `agy()` wrapper (zero `tmux`, zero OSC 8 popups, DEC 2026 zero-flicker frame coalescing, and automatic native trackpad/wheel scrollback yield):
+Install directly from GitHub with zero manual `git clone` (optional `/tree/<tag-or-branch>` to pin a version; re-run to upgrade in place):
+
+```sh
+# Primary zero-clone install from GitHub
+agy plugin install https://github.com/redpeak5421/antigravity-hud
+
+# Developer / from-source alternatives:
+# git clone https://github.com/redpeak5421/antigravity-hud.git && agy plugin install ./antigravity-hud
+# go install github.com/redpeak5421/antigravity-hud/cmd/antigravity-hud@latest
+```
+
+Antigravity CLI plugins do not auto-mutate `~/.gemini/antigravity-cli/settings.json` on install, so `antigravity-hud install` (run as `~/.gemini/config/plugins/antigravity-hud/bin/antigravity-hud install` in an interactive shell) hydrates the native binary if needed, performs an atomic `0600` merge into `settings.json` (preserving 100% of existing settings and backing up any previous custom `statusLine`), and wires the pure-Go direct-child PTY `agy()` wrapper (zero `tmux`, zero OSC 8 popups, DEC 2026 zero-flicker frame coalescing, and automatic native trackpad/wheel scrollback yield):
 
 ```sh
 # Wire antigravity-hud render into settings.json + pure-Go PTY agy() shell wrapper
@@ -42,7 +56,30 @@ antigravity-hud uninstall --restore
 
 > **Note:** Inside a sandboxed `run_command` tool session, `~/.gemini/antigravity-cli/settings.json` may be write-protected by the sandbox. If `antigravity-hud install` hits `permission denied` inside the sandbox, either re-run with `BypassSandbox: true` or instruct the user to run `/statusline ~/.gemini/config/plugins/antigravity-hud/bin/antigravity-hud render` directly in their `agy` prompt.
 
-### 2. Switch Density Presets (`compact` | `standard` | `full` | `zen`)
+### 2. Check for Updates or Upgrade Online (GitHub)
+
+`antigravity-hud update` (aliases: `upgrade`, `self-update`) checks and installs updates directly from GitHub Releases or `main` (verifying SHA-256 digests against `checksums.txt` before extracting and atomically swapping the plugin directory and native binary with rollback on failure):
+
+```sh
+# Check latest release without installing (writes <CacheDir>/update-check.json)
+antigravity-hud update --check
+antigravity-hud update --check --json
+
+# Upgrade to the latest verified GitHub Release (falls back to --main if no releases exist yet)
+antigravity-hud update
+
+# Pin a specific release version or track the main branch
+antigravity-hud update --version v0.2.0
+antigravity-hud update --main
+
+# Force reinstall/downgrade or point at a fork/mirror
+antigravity-hud update --force
+antigravity-hud update --repo <owner/repo>
+```
+
+> **Note:** `render`, `hook`, and `doctor` never make network calls (`doctor` passively reads `<CacheDir>/update-check.json`). Inside a network-restricted sandbox, `antigravity-hud update` requires `BypassSandbox: true` to reach GitHub.
+
+### 3. Switch Density Presets (`compact` | `standard` | `full` | `zen`)
 
 - **`compact`**: Condensed single-line developer bar (model, project, git ahead/behind + diff stats, context %, quota, cost).
 - **`standard`** *(default)*: Balanced 2-row signal-gated HUD (+ optional pre-send media row) with smooth sub-cell bars, compaction forecast, plan & model-group-aware multi-window quota (`5h` + `week`) + reset timer + pace, active tools, current-conversation subagents/swarm, pre-submission pasted/staged media pills (`[#1 ui.png 1440×900 🔍 ×]`), checkpoints, stashes, `[◈ Std ▾]`, and `[≡]`.
@@ -61,10 +98,10 @@ antigravity-hud config set preset full
 antigravity-hud preset full
 ```
 
-### 3. Switch Color Themes & Secondary-Menu Language
+### 4. Switch Color Themes & Secondary-Menu Language
 
 **Built-in Pure-Foreground Themes** (zero UI background fill boxes; **bold + mouse hover underline** on all clickable pills, drawer buttons, and Dashboard controls; auto-downsampled `TrueColor` → `256-color` → `ANSI-16` → `NO_COLOR`):
-- `antigravity` *(default flagship dark palette)*
+- `antigravity` *(default dark palette)*
 - `grok-neon` *(high-contrast cyber neon)*
 - `catppuccin` *(Catppuccin Mocha pastel)*
 - `tokyo-night` *(Tokyo Night storm blue/purple)*
@@ -87,7 +124,7 @@ antigravity-hud config set language zh-CN
 antigravity-hud config get language
 ```
 
-### 4. Toggle Individual Widgets & Layout Options
+### 5. Toggle Individual Widgets & Layout Options
 
 Configuration deep-merges partial JSON across 4 layers (unspecified booleans preserved; invalid values fall back safely):
 1. Built-in `core.DefaultConfig()`
@@ -111,7 +148,7 @@ antigravity-hud config set git.showStash true
 antigravity-hud config reset
 ```
 
-### 5. Mouse Interaction, Hover Underline & Dashboard Shortcuts
+### 6. Mouse Interaction, Hover Underline & Dashboard Shortcuts
 
 - **Pure-Go PTY `wrap`** (`antigravity-hud wrap` or the `agy()` shell wrapper): Hover any clickable pill or drawer button to see the **mouse hover underline**; bare single-click pills to toggle inline drawers, cycle `[◈ Std ▾]`, click `[≡]` to open the 4-Tab Dashboard, or click `[🔍]`/`[×]` on **pre-submission** pasted (`Cmd+V`/`Ctrl+V`/`Alt+V`/drag) and staged image pills (`[#1 ui.png 1440×900 🔍 ×]`) before pressing `Enter` (remaining pre-send images auto-submit natively with your prompt on `Enter` and unpinned items clear once sent; already-submitted history images are not offered for deletion).
 - **Current-Session Scoping vs. Global View:** The inline HUD, `Agents` drawer, and **Dashboard Tab 1 (`1: Current Agents`)** are strictly scoped to the **current conversation's** subagents and `/swarm` roster; global multi-session & global running agent info across all workspaces lives in **Tab 4 (`4: Global Settings`)**.
@@ -136,7 +173,7 @@ antigravity-hud dashboard --tab 3
 antigravity-hud dock
 ```
 
-### 6. Run Diagnostics (`doctor`)
+### 7. Run Diagnostics (`doctor`)
 
 Verify `agy` CLI version, `settings.json` wiring, plugin bundle health, `DataDir` permissions, terminal color tier, OSC 8 capability, multiplexer readiness, and `git` availability:
 

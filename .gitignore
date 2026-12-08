@@ -9,9 +9,10 @@
 *.prof
 coverage.html
 
-# Keep packaged plugin binary tracked/allowed
+# Keep portable plugin bootstrap launcher tracked, ignore local dev cached binaries/locks
 !bin/
 !bin/antigravity-hud
+bin/.antigravity-hud-*
 
 # OS & editor clutter
 .DS_Store

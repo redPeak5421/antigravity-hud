@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/redpeak5421/antigravity-hud/internal/core"
+	"github.com/redpeak5421/antigravity-hud/internal/updater"
 )
 
 // CheckStatus represents the severity of a single diagnostic check in DoctorReport.
@@ -46,9 +47,10 @@ type DoctorReport struct {
 	StatusLineWired   bool          `json:"status_line_wired"`
 	StatusLineEnabled bool          `json:"status_line_enabled"`
 	StatusLineCmd     string        `json:"status_line_command,omitempty"`
-	PluginDir         string        `json:"plugin_dir"`
-	PluginInstalled   bool          `json:"plugin_installed"`
-	DataDir           string        `json:"data_dir"`
+	PluginDir          string        `json:"plugin_dir"`
+	PluginInstalled    bool          `json:"plugin_installed"`
+	PluginBinaryMode   string        `json:"plugin_binary_mode,omitempty"`
+	DataDir            string        `json:"data_dir"`
 	DataDirWritable   bool          `json:"data_dir_writable"`
 	ConfigPath        string        `json:"config_path"`
 	ColorTier         string        `json:"color_tier"`
@@ -58,6 +60,9 @@ type DoctorReport struct {
 	DockSupported     bool          `json:"dock_supported"`
 	GitAvailable      bool          `json:"git_available"`
 	GitVersion        string        `json:"git_version,omitempty"`
+	LatestVersion     string        `json:"latest_version,omitempty"`
+	UpdateAvailable   bool          `json:"update_available,omitempty"`
+	UpdateCheckedAt   string        `json:"update_checked_at,omitempty"`
 	Checks            []DoctorCheck `json:"checks"`
 }
 
@@ -85,6 +90,7 @@ func Doctor() (*DoctorReport, error) {
 		checkOSC8Capability(rep),
 		checkMultiplexerSupport(rep),
 		checkGitAvailability(rep),
+		checkCachedUpdateStatus(rep),
 	)
 
 	for _, c := range rep.Checks {
@@ -274,7 +280,26 @@ func checkSettingsStatusLine(rep *DoctorReport) DoctorCheck {
 				Status:      CheckWarn,
 				Summary:     "wired in settings.json, but target binary does not exist on disk",
 				Detail:      expanded,
-				Remediation: "Re-install the plugin via `agy plugin install` and run `antigravity-hud install`.",
+				Remediation: "Reinstall via `agy plugin install https://github.com/redpeak5421/antigravity-hud` and run `~/.gemini/config/plugins/antigravity-hud/bin/antigravity-hud install`.",
+			}
+		}
+		if !isExecutableFile(expanded) {
+			return DoctorCheck{
+				ID:          "settings_statusline",
+				Name:        "settings.json statusLine",
+				Status:      CheckWarn,
+				Summary:     "wired in settings.json, but target executable is not marked executable (+x)",
+				Detail:      expanded,
+				Remediation: fmt.Sprintf("Run `chmod +x %s` or reinstall the plugin.", shellSingleQuote(expanded)),
+			}
+		}
+		if isBootstrapLauncher(expanded) {
+			return DoctorCheck{
+				ID:      "settings_statusline",
+				Name:    "settings.json statusLine",
+				Status:  CheckOK,
+				Summary: "active and wired to antigravity-hud (bootstrap launcher; hydrates native binary on first run)",
+				Detail:  cmd,
 			}
 		}
 	}
@@ -293,32 +318,74 @@ func checkPluginInstallPath(rep *DoctorReport) DoctorCheck {
 	binPath := filepath.Join(rep.PluginDir, "bin", binaryFilename())
 	if isRegularFile(manifestPath) && isRegularFile(binPath) {
 		rep.PluginInstalled = true
+		if !isExecutableFile(binPath) {
+			rep.PluginBinaryMode = "not_executable"
+			return DoctorCheck{
+				ID:          "plugin_install",
+				Name:        "Plugin Bundle",
+				Status:      CheckWarn,
+				Summary:     fmt.Sprintf("installed at %s, but bin/%s is not executable (+x)", rep.PluginDir, binaryFilename()),
+				Detail:      binPath,
+				Remediation: fmt.Sprintf("Run `chmod +x %s` or reinstall via `agy plugin install https://github.com/redpeak5421/antigravity-hud`.", shellSingleQuote(binPath)),
+			}
+		}
+		if isBootstrapLauncher(binPath) {
+			rep.PluginBinaryMode = "bootstrap"
+			detail := ""
+			cachedBin := expectedHydratedBinaryPath(rep.PluginDir)
+			if isExecutableFile(cachedBin) {
+				detail = fmt.Sprintf("cached native binary ready at %s", cachedBin)
+			}
+			return DoctorCheck{
+				ID:      "plugin_install",
+				Name:    "Plugin Bundle",
+				Status:  CheckOK,
+				Summary: fmt.Sprintf("installed at %s (bootstrap launcher; hydrates native binary on first run)", rep.PluginDir),
+				Detail:  detail,
+			}
+		}
+		rep.PluginBinaryMode = "native"
 		return DoctorCheck{
 			ID:      "plugin_install",
 			Name:    "Plugin Bundle",
 			Status:  CheckOK,
-			Summary: fmt.Sprintf("installed at %s", rep.PluginDir),
+			Summary: fmt.Sprintf("installed at %s (native binary)", rep.PluginDir),
 		}
 	}
 	if isRegularFile(manifestPath) {
 		rep.PluginInstalled = true
+		rep.PluginBinaryMode = "missing"
 		return DoctorCheck{
 			ID:          "plugin_install",
 			Name:        "Plugin Bundle",
 			Status:      CheckWarn,
-			Summary:     "plugin.json present, but bin/antigravity-hud binary is missing",
+			Summary:     "plugin.json present, but bin/antigravity-hud launcher/binary is missing",
 			Detail:      binPath,
-			Remediation: "Build `bin/antigravity-hud` and reinstall the plugin.",
+			Remediation: "Reinstall via `agy plugin install https://github.com/redpeak5421/antigravity-hud`.",
 		}
 	}
+	rep.PluginBinaryMode = "missing"
 	return DoctorCheck{
 		ID:          "plugin_install",
 		Name:        "Plugin Bundle",
 		Status:      CheckWarn,
 		Summary:     "not installed in global plugins directory",
 		Detail:      rep.PluginDir,
-		Remediation: "Run `agy plugin install <path-to-antigravity-hud>`.",
+		Remediation: "Run `agy plugin install https://github.com/redpeak5421/antigravity-hud`.",
 	}
+}
+
+func expectedHydratedBinaryPath(pluginDir string) string {
+	ver := core.Version
+	var manifest struct {
+		Version string `json:"version"`
+	}
+	if err := readJSONStructPreserveNumbers(filepath.Join(pluginDir, "plugin.json"), &manifest); err == nil {
+		if v := strings.TrimPrefix(strings.TrimSpace(manifest.Version), "v"); v != "" {
+			ver = v
+		}
+	}
+	return filepath.Join(core.DataDir(), "bin", fmt.Sprintf("%s-v%s-%s-%s", core.PluginName, ver, runtime.GOOS, runtime.GOARCH))
 }
 
 func checkDataDirPermissions(rep *DoctorReport) DoctorCheck {
@@ -459,6 +526,111 @@ func checkGitAvailability(rep *DoctorReport) DoctorCheck {
 		Name:    "Git CLI (/undo & VCS)",
 		Status:  CheckOK,
 		Summary: summary,
+	}
+}
+
+func checkCachedUpdateStatus(rep *DoctorReport) DoctorCheck {
+	// Strictly passive: read cached update-check.json only, NEVER make network calls.
+	cache, err := updater.ReadUpdateCheckCache()
+	if err != nil || cache == nil {
+		return DoctorCheck{
+			ID:      "update_status",
+			Name:    "Updates (cached)",
+			Status:  CheckInfo,
+			Summary: "no cached update check yet (run 'antigravity-hud update --check' or 'antigravity-hud update')",
+		}
+	}
+
+	if !cache.CheckedAt.IsZero() {
+		rep.UpdateCheckedAt = cache.CheckedAt.UTC().Format(time.RFC3339)
+	}
+	age := formatCachedAge(cache.CheckedAt)
+
+	if cache.NoReleasesYet {
+		if v := updater.NormalizeVersion(cache.LatestVersion); v != "" {
+			rep.LatestVersion = v
+			return DoctorCheck{
+				ID:      "update_status",
+				Name:    "Updates (cached)",
+				Status:  CheckInfo,
+				Summary: fmt.Sprintf("no published GitHub releases yet (main v%s, checked %s)", v, age),
+				Detail:  "Run 'antigravity-hud update --main' to update from main, or 'antigravity-hud update' once a release is published.",
+			}
+		}
+		return DoctorCheck{
+			ID:      "update_status",
+			Name:    "Updates (cached)",
+			Status:  CheckInfo,
+			Summary: fmt.Sprintf("no published GitHub releases yet (checked %s)", age),
+			Detail:  "Run 'antigravity-hud update --main' to update from main.",
+		}
+	}
+
+	latest := updater.NormalizeVersion(cache.LatestVersion)
+	if latest == "" {
+		return DoctorCheck{
+			ID:      "update_status",
+			Name:    "Updates (cached)",
+			Status:  CheckInfo,
+			Summary: fmt.Sprintf("checked %s (run 'antigravity-hud update --check' to refresh)", age),
+		}
+	}
+	rep.LatestVersion = latest
+
+	// Re-evaluate against live binary + installed plugin.json versions so upgrading clears stale alerts.
+	pluginVer := ""
+	if rep.PluginInstalled {
+		var manifest struct {
+			Version string `json:"version"`
+		}
+		if err := readJSONStructPreserveNumbers(filepath.Join(rep.PluginDir, "plugin.json"), &manifest); err == nil {
+			pluginVer = updater.NormalizeVersion(manifest.Version)
+		}
+	}
+
+	needs, binOut, plugOut, nErr := updater.NeedsUpdate(core.Version, pluginVer, latest)
+	if nErr == nil && needs {
+		rep.UpdateAvailable = true
+		from := "v" + updater.NormalizeVersion(core.Version)
+		if !binOut && plugOut && pluginVer != "" {
+			from = fmt.Sprintf("plugin v%s (binary v%s)", pluginVer, updater.NormalizeVersion(core.Version))
+		}
+		return DoctorCheck{
+			ID:          "update_status",
+			Name:        "Updates (cached)",
+			Status:      CheckWarn,
+			Summary:     fmt.Sprintf("update available: %s -> v%s (checked %s)", from, latest, age),
+			Detail:      cache.ReleaseURL,
+			Remediation: "Run `antigravity-hud update` to upgrade.",
+		}
+	}
+
+	return DoctorCheck{
+		ID:      "update_status",
+		Name:    "Updates (cached)",
+		Status:  CheckOK,
+		Summary: fmt.Sprintf("up to date (v%s, checked %s)", updater.NormalizeVersion(core.Version), age),
+		Detail:  "Run 'antigravity-hud update --check' to check for newer releases.",
+	}
+}
+
+func formatCachedAge(t time.Time) string {
+	if t.IsZero() {
+		return "recently"
+	}
+	d := time.Since(t)
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
 	}
 }
 

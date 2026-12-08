@@ -8,9 +8,14 @@ import (
 
 const (
 	PluginName   = "antigravity-hud"
-	Version      = "0.1.0"
 	ActionScheme = "agy-hud"
 )
+
+// Version is the semantic version of the antigravity-hud binary.
+// Release builds override this at link time via:
+//
+//	-ldflags "-X github.com/redpeak5421/antigravity-hud/internal/core.Version=X.Y.Z"
+var Version = "0.1.0"
 
 // HomeDir resolves the current user's home directory safely.
 func HomeDir() string {
@@ -139,6 +144,11 @@ func GitCachePath(repoKey string) string {
 // ClipboardCachePath returns <DataDir()>/cache/clipboard.json.
 func ClipboardCachePath() string {
 	return filepath.Join(CacheDir(), "clipboard.json")
+}
+
+// UpdateCheckCachePath returns <CacheDir()>/update-check.json.
+func UpdateCheckCachePath() string {
+	return filepath.Join(CacheDir(), "update-check.json")
 }
 
 // PtyHitmapPath returns <CacheDir()>/pty-hitmap-<SanitizeID(wrapID)>.json for pure-Go PTY mouse hit-testing.

@@ -8,8 +8,10 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/redpeak5421/antigravity-hud/internal/core"
+	"github.com/redpeak5421/antigravity-hud/internal/updater"
 )
 
 func setupHermeticEnv(t *testing.T) (appDir, geminiCfgDir, dataDir string) {
@@ -1006,5 +1008,202 @@ func TestInstallResetsStuckZenSessionStatesAndPreservesOthers(t *testing.T) {
 	var gotLatest core.LatestSessionPointer
 	if err := core.ReadJSONSafe(core.LatestSessionPointerPath(), &gotLatest); err != nil || gotLatest.ConversationID != "conv-stuck-zen" {
 		t.Fatalf("expected latest.json untouched, got %+v err=%v", gotLatest, err)
+	}
+}
+
+func TestDoctorHandlesBootstrapLauncherNativeAndNonExecutableBinary(t *testing.T) {
+	_, geminiCfgDir, dataDir := setupHermeticEnv(t)
+	t.Setenv("AGY_HUD_SKIP_SHELL_RC", "1")
+
+	pluginDir := filepath.Join(geminiCfgDir, "plugins", core.PluginName)
+	pluginBin := filepath.Join(pluginDir, "bin", binaryFilename())
+	if err := os.MkdirAll(filepath.Dir(pluginBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.1.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Executable POSIX bootstrap launcher -> CheckOK + PluginBinaryMode=="bootstrap",
+	//    and reports cached native binary detail when present.
+	if err := os.WriteFile(pluginBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(InstallOptions{}); err != nil {
+		t.Fatalf("Install with bootstrap launcher failed: %v", err)
+	}
+
+	cachedBin := filepath.Join(dataDir, "bin", core.PluginName+"-v0.1.0-"+runtime.GOOS+"-"+runtime.GOARCH)
+	if err := os.MkdirAll(filepath.Dir(cachedBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cachedBin, []byte{0xCF, 0xFA, 0xED, 0xFE, 0x00, 0x00}, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	repBoot, err := Doctor()
+	if err != nil {
+		t.Fatalf("Doctor (bootstrap): %v", err)
+	}
+	if !repBoot.Healthy || !repBoot.PluginInstalled || !repBoot.StatusLineWired {
+		t.Fatalf("expected healthy installed bootstrap doctor report, got %+v", repBoot)
+	}
+	if repBoot.PluginBinaryMode != "bootstrap" {
+		t.Errorf("expected PluginBinaryMode=bootstrap, got %q", repBoot.PluginBinaryMode)
+	}
+	foundPlugOK, foundSLOK := false, false
+	for _, c := range repBoot.Checks {
+		if c.ID == "plugin_install" {
+			foundPlugOK = c.Status == CheckOK && strings.Contains(c.Summary, "bootstrap launcher") && strings.Contains(c.Detail, cachedBin)
+		}
+		if c.ID == "settings_statusline" {
+			foundSLOK = c.Status == CheckOK && strings.Contains(c.Summary, "bootstrap launcher")
+		}
+	}
+	if !foundPlugOK || !foundSLOK {
+		t.Errorf("expected CheckOK bootstrap diagnostics, checks=%+v", repBoot.Checks)
+	}
+
+	// 2. Hydrated native binary (non-#! magic bytes) -> CheckOK + PluginBinaryMode=="native".
+	if err := os.WriteFile(pluginBin, []byte{0x7F, 'E', 'L', 'F', 0x02, 0x01}, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repNative, err := Doctor()
+	if err != nil {
+		t.Fatalf("Doctor (native): %v", err)
+	}
+	if repNative.PluginBinaryMode != "native" {
+		t.Errorf("expected PluginBinaryMode=native, got %q", repNative.PluginBinaryMode)
+	}
+	for _, c := range repNative.Checks {
+		if c.ID == "plugin_install" && (c.Status != CheckOK || !strings.Contains(c.Summary, "native binary")) {
+			t.Errorf("expected CheckOK native plugin_install, got %+v", c)
+		}
+		if c.ID == "settings_statusline" && c.Status != CheckOK {
+			t.Errorf("expected CheckOK native settings_statusline, got %+v", c)
+		}
+	}
+
+	// 3. Non-executable file on Unix -> CheckWarn for both plugin_install and settings_statusline.
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(pluginBin, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		repNoExec, err := Doctor()
+		if err != nil {
+			t.Fatalf("Doctor (non-exec): %v", err)
+		}
+		if repNoExec.PluginBinaryMode != "not_executable" {
+			t.Errorf("expected PluginBinaryMode=not_executable, got %q", repNoExec.PluginBinaryMode)
+		}
+		for _, c := range repNoExec.Checks {
+			if (c.ID == "plugin_install" || c.ID == "settings_statusline") && c.Status != CheckWarn {
+				t.Errorf("expected CheckWarn for non-executable %s, got %+v", c.ID, c)
+			}
+		}
+	}
+}
+
+func TestDoctorPassivelySurfacesCachedUpdateStatus(t *testing.T) {
+	_, geminiCfgDir, _ := setupHermeticEnv(t)
+	origVer := core.Version
+	core.Version = "0.1.0"
+	t.Cleanup(func() { core.Version = origVer })
+
+	pluginDir := filepath.Join(geminiCfgDir, "plugins", core.PluginName)
+	pluginBin := filepath.Join(pluginDir, "bin", binaryFilename())
+	_ = os.MkdirAll(filepath.Dir(pluginBin), 0o755)
+	_ = os.WriteFile(filepath.Join(pluginDir, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.1.0"}`), 0o644)
+	_ = os.WriteFile(pluginBin, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+
+	findUpdateCheck := func(rep *DoctorReport) *DoctorCheck {
+		for i := range rep.Checks {
+			if rep.Checks[i].ID == "update_status" {
+				return &rep.Checks[i]
+			}
+		}
+		return nil
+	}
+
+	// 1. Missing update-check.json -> CheckInfo mentioning `antigravity-hud update`, zero network calls.
+	repNone, err := Doctor()
+	if err != nil {
+		t.Fatalf("Doctor (no cache): %v", err)
+	}
+	cNone := findUpdateCheck(repNone)
+	if cNone == nil || cNone.Status != CheckInfo || !strings.Contains(cNone.Summary, "antigravity-hud update") {
+		t.Fatalf("expected CheckInfo update_status mentioning antigravity-hud update, got %+v", cNone)
+	}
+	if repNone.UpdateAvailable {
+		t.Errorf("expected UpdateAvailable=false with no cache")
+	}
+
+	// 2. Cached newer release (0.2.0 > 0.1.0) -> CheckWarn + UpdateAvailable=true + Remediation mentions `antigravity-hud update`.
+	if err := updater.WriteUpdateCheckCache("", updater.UpdateCheckCache{
+		CheckedAt:       time.Now().UTC().Add(-5 * time.Minute),
+		Repo:            updater.DefaultRepo,
+		Source:          "release",
+		CurrentVersion:  "0.1.0",
+		PluginVersion:   "0.1.0",
+		LatestVersion:   "0.2.0",
+		ReleaseURL:      "https://github.com/redpeak5421/antigravity-hud/releases/tag/v0.2.0",
+		UpdateAvailable: true,
+	}); err != nil {
+		t.Fatalf("write update cache: %v", err)
+	}
+
+	repAvail, err := Doctor()
+	if err != nil {
+		t.Fatalf("Doctor (update available): %v", err)
+	}
+	if !repAvail.Healthy || !repAvail.UpdateAvailable || repAvail.LatestVersion != "0.2.0" {
+		t.Fatalf("expected Healthy=true UpdateAvailable=true LatestVersion=0.2.0, got %+v", repAvail)
+	}
+	cAvail := findUpdateCheck(repAvail)
+	if cAvail == nil || cAvail.Status != CheckWarn || !strings.Contains(cAvail.Remediation, "antigravity-hud update") {
+		t.Fatalf("expected CheckWarn with remediation mentioning antigravity-hud update, got %+v", cAvail)
+	}
+	if formatted := FormatDoctorReport(repAvail); !strings.Contains(formatted, "antigravity-hud update") || !strings.Contains(formatted, "0.2.0") {
+		t.Fatalf("FormatDoctorReport missing cached update hint:\n%s", formatted)
+	}
+
+	// 3. Cached up-to-date release (0.1.0 == 0.1.0) -> CheckOK + UpdateAvailable=false.
+	if err := updater.WriteUpdateCheckCache("", updater.UpdateCheckCache{
+		CheckedAt:       time.Now().UTC(),
+		Repo:            updater.DefaultRepo,
+		Source:          "release",
+		CurrentVersion:  "0.1.0",
+		PluginVersion:   "0.1.0",
+		LatestVersion:   "0.1.0",
+		UpdateAvailable: false,
+	}); err != nil {
+		t.Fatalf("write up-to-date cache: %v", err)
+	}
+	repOK, err := Doctor()
+	if err != nil {
+		t.Fatalf("Doctor (up to date): %v", err)
+	}
+	cOK := findUpdateCheck(repOK)
+	if cOK == nil || cOK.Status != CheckOK || repOK.UpdateAvailable {
+		t.Fatalf("expected CheckOK up-to-date update_status, got check=%+v avail=%v", cOK, repOK.UpdateAvailable)
+	}
+
+	// 4. Cached no-releases-yet -> CheckInfo mentioning `antigravity-hud update --main`.
+	if err := updater.WriteUpdateCheckCache("", updater.UpdateCheckCache{
+		CheckedAt:     time.Now().UTC(),
+		Repo:          updater.DefaultRepo,
+		Source:        "main",
+		LatestVersion: "0.1.0",
+		NoReleasesYet: true,
+	}); err != nil {
+		t.Fatalf("write no-releases cache: %v", err)
+	}
+	repNoRel, err := Doctor()
+	if err != nil {
+		t.Fatalf("Doctor (no releases): %v", err)
+	}
+	cNoRel := findUpdateCheck(repNoRel)
+	if cNoRel == nil || cNoRel.Status != CheckInfo || !strings.Contains(cNoRel.Detail, "antigravity-hud update --main") {
+		t.Fatalf("expected CheckInfo no-releases update_status, got %+v", cNoRel)
 	}
 }

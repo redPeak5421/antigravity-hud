@@ -55,9 +55,16 @@ Configuration is resolved from **lowest to highest precedence** across 4 layers 
 | `AGY_HUD_WIDTH` | Terminal width | Positive integer column count (e.g. `120`). Overrides stdin/TTY width detection and sets right-edge safety margin to `0` unless `AGY_HUD_MARGIN` is explicitly set.<br>强制指定 HUD 渲染列宽（默认取消 2 列安全边距）。 |
 | `AGY_HUD_MARGIN` | Right safety margin | Non-negative integer (default `2`) subtracted from detected width to prevent right-edge terminal soft-wrap.<br>右侧防折行安全边距列数（默认 `2`）。 |
 | `AGY_HUD_CONFIG` | Config file path | Explicit JSON file path (Layer 4 highest file precedence, and save target for `antigravity-hud config set`).<br>显式指定配置文件路径（最高文件优先级及保存目标）。 |
-| `AGY_HUD_DATA_DIR` / `PLUGIN_DATA` | Data directory | Overrides persistent plugin data root (default `~/.gemini/config/plugin_data/antigravity-hud`).<br>覆盖插件数据目录根路径。 |
+| `AGY_HUD_DATA_DIR` / `PLUGIN_DATA` | Data directory | Overrides persistent plugin data root (default `~/.gemini/config/plugin_data/antigravity-hud`; also stores hydrated native binaries under `bin/`).<br>覆盖插件数据目录根路径（同时用于存放自动水合缓存的原生二进制 `bin/`）。 |
 | `AGY_HUD_COLOR_TIER` | Color tier | Force color downsampling tier: `none` (`0`/`off`), `ansi16` (`16`), `ansi256` (`256`), `truecolor` (`24bit`).<br>强制指定色彩降级层级。 |
 | `AGY_HUD_OSC8` | OSC 8 probe | Force OSC 8 terminal capability probe: `1`/`true`/`on`/`yes` or `0`/`false`/`off`/`no`.<br>强制覆盖终端 OSC 8 能力探测结果。 |
+| `AGY_HUD_REPO` | Updater repository | Default GitHub `owner/repo` used by `antigravity-hud update` (default `redpeak5421/antigravity-hud`; overridden by `--repo`).<br>`antigravity-hud update` 使用的默认 GitHub 仓库（默认 `redpeak5421/antigravity-hud`，可由 `--repo` 覆盖）。 |
+| `AGY_HUD_GITHUB_API_URL` | Updater API base | Overrides the GitHub API base URL used by `antigravity-hud update` (default `https://api.github.com`; accepts `file:///...` JSON file or directory for offline/sandbox testing).<br>覆盖 `antigravity-hud update` 的 GitHub API 基地址（支持 `file:///...` 离线或沙箱测试）。 |
+| `AGY_HUD_RELEASE_BASE_URL` | Release download base | Overrides the base URL used by `bin/antigravity-hud` (bootstrap hydration) and `antigravity-hud update` to fetch release archives (`antigravity-hud_<ver>_<os>_<arch>.tar.gz`, `antigravity-hud-plugin.zip`) and `checksums.txt` (default: GitHub Releases for `v<ver>`; supports `file:///...`).<br>覆盖 `bin/antigravity-hud` 首次水合与 `antigravity-hud update` 拉取发布包和 `checksums.txt` 的基地址（支持 `file:///...`）。 |
+| `AGY_HUD_MAIN_TARBALL_URL` | Updater `main` tarball | Overrides the `main` branch source tarball URL for `antigravity-hud update --main` (default `https://github.com/<repo>/archive/refs/heads/main.tar.gz`; supports `file:///...` and bypasses `agy plugin install`).<br>覆盖 `antigravity-hud update --main` 的源码压缩包地址（支持 `file:///...` 并跳过 `agy plugin install`）。 |
+| `GITHUB_TOKEN` / `GH_TOKEN` | GitHub API auth | Optional Bearer token sent by `antigravity-hud update` to GitHub or the configured API host to raise rate limits (automatically stripped on cross-origin redirects).<br>可选 GitHub Bearer 令牌，用于提高 `antigravity-hud update` 的 API 速率限制（跨站重定向时自动剥离）。 |
+| `AGY_HUD_FORCE_REBUILD` | Bootstrap rebuild | Set to `1` to force `bin/antigravity-hud` to re-hydrate (installed mode) or recompile `bin/.antigravity-hud-<os>-<arch>` (git-checkout mode).<br>设为 `1` 时强制重新水合或重新编译本机原生二进制。 |
+| `AGY_HUD_DEV_MODE` | Bootstrap mode | Set to `1` to force developer git-checkout build mode (`bin/.antigravity-hud-<os>-<arch>`, never self-replacing `bin/antigravity-hud`).<br>设为 `1` 时强制启用开发者源码构建模式（不替换 `bin/antigravity-hud`）。 |
 
 ---
 

@@ -1,15 +1,24 @@
 package main
 
 import (
+	"archive/tar"
+	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"go/parser"
+	"go/token"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +28,7 @@ import (
 	"github.com/redpeak5421/antigravity-hud/internal/installer"
 	"github.com/redpeak5421/antigravity-hud/internal/media"
 	"github.com/redpeak5421/antigravity-hud/internal/ptywrap"
+	"github.com/redpeak5421/antigravity-hud/internal/updater"
 	"github.com/redpeak5421/antigravity-hud/internal/width"
 )
 
@@ -1174,5 +1184,251 @@ func TestMediaViewSubcommandDumpAndStagePinAction(t *testing.T) {
 	items, err := media.ListStaged(env.convID)
 	if err != nil || len(items) != 2 || items[0].Pinned || !items[1].Pinned {
 		t.Fatalf("expected item #2 pinned via stage/pin action, got %+v (err=%v)", items, err)
+	}
+}
+
+func TestUpdateSubcommandSubprocessFileTransportAndSacredInvariant(t *testing.T) {
+	env := setupHermeticCLIEnv(t)
+
+	// 1. Sacred invariant AST verification: render, hooks, telemetry, and cmd_render_hook.go
+	//    MUST NEVER import net/http or internal/updater.
+	forbiddenDirs := []string{
+		filepath.Join("..", "..", "internal", "render"),
+		filepath.Join("..", "..", "internal", "hooks"),
+		filepath.Join("..", "..", "internal", "telemetry"),
+	}
+	fset := token.NewFileSet()
+	checkFileImports := func(path string) {
+		t.Helper()
+		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatalf("parse imports of %s: %v", path, err)
+		}
+		for _, imp := range f.Imports {
+			v := strings.Trim(imp.Path.Value, `"`)
+			if v == "net/http" || strings.HasSuffix(v, "/internal/updater") {
+				t.Fatalf("sacred invariant violated: %s imports %q", path, v)
+			}
+		}
+	}
+	checkFileImports("cmd_render_hook.go")
+	for _, dir := range forbiddenDirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("readdir %s: %v", dir, err)
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+				continue
+			}
+			checkFileImports(filepath.Join(dir, e.Name()))
+		}
+	}
+
+	// 2. Usage help mentions update subcommand + flag validation errors work cleanly.
+	if code, helpOut, _ := execCLI(t, "", "help"); code != 0 || !strings.Contains(helpOut, "update") {
+		t.Fatalf("help output missing update subcommand: code=%d out=%q", code, helpOut)
+	}
+	if code, _, errOut := execCLI(t, "", "update", "--main", "--version", "0.2.0"); code == 0 || !strings.Contains(errOut, "cannot combine") {
+		t.Fatalf("expected error combining --main and --version, got code=%d err=%q", code, errOut)
+	}
+	if code, _, errOut := execCLI(t, "", "update", "--repo", "bad/repo/extra"); code == 0 || !strings.Contains(errOut, "invalid repository") {
+		t.Fatalf("expected invalid repo error, got code=%d err=%q", code, errOut)
+	}
+
+	// 3. Build real v0.1.0 and v0.2.0 binaries using -ldflags Version injection!
+	binV1 := filepath.Join(env.root, "antigravity-hud-0.1.0")
+	binV2 := filepath.Join(env.root, "antigravity-hud-0.2.0")
+	for _, spec := range []struct {
+		out string
+		ver string
+	}{
+		{out: binV1, ver: "0.1.0"},
+		{out: binV2, ver: "0.2.0"},
+	} {
+		cmd := exec.Command("go", "build", "-buildvcs=false",
+			"-ldflags=-s -w -X github.com/redpeak5421/antigravity-hud/internal/core.Version="+spec.ver,
+			"-o", spec.out, ".")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("go build v%s failed: %v\n%s", spec.ver, err, string(out))
+		}
+	}
+
+	// Seed installed plugin at v0.1.0 inside hermetic HOME/.gemini/config/plugins/antigravity-hud.
+	pluginDir := filepath.Join(env.geminiCfgDir, "plugins", core.PluginName)
+	pluginBin := filepath.Join(pluginDir, "bin", core.PluginName)
+	if err := os.MkdirAll(filepath.Dir(pluginBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.1.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v1Bytes, err := os.ReadFile(binV1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pluginBin, v1Bytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build mock file:// GitHub API + Release v0.2.0 artifacts.
+	mockAPI := filepath.Join(env.root, "mock-api")
+	mockRel := filepath.Join(env.root, "mock-rel")
+	latestAPIPath := filepath.Join(mockAPI, "repos", "redpeak5421", "antigravity-hud", "releases", "latest")
+	_ = os.MkdirAll(filepath.Dir(latestAPIPath), 0o755)
+	_ = os.MkdirAll(mockRel, 0o755)
+	_ = os.WriteFile(latestAPIPath, []byte(`{"tag_name":"v0.2.0","html_url":"https://github.com/redpeak5421/antigravity-hud/releases/tag/v0.2.0"}`), 0o644)
+
+	v2Bytes, err := os.ReadFile(binV2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binArchiveName := fmt.Sprintf("antigravity-hud_0.2.0_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	var tarBuf bytes.Buffer
+	gzw := gzip.NewWriter(&tarBuf)
+	tw := tar.NewWriter(gzw)
+	_ = tw.WriteHeader(&tar.Header{Name: "antigravity-hud", Mode: 0o755, Size: int64(len(v2Bytes)), ModTime: time.Now().UTC()})
+	_, _ = tw.Write(v2Bytes)
+	_ = tw.Close()
+	_ = gzw.Close()
+	binTarBytes := tarBuf.Bytes()
+
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	for name, content := range map[string]string{
+		"plugin.json":         `{"name":"antigravity-hud","displayName":"Antigravity HUD","version":"0.2.0","description":"HUD","logo":"assets/logo.svg"}`,
+		"hooks.json":          `{"antigravity-hud":{}}`,
+		"bin/antigravity-hud": "#!/bin/sh\necho bootstrap\n",
+		"assets/logo.svg":     "<svg/>",
+	} {
+		hdr := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		if strings.HasPrefix(name, "bin/") {
+			hdr.SetMode(0o755)
+		} else {
+			hdr.SetMode(0o644)
+		}
+		w, _ := zw.CreateHeader(hdr)
+		_, _ = w.Write([]byte(content))
+	}
+	_ = zw.Close()
+	plugZipBytes := zipBuf.Bytes()
+
+	sumHex := func(b []byte) string {
+		s := sha256.Sum256(b)
+		return hex.EncodeToString(s[:])
+	}
+	_ = os.WriteFile(filepath.Join(mockRel, binArchiveName), binTarBytes, 0o644)
+	_ = os.WriteFile(filepath.Join(mockRel, "antigravity-hud-plugin.zip"), plugZipBytes, 0o644)
+	goodChecksums := fmt.Sprintf("%s  %s\n%s  antigravity-hud-plugin.zip\n", sumHex(binTarBytes), binArchiveName, sumHex(plugZipBytes))
+	_ = os.WriteFile(filepath.Join(mockRel, "checksums.txt"), []byte(goodChecksums), 0o644)
+
+	t.Setenv("AGY_HUD_GITHUB_API_URL", "file://"+filepath.ToSlash(mockAPI))
+	t.Setenv("AGY_HUD_RELEASE_BASE_URL", "file://"+filepath.ToSlash(mockRel))
+
+	// 4. Test aliases `update`, `upgrade`, `self-update` with `--check --json`!
+	for _, alias := range []string{"update", "upgrade", "self-update"} {
+		cmd := exec.Command(pluginBin, alias, "--check", "--json")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s --check --json failed: %v\n%s", alias, err, string(out))
+		}
+		var res updater.Result
+		if err := json.Unmarshal(out, &res); err != nil {
+			t.Fatalf("decode %s --check --json: %v\n%s", alias, err, string(out))
+		}
+		if !res.UpdateAvailable || res.CurrentVersion != "0.1.0" || res.TargetVersion != "0.2.0" {
+			t.Fatalf("unexpected %s --check result: %+v", alias, res)
+		}
+	}
+
+	// 5. Tampered checksums.txt MUST fail and leave 0.1.0 untouched!
+	badChecksums := fmt.Sprintf("%s  %s\n%s  antigravity-hud-plugin.zip\n", strings.Repeat("0", 64), binArchiveName, sumHex(plugZipBytes))
+	_ = os.WriteFile(filepath.Join(mockRel, "checksums.txt"), []byte(badChecksums), 0o644)
+	if out, err := exec.Command(pluginBin, "update", "--json").CombinedOutput(); err == nil {
+		t.Fatalf("expected tampered SHA-256 update to fail, got output: %s", string(out))
+	}
+	if out, err := exec.Command(pluginBin, "--version").CombinedOutput(); err != nil || !strings.Contains(string(out), "0.1.0") {
+		t.Fatalf("expected binary still 0.1.0 after tampered checksum, got err=%v out=%q", err, string(out))
+	}
+
+	// 6. Valid checksums.txt -> full subprocess `update --json` upgrades both plugin.json and bin/antigravity-hud to 0.2.0!
+	_ = os.WriteFile(filepath.Join(mockRel, "checksums.txt"), []byte(goodChecksums), 0o644)
+	updOut, err := exec.Command(pluginBin, "update", "--json").CombinedOutput()
+	if err != nil {
+		t.Fatalf("subprocess update --json failed: %v\n%s", err, string(updOut))
+	}
+	var updRes updater.Result
+	if err := json.Unmarshal(updOut, &updRes); err != nil {
+		t.Fatalf("decode update --json: %v\n%s", err, string(updOut))
+	}
+	if !updRes.Updated || !updRes.SHA256Verified || !updRes.PluginUpdated || updRes.TargetVersion != "0.2.0" {
+		t.Fatalf("unexpected subprocess update result: %+v", updRes)
+	}
+
+	verOut, err := exec.Command(pluginBin, "--version").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(verOut)) != "antigravity-hud 0.2.0" {
+		t.Fatalf("expected upgraded binary --version 'antigravity-hud 0.2.0', got err=%v out=%q", err, string(verOut))
+	}
+	manifestBytes, err := os.ReadFile(filepath.Join(pluginDir, "plugin.json"))
+	if err != nil || !strings.Contains(string(manifestBytes), `"0.2.0"`) {
+		t.Fatalf("expected upgraded plugin.json 0.2.0, got err=%v raw=%q", err, string(manifestBytes))
+	}
+
+	// 7. Post-update `update --check --json` reports up to date!
+	postOut, err := exec.Command(pluginBin, "update", "--check", "--json").CombinedOutput()
+	if err != nil {
+		t.Fatalf("post-update check failed: %v\n%s", err, string(postOut))
+	}
+	var postRes updater.Result
+	if err := json.Unmarshal(postOut, &postRes); err != nil {
+		t.Fatalf("decode post-update check: %v\n%s", err, string(postOut))
+	}
+	if postRes.UpdateAvailable || !postRes.UpToDate || postRes.CurrentVersion != "0.2.0" {
+		t.Fatalf("expected post-update check up to date at 0.2.0, got %+v", postRes)
+	}
+
+	// 8. Subprocess `--main` update via AGY_HUD_MAIN_TARBALL_URL=file:///... compiles with -X Version injection!
+	mainTarPath := filepath.Join(env.root, "main-0.3.0.tar.gz")
+	var mainBuf bytes.Buffer
+	mGzw := gzip.NewWriter(&mainBuf)
+	mTw := tar.NewWriter(mGzw)
+	mainFiles := map[string]string{
+		"antigravity-hud-main/go.mod":                   "module github.com/redpeak5421/antigravity-hud\n\ngo 1.21\n",
+		"antigravity-hud-main/plugin.json":              `{"name":"antigravity-hud","version":"0.3.0"}`,
+		"antigravity-hud-main/hooks.json":               `{"antigravity-hud":{}}`,
+		"antigravity-hud-main/internal/core/version.go": "package core\n\nvar Version = \"0.0.0\"\n",
+		"antigravity-hud-main/cmd/antigravity-hud/main.go": `package main
+import (
+	"fmt"
+	"github.com/redpeak5421/antigravity-hud/internal/core"
+)
+func main() { fmt.Println("antigravity-hud " + core.Version) }
+`,
+	}
+	for name, content := range mainFiles {
+		_ = mTw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content)), ModTime: time.Now().UTC()})
+		_, _ = mTw.Write([]byte(content))
+	}
+	_ = mTw.Close()
+	_ = mGzw.Close()
+	if err := os.WriteFile(mainTarPath, mainBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGY_HUD_MAIN_TARBALL_URL", "file://"+filepath.ToSlash(mainTarPath))
+
+	mainOut, err := exec.Command(pluginBin, "update", "--main", "--json").CombinedOutput()
+	if err != nil {
+		t.Fatalf("subprocess update --main --json failed: %v\n%s", err, string(mainOut))
+	}
+	var mainRes updater.Result
+	if err := json.Unmarshal(mainOut, &mainRes); err != nil {
+		t.Fatalf("decode update --main --json: %v\n%s", err, string(mainOut))
+	}
+	if !mainRes.Updated || mainRes.Method != "main-tarball" || mainRes.TargetVersion != "0.3.0" {
+		t.Fatalf("unexpected subprocess --main result: %+v", mainRes)
+	}
+	verMainOut, err := exec.Command(pluginBin, "--version").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(verMainOut)) != "antigravity-hud 0.3.0" {
+		t.Fatalf("expected --main compiled binary to print 'antigravity-hud 0.3.0' via -X ldflags, got err=%v out=%q", err, string(verMainOut))
 	}
 }

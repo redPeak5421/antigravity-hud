@@ -1,0 +1,293 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.1.0; defaults to v<plugin.json version>)"
+        required: false
+        type: string
+      draft:
+        description: "Publish GitHub Release as a draft"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build & Publish Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate release version
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          plugin_version="$(jq -er '.version' plugin.json)"
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            tag="$REF_NAME"
+          elif [[ -n "${INPUT_TAG// }" ]]; then
+            tag="${INPUT_TAG// }"
+          else
+            tag="v${plugin_version}"
+          fi
+
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag '${tag}' (expected vMAJOR.MINOR.PATCH)" >&2
+            exit 1
+          fi
+
+          version="${tag#v}"
+          if [[ "$version" != "$plugin_version" ]]; then
+            echo "Release tag version '${version}' does not match plugin.json version '${plugin_version}'" >&2
+            exit 1
+          fi
+
+          prerelease="false"
+          if [[ "$version" == *-* ]]; then
+            prerelease="true"
+          fi
+
+          {
+            echo "tag=${tag}"
+            echo "version=${version}"
+            echo "prerelease=${prerelease}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Resolved release tag=${tag}, version=${version}, prerelease=${prerelease}"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Run go vet and tests
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Cross-compile and package release archives
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          DIST_DIR="${PWD}/dist"
+          STAGE_ROOT="$(mktemp -d)"
+          trap 'rm -rf "$STAGE_ROOT"' EXIT
+          rm -rf "$DIST_DIR"
+          mkdir -p "$DIST_DIR"
+
+          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            stage="${STAGE_ROOT}/${os}_${arch}"
+            mkdir -p "$stage"
+
+            echo "Building ${os}/${arch}..."
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+              go build -trimpath -ldflags="-s -w -X github.com/redpeak5421/antigravity-hud/internal/core.Version=${VERSION}" \
+              -o "${stage}/antigravity-hud" \
+              ./cmd/antigravity-hud
+            chmod 0755 "${stage}/antigravity-hud"
+
+            if [[ "$os" == "linux" && "$arch" == "amd64" ]]; then
+              "${stage}/antigravity-hud" --version
+              printf '{}' | "${stage}/antigravity-hud" render >/dev/null
+            fi
+
+            archive="antigravity-hud_${VERSION}_${os}_${arch}.tar.gz"
+            tar --owner=0 --group=0 --numeric-owner \
+              -C "$stage" -czf "${DIST_DIR}/${archive}" antigravity-hud
+
+            members="$(tar -tzf "${DIST_DIR}/${archive}")"
+            if [[ "$members" != "antigravity-hud" ]]; then
+              echo "Unexpected entries in ${archive}: ${members}" >&2
+              exit 1
+            fi
+            mode="$(tar -tvzf "${DIST_DIR}/${archive}" | awk 'NR == 1 {print $1}')"
+            if [[ "$mode" != "-rwxr-xr-x" ]]; then
+              echo "Expected -rwxr-xr-x in ${archive}, got ${mode}" >&2
+              exit 1
+            fi
+          done
+
+          for target in windows/amd64 windows/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            stage="${STAGE_ROOT}/${os}_${arch}"
+            mkdir -p "$stage"
+
+            echo "Building ${os}/${arch}..."
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+              go build -trimpath -ldflags="-s -w -X github.com/redpeak5421/antigravity-hud/internal/core.Version=${VERSION}" \
+              -o "${stage}/antigravity-hud.exe" \
+              ./cmd/antigravity-hud
+
+            archive="antigravity-hud_${VERSION}_${os}_${arch}.zip"
+            (cd "$stage" && zip -q "${DIST_DIR}/${archive}" antigravity-hud.exe)
+
+            members="$(unzip -Z1 "${DIST_DIR}/${archive}")"
+            if [[ "$members" != "antigravity-hud.exe" ]]; then
+              echo "Unexpected entries in ${archive}: ${members}" >&2
+              exit 1
+            fi
+          done
+
+      - name: Build and strictly validate antigravity-hud-plugin.zip
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          DIST_DIR="${PWD}/dist"
+          STAGE_DIR="$(mktemp -d)"
+          UNPACK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$STAGE_DIR" "$UNPACK_DIR"' EXIT
+
+          mkdir -p "${STAGE_DIR}/bin"
+          cp plugin.json hooks.json LICENSE README.md "${STAGE_DIR}/"
+          cp bin/antigravity-hud "${STAGE_DIR}/bin/antigravity-hud"
+          chmod 0755 "${STAGE_DIR}/bin/antigravity-hud"
+          cp -R skills assets docs "${STAGE_DIR}/"
+          find "$STAGE_DIR" -name '.DS_Store' -delete
+
+          (
+            cd "$STAGE_DIR"
+            zip -rq "${DIST_DIR}/antigravity-hud-plugin.zip" \
+              plugin.json \
+              hooks.json \
+              bin \
+              skills \
+              assets \
+              LICENSE \
+              README.md \
+              docs
+          )
+
+          unzip -q "${DIST_DIR}/antigravity-hud-plugin.zip" -d "$UNPACK_DIR"
+
+          # Strict plugin.json schema & version check
+          jq -e --arg ver "$VERSION" '
+            (.name == "antigravity-hud") and
+            (.displayName | type == "string" and length > 0) and
+            (.version == $ver) and
+            (.description | type == "string" and length > 0) and
+            (.logo | type == "string" and length > 0)
+          ' "${UNPACK_DIR}/plugin.json" >/dev/null
+
+          plugin_name="$(jq -r '.name' "${UNPACK_DIR}/plugin.json")"
+          logo_path="$(jq -r '.logo' "${UNPACK_DIR}/plugin.json")"
+          test -f "${UNPACK_DIR}/${logo_path}" || { echo "Missing logo in bundle: ${logo_path}" >&2; exit 1; }
+
+          # Strict hooks.json structure & executable hook target check
+          jq -e --arg name "$plugin_name" '
+            has($name) and (.[$name] | type == "object")
+          ' "${UNPACK_DIR}/hooks.json" >/dev/null
+
+          while IFS= read -r cmd; do
+            bin_rel="${cmd%% *}"
+            case "$bin_rel" in
+              ./*)
+                target="${UNPACK_DIR}/${bin_rel#./}"
+                test -x "$target" || { echo "Hook command binary not executable in bundle: ${bin_rel}" >&2; exit 1; }
+                ;;
+            esac
+          done < <(jq -r '.. | objects | .command? // empty' "${UNPACK_DIR}/hooks.json")
+
+          # Launcher must be portable POSIX sh with +x and zero cached binaries or .git metadata
+          test -x "${UNPACK_DIR}/bin/antigravity-hud" || { echo "bin/antigravity-hud not executable in bundle" >&2; exit 1; }
+          head -n 1 "${UNPACK_DIR}/bin/antigravity-hud" | grep -Eq '^#!(.*[/ ])?sh([[:space:]]|$)' || {
+            echo "bin/antigravity-hud in plugin bundle must be a POSIX sh launcher" >&2
+            exit 1
+          }
+          sh -n "${UNPACK_DIR}/bin/antigravity-hud"
+
+          if find "$UNPACK_DIR" -name '.git' -o -name '.antigravity-hud-*' | grep -q .; then
+            echo "Unexpected .git or cached binary files inside antigravity-hud-plugin.zip" >&2
+            exit 1
+          fi
+
+          for req in LICENSE README.md docs/CONFIGURATION.md assets/logo.svg; do
+            test -f "${UNPACK_DIR}/${req}" || { echo "Missing required bundle file: ${req}" >&2; exit 1; }
+          done
+
+          skill_count=0
+          for skill in "${UNPACK_DIR}"/skills/*/SKILL.md; do
+            test -f "$skill" || continue
+            skill_count=$((skill_count + 1))
+            size="$(wc -c < "$skill" | tr -d ' ')"
+            if (( size >= 24576 )); then
+              echo "Skill exceeds 24 KB limit in bundle: ${skill} (${size} bytes)" >&2
+              exit 1
+            fi
+            head -n 1 "$skill" | grep -qx -- '---' || { echo "Skill missing YAML frontmatter: ${skill}" >&2; exit 1; }
+          done
+          if (( skill_count == 0 )); then
+            echo "No skills/*/SKILL.md found in plugin bundle" >&2
+            exit 1
+          fi
+
+      - name: Generate and verify checksums.txt
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          (
+            cd dist
+            LC_ALL=C sha256sum \
+              "antigravity-hud_${VERSION}_darwin_amd64.tar.gz" \
+              "antigravity-hud_${VERSION}_darwin_arm64.tar.gz" \
+              "antigravity-hud_${VERSION}_linux_amd64.tar.gz" \
+              "antigravity-hud_${VERSION}_linux_arm64.tar.gz" \
+              "antigravity-hud_${VERSION}_windows_amd64.zip" \
+              "antigravity-hud_${VERSION}_windows_arm64.zip" \
+              "antigravity-hud-plugin.zip" \
+              > checksums.txt
+            sha256sum -c checksums.txt
+          )
+          ls -lh dist/
+          cat dist/checksums.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: antigravity-hud ${{ steps.meta.outputs.tag }}
+          draft: ${{ inputs.draft == true }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/antigravity-hud_${{ steps.meta.outputs.version }}_darwin_arm64.tar.gz
+            dist/antigravity-hud_${{ steps.meta.outputs.version }}_darwin_amd64.tar.gz
+            dist/antigravity-hud_${{ steps.meta.outputs.version }}_linux_amd64.tar.gz
+            dist/antigravity-hud_${{ steps.meta.outputs.version }}_linux_arm64.tar.gz
+            dist/antigravity-hud_${{ steps.meta.outputs.version }}_windows_amd64.zip
+            dist/antigravity-hud_${{ steps.meta.outputs.version }}_windows_arm64.zip
+            dist/antigravity-hud-plugin.zip
+            dist/checksums.txt
