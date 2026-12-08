@@ -57,4 +57,15 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dev, "cmd", "antigravity-hud", "m.go"), []byte("package main\nimport \"fmt\"\nfunc main(){fmt.Println(\"DEV_OK\")}\n"), 0o644)
 	if out, err := runL(filepath.Join(dev, "bin", "antigravity-hud"), map[string]string{"HOME": tmp2}, "--version"); err != nil || !strings.Contains(out, "DEV_OK") { t.Fatalf("dev mode: %v %s", err, out) }
 	if !isBootstrapLauncher(filepath.Join(dev, "bin", "antigravity-hud")) || !isRegularFile(filepath.Join(dev, "go.mod")) { t.Error("dev mode must not overwrite launcher or prune repo") }
+
+	// 4. Passive non-blocking hot-apply: serves .prev-antigravity-hud immediately while BG hydration swaps in v0.2.0, runs --auto-silent, and leaves 0 B bloat.
+	tmp3 := t.TempDir(); cfg3 := filepath.Join(tmp3, ".gemini", "config"); p3, d3, r3, autoProof := filepath.Join(cfg3, "plugins", "antigravity-hud"), filepath.Join(cfg3, "plugin_data", "antigravity-hud"), filepath.Join(tmp3, "rel"), filepath.Join(tmp3, "auto-silent.ok")
+	for _, d := range []string{filepath.Join(p3, "bin"), filepath.Join(p3, ".git"), filepath.Join(p3, "docs"), filepath.Join(d3, "bin"), r3} { _ = os.MkdirAll(d, 0o755) }
+	_ = os.WriteFile(filepath.Join(p3, "bin", "antigravity-hud"), rawL, 0o755); _ = os.WriteFile(filepath.Join(p3, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.2.0"}`), 0o644); _ = os.WriteFile(filepath.Join(p3, "README.md"), []byte("bloat"), 0o644); _ = os.WriteFile(filepath.Join(d3, "bin", ".prev-antigravity-hud"), []byte("#!/bin/sh\necho \"PREV_V010:$*\"\n"), 0o755)
+	tb2, sum2 := mkTar([]byte(fmt.Sprintf("#!/bin/sh\nif [ \"${1:-}\" = install ] && [ \"${2:-}\" = --auto-silent ]; then echo ok > %q; exit 0; fi\necho \"NEW_V020:$*\"\n", autoProof))); arc2 := fmt.Sprintf("antigravity-hud_0.2.0_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	_ = os.WriteFile(filepath.Join(r3, arc2), tb2, 0o644); _ = os.WriteFile(filepath.Join(r3, "checksums.txt"), []byte(sum2+"  "+arc2+"\n"), 0o644); env3 := map[string]string{"HOME": tmp3, "AGY_GEMINI_CONFIG_DIR": cfg3, "AGY_HUD_DATA_DIR": d3, "PLUGIN_DATA": d3, "AGY_HUD_RELEASE_BASE_URL": "file://" + r3}
+	if out, err := runL(filepath.Join(p3, "bin", "antigravity-hud"), env3, "render"); err != nil || !strings.Contains(out, "PREV_V010:render") { t.Fatalf("passive hot-apply: %v %q", err, out) }
+	for dl := time.Now().Add(4 * time.Second); time.Now().Before(dl); time.Sleep(25 * time.Millisecond) { if isRegularFile(autoProof) && !isRegularFile(filepath.Join(d3, "bin", ".prev-antigravity-hud")) { break } }
+	if dup, _ := os.ReadDir(filepath.Join(d3, "bin")); !isRegularFile(autoProof) || len(dup) != 0 || func() bool { _, e := os.Stat(filepath.Join(p3, "docs")); return e == nil }() { t.Fatalf("BG swap hygiene failed: proof=%v dup=%d", isRegularFile(autoProof), len(dup)) }
+	if out, err := runL(filepath.Join(p3, "bin", "antigravity-hud"), env3, "render"); err != nil || !strings.Contains(out, "NEW_V020:render") { t.Fatalf("post-swap render: %v %q", err, out) }
 }

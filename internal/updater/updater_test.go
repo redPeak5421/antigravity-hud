@@ -85,4 +85,10 @@ func TestUpdaterCoreSecurityAndEndToEnd(t *testing.T) {
 	_ = os.RemoveAll(plug); gc := filepath.Join(r, "gc"); _ = os.MkdirAll(filepath.Join(gc, ".git"), 0o755); gExe := filepath.Join(gc, "antigravity-hud"); _ = os.WriteFile(gExe, []byte("x"), 0o755); gReal, _ := filepath.EvalSymlinks(gExe)
 	if _, e := Run(context.Background(), Options{ExecutablePath: gExe, Fetcher: ft}); e == nil || !strings.Contains(e.Error(), "git checkout") { t.Fatalf("git guard: %v", e) }
 	if sr, e := Run(context.Background(), Options{ExecutablePath: gExe, Force: true, Fetcher: ft}); e != nil || sr.StandaloneBinaryPath != gReal || sr.CachedBinaryPath == "" { t.Fatalf("standalone force: %+v %v", sr, e) }
+
+	stDir := core.SessionStateDir(); _ = os.MkdirAll(stDir, 0o700); _ = core.WriteJSONAtomic(core.SessionStatePath("s1"), core.SessionUIState{ConversationID: "s1", HostPID: 424242, DockPID: 434343})
+	_ = os.WriteFile(filepath.Join(stDir, "dock-434343.pid"), []byte("434343\n"), 0o600); _ = os.WriteFile(filepath.Join(stDir, "dock-0.pid"), []byte("0\n"), 0o600); _ = core.WriteJSONCompactAtomic(core.SnapshotCachePath("s1"), core.HudSnapshot{ConversationID: "s1"})
+	origSig, signaled := sendSessionSIGWINCH, []int{}; sendSessionSIGWINCH = func(pid int) error { signaled = append(signaled, pid); return nil }; t.Cleanup(func() { sendSessionSIGWINCH = origSig })
+	if n := NotifyActiveSessions(); n != 2 || len(signaled) != 2 || isReg(filepath.Join(stDir, "dock-0.pid")) { t.Fatalf("notify: n=%d sigs=%v", n, signaled) }
+	InvalidateSnapshotCaches(); called := false; if sr, e := Run(context.Background(), Options{ExecutablePath: gExe, Force: true, Fetcher: ft, OnUpdated: func(*Result) { called = true }}); e != nil || !sr.Updated || !called || isReg(core.SnapshotCachePath("s1")) { t.Fatalf("OnUpdated: %+v %v %v", sr, e, called) }
 }
