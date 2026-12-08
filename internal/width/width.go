@@ -44,8 +44,8 @@ func VisibleWidth(s string) int {
 			if i < n && (s[i] == 0xEF || (s[i] == 0xE2 && i+1 < n && s[i+1] < 0x84) || (s[i] == 0xF0 && i+2 < n && s[i+1] == 0x9F && s[i+2] == 0x8F)) { total += i - start - 1; _, w, adv := nextGrapheme(s[i-1:]); total += w; i = i - 1 + adv } else { total += i - start }; continue
 		}
 		if c == '\x1b' { if i+1 < n && s[i+1] == '[' { j := i + 2; for j < n && s[j] >= 0x20 && s[j] < 0x40 { j++ }; if j < n && s[j] >= 0x40 && s[j] <= 0x7E { i = j + 1; continue } }; i, _ = skipEsc(s, i); continue }
-		if c >= 0xC2 && c <= 0xCB && i+1 < n && (s[i+1]&0xC0) == 0x80 && !(c == 0xC2 && s[i+1] == 0xAD) && (i+2 >= n || s[i+2] < 0xE2) { total++; i += 2; continue }
-		if c == 0xE2 && i+2 < n && (s[i+1] == 0x94 || s[i+1] == 0x95 || (s[i+1] == 0x96 && s[i+2] < 0xA0) || (s[i+1] >= 0xA0 && s[i+1] <= 0xA3) || (s[i+1] == 0x9C && s[i+2] >= 0x8C && s[i+2] <= 0xA7)) && (i+3 >= n || s[i+3] < 0xE2 || (s[i+3] == 0xE2 && i+4 < n && s[i+4] >= 0x94)) { total++; i += 3; continue }
+		if c >= 0xC2 && c <= 0xCB && i+1 < n && (s[i+1]&0xC0) == 0x80 && !(c == 0xC2 && (s[i+1] < 0xA0 || s[i+1] == 0xAD)) && (i+2 >= n || s[i+2] < 0xE2) { total++; i += 2; continue }
+		if c == 0xE2 && i+2 < n && (s[i+2]&0xC0) == 0x80 && (s[i+1] == 0x94 || s[i+1] == 0x95 || (s[i+1] == 0x96 && s[i+2] < 0xA0) || (s[i+1] >= 0xA0 && s[i+1] <= 0xA3) || (s[i+1] == 0x9C && s[i+2] >= 0x8C && s[i+2] <= 0xA7)) && (i+3 >= n || s[i+3] < 0xE2 || (s[i+3] == 0xE2 && i+4 < n && s[i+4] >= 0x94)) { total++; i += 3; continue }
 		if ((c >= 0xE5 && c <= 0xE9) || (c == 0xE4 && i+1 < n && s[i+1] >= 0xB8)) && i+2 < n && (s[i+1]&0xC0) == 0x80 && (s[i+2]&0xC0) == 0x80 && (i+3 >= n || s[i+3] < 0x80 || (s[i+3] >= 0xE4 && s[i+3] <= 0xE9)) { total += 2; i += 3; continue }
 		_, w, adv := nextGrapheme(s[i:]); total += w; i += adv
 	}
@@ -93,7 +93,7 @@ func Truncate(s string, maxCells int, ellipsis string) string {
 			if !cutDone { pEsc = true; if d > 0 { pOSC8 = 1 } else if d < 0 { if pOSC8 > 0 { pOSC8 = 0 } else { pOSC8 = -1 } } }; i = next; continue
 		}
 		var w, adv int
-		if c >= 0x20 && c < 0x7F && (i+1 >= n || s[i+1] < 0x80 || (s[i+1] != 0xEF && s[i+1] != 0xE2 && s[i+1] != 0xF0)) { w, adv = 1, 1 } else if c == 0xE2 && i+2 < n && (s[i+1] == 0x94 || s[i+1] == 0x95 || (s[i+1] == 0x96 && s[i+2] < 0xA0)) && (i+3 >= n || s[i+3] < 0xE2) { w, adv = 1, 3 } else { _, w, adv = nextGrapheme(s[i:]) }
+		if c >= 0x20 && c < 0x7F && (i+1 >= n || s[i+1] < 0x80) { w, adv = 1, 1 } else if c == 0xE2 && i+2 < n && (s[i+2]&0xC0) == 0x80 && (s[i+1] == 0x94 || s[i+1] == 0x95 || (s[i+1] == 0x96 && s[i+2] < 0xA0)) && (i+3 >= n || s[i+3] < 0x80) { w, adv = 1, 3 } else { _, w, adv = nextGrapheme(s[i:]) }
 		if !cutDone { if used+w <= budget { if pEsc { flushed, pEsc = true, false; if pOSC8 > 0 { osc8 = true } else if pOSC8 < 0 { osc8 = false }; pOSC8 = 0 }; cutPos, cutF, cutO = i+adv, flushed, osc8; if used+w == budget { cutDone = true } } else { cutDone = true } }
 		used += w; i += adv
 		if used > maxCells {
