@@ -64,7 +64,7 @@ agy plugin install https://github.com/redpeak5421/antigravity-hud
 To pin a specific tag or branch, append `/tree/<ref>` (for example `.../antigravity-hud/tree/v0.1.0`). Re-running `agy plugin install` replaces the installed plugin in place.
 
 What happens on first run:
-- `bin/antigravity-hud` is a portable POSIX launcher for macOS (`arm64`, `amd64`) and Linux (`amd64`, `arm64`). On first run in an installed plugin, it downloads the prebuilt release tarball, checks its SHA-256 against `checksums.txt` (falling back to a local `go build` if offline and Go 1.27+ is available), and replaces itself with the native binary so later runs have no wrapper overhead. Windows `amd64`/`arm64` `.zip` builds are on GitHub Releases; see [ARCHITECTURE.md](ARCHITECTURE.md) for cache paths and lock behavior.
+- `bin/antigravity-hud` is a portable POSIX launcher for macOS (`arm64`, `amd64`) and Linux (`amd64`, `arm64`). On first run in an installed plugin, it downloads the prebuilt release tarball, checks its SHA-256 against `checksums.txt` (falling back to a local `go build` if offline and Go 1.27+ is available), replaces itself in place with the native binary (leaving zero duplicate copy in `<DataDir>/bin/` when writable), and prunes non-runtime repo bloat (`.git`, `.github`, `cmd`, `internal`, `docs`, `go.mod`, etc.) while keeping `plugin.json`, `hooks.json`, `bin/antigravity-hud`, `skills/`, `assets/`, and `LICENSE`. Windows `amd64`/`arm64` `.zip` builds are on GitHub Releases; see [ARCHITECTURE.md](ARCHITECTURE.md) for cache paths and lock behavior.
 - `antigravity-hud install` writes `statusLine` into `~/.gemini/antigravity-cli/settings.json` (`0600`, preserving existing keys and backing up any previous value for `uninstall --restore`), initializes `config.json`, and installs the `agy()` PTY wrapper in `~/.zshrc`. Pass `--shell-hook=false` for passive statusline only, or `--stack` to render below `agy`'s default bar.
 - `agy` adds the plugin `bin/` directory to `PATH` inside agent tool calls, not in your interactive shell. Add `export PATH="$HOME/.gemini/config/plugins/antigravity-hud/bin:$PATH"` to your shell profile if you want to invoke bare `antigravity-hud` outside `agy`.
 
@@ -172,7 +172,7 @@ antigravity-hud version                               Print version
 
 ## Architecture
 
-Cold `render` latency runs around `1.8-2.7 ms` p99 on `darwin/arm64` (`< 0.05 ms` on unchanged transcript tails) with 0 external Go dependencies and 0 runtime network calls. Package layout across all 20 Go packages, PTY/DEC 2026 internals, bootstrap hydration, and updater rollback mechanics are documented in [ARCHITECTURE.md](ARCHITECTURE.md).
+Cold `render` latency runs around `1.8-2.7 ms` p99 on `darwin/arm64` (`< 0.05 ms` on unchanged transcript tails) with 0 external Go dependencies, zero `net/http`/`crypto/tls` binary bloat, and 0 runtime network calls. Package layout across all 20 Go packages, PTY/DEC 2026 internals, lean bootstrap hydration & bloat pruning, and curl/`file://` updater rollback mechanics are documented in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ---
 
