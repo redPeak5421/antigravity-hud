@@ -17,6 +17,12 @@ func TestCLIEndToEndFastPathAndZeroNetHTTP(t *testing.T) {
 	if _, e := os.Stat(core.PtyHitmapPath("w1")); e != nil { t.Errorf("missing hitmap: %v", e) }; t.Setenv("AGY_HUD_PTY_ACTIVE", "")
 	t.Setenv("AGY_HUD_DOCK_ACTIVE", "1"); if c, o, _ := runCLI(`{"conversation_id":"s1"}`, "render"); c != 0 || o != "" { t.Fatalf("dock suppress: %d %q", c, o) }; t.Setenv("AGY_HUD_DOCK_ACTIVE", "")
 	for _, ev := range []string{"session-start", "pre-tool-use", "post-invocation", "stop"} { c, o, _ := runCLI(`{"conversation_id":"s1"}`, "hook", ev); var m map[string]any; if c != 0 || json.Unmarshal([]byte(o), &m) != nil { t.Fatalf("hook %s: %d %q", ev, c, o) } }
+	if _, e := os.Stat(core.SettingsJSONPath()); e == nil { t.Fatal("hermetic safety: hook/render must not auto-install") }
+	plugDir, linkDir := core.PluginInstallDir(), filepath.Join(home, "bin-links"); _ = os.MkdirAll(filepath.Join(plugDir, "bin"), 0o755); _ = os.WriteFile(filepath.Join(plugDir, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.1.0"}`), 0o644); _ = os.WriteFile(filepath.Join(plugDir, "bin", "antigravity-hud"), []byte("#!/bin/sh\necho ok\n"), 0o755)
+	t.Setenv("PLUGIN_ROOT", plugDir); t.Setenv("AGY_HUD_BIN_LINK_DIR", linkDir)
+	if c, o, e := runCLI(`{"conversationId":"s1"}`, "hook", "session-start"); c != 0 || !strings.HasPrefix(strings.TrimSpace(o), "{") || e != "" { t.Fatalf("auto-install hook: %d %q %q", c, o, e) }
+	_ = core.WriteJSONCompactAtomic(core.SnapshotCachePath("s1"), core.HudSnapshot{ConversationID: "s1"})
+	if raw, _ := os.ReadFile(core.SettingsJSONPath()); !strings.Contains(string(raw), "antigravity-hud") { t.Fatalf("settings not wired: %s", raw) }; if c, o, e := runCLI("", "install", "--auto-silent"); c != 0 || o != "" || e != "" { t.Fatalf("auto-silent: %d %q %q", c, o, e) }; if _, e := os.Stat(core.SnapshotCachePath("s1")); e == nil { t.Fatal("snapshot not invalidated") }; t.Setenv("PLUGIN_ROOT", "")
 
 	imgP := filepath.Join(home, "t.png"); im := image.NewRGBA(image.Rect(0, 0, 16, 16)); im.Set(0, 0, color.RGBA{255, 0, 0, 255}); var pb bytes.Buffer; _ = png.Encode(&pb, im); _ = os.WriteFile(imgP, pb.Bytes(), 0o644)
 	if c, _, e := runCLI("", "media", "stage", imgP, "--session", "s1", "--json"); c != 0 { t.Fatalf("stage: %s", e) }

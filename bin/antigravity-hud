@@ -1,22 +1,22 @@
 #!/bin/sh
 # Antigravity HUD portable POSIX launcher (darwin/linux, arm64/amd64).
 set -u
-P=0
+P=0; BG="${AGY_HUD_BG_HYDRATE:-0}"; [ "$BG" = 1 ] && P=1
 case "${1:-}" in ""|[Rr][Ee][Nn][Dd][Ee][Rr]|[Ss][Tt][Aa][Tt][Uu][Ss][Ll][Ii][Nn][Ee]|[Hh][Oo][Oo][Kk]) P=1 ;; -v|--version|-V|--VERSION|-h|--help|-H|--HELP) ;; -*) P=1 ;; esac
 LO=0; LD=""; WD=""; TF=""
 cln() { [ -n "$TF" ] && rm -f "$TF" 2>/dev/null; [ -n "$WD" ] && rm -rf "$WD" 2>/dev/null; [ "$LO" -eq 1 ] && [ -n "$LD" ] && { rm -rf "$LD" 2>/dev/null; LO=0; }; true; }
 bye() { cln; trap - EXIT INT TERM HUP; [ "$P" -eq 1 ] && exit 0; exit "$1"; }
-trap 'cln' EXIT; trap 'bye 130' INT; trap 'bye 143' TERM; trap 'bye 129' HUP
+trap 'cln' EXIT; trap 'bye 130' INT; trap 'bye 143' TERM; if [ "$BG" = 1 ]; then trap '' HUP; else trap 'bye 129' HUP; fi
 fail() { [ "$P" -eq 1 ] && bye 0; printf 'antigravity-hud: %s\n' "$1" >&2; bye 1; }
 run() { t="$1"; shift; cln; trap - EXIT INT TERM HUP; exec "$t" ${1+"$@"}; }
-is_sh() { [ -f "$1" ] && [ "$(LC_ALL=C dd if="$1" bs=2 count=1 2>/dev/null | tr -d '\0')" = "#!" ]; }
+is_l() { [ -f "$1" ] || return 1; l1=""; l2=""; { IFS= read -r l1; IFS= read -r l2; } <"$1" 2>/dev/null || true; case "$l1:$l2" in '#!'*:*'Antigravity HUD portable POSIX launcher'*) return 0 ;; esac; return 1; }
 SP="$0"; case "$SP" in */*) ;; *) r="$(command -v "$SP" 2>/dev/null)" && [ -e "$r" ] && SP="$r" ;; esac
 h=0; while [ -L "$SP" ] && [ "$h" -lt 16 ]; do d="$(cd "$(dirname "$SP")" 2>/dev/null && pwd -P)" || break; l="$(readlink "$SP" 2>/dev/null)" || break; case "$l" in /*) SP="$l" ;; *) SP="$d/$l" ;; esac; h=$((h+1)); done
 D="$(cd "$(dirname "$SP")" 2>/dev/null && pwd -P)" || fail "resolve dir"
 S="$D/$(basename "$SP")"; R="$(cd "$D/.." 2>/dev/null && pwd -P)" || fail "resolve root"
 case "$(uname -s 2>/dev/null)" in Darwin|darwin) OS=darwin ;; Linux|linux) OS=linux ;; *) fail "unsupported OS" ;; esac
 case "$(uname -m 2>/dev/null)" in arm64|aarch64) ARCH=arm64 ;; x86_64|amd64) ARCH=amd64 ;; *) fail "unsupported arch" ;; esac
-V=""; [ -f "$R/plugin.json" ] && V="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$R/plugin.json" 2>/dev/null | head -n 1)"
+V=""; if [ -f "$R/plugin.json" ]; then while IFS= read -r l || [ -n "$l" ]; do case "$l" in *'"version"'*) t="${l#*\"version\"*:}"; t="${t#*\"}"; V="${t%%\"*}"; break ;; esac; done <"$R/plugin.json"; fi
 V="${V#v}"; case "$V" in ""|*[!0-9A-Za-z.+-]*) V="0.1.0" ;; esac
 M=installed; F="${AGY_HUD_FORCE_REBUILD:-}"
 if [ "${AGY_HUD_DEV_MODE:-}" = 1 ]; then M=git
@@ -49,34 +49,40 @@ bld() {
 if [ "$M" = git ]; then
   CB="$R/bin/.antigravity-hud-$OS-$ARCH"
   stale() { [ -x "$CB" ] && [ "$F" != 1 ] || return 0; set --; for p in "$R/cmd" "$R/internal" "$R/go.mod" "$R/go.sum"; do [ -e "$p" ] && set -- "$@" "$p"; done; [ "$#" -gt 0 ] && [ -n "$(find "$@" -newer "$CB" -print 2>/dev/null | head -n 1)" ]; }
-  stale || run "$CB" ${1+"$@"}
+  stale || { [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}; }
+  if [ "$P" -eq 1 ] && [ "$BG" != 1 ] && [ -x "$CB" ]; then (AGY_HUD_BG_HYDRATE=1 "$S" &) </dev/null >/dev/null 2>&1; run "$CB" ${1+"$@"}; fi
   lock "$R/bin/.antigravity-hud-build.lock"
-  [ "$F" != 1 ] && ! stale && run "$CB" ${1+"$@"}
+  [ "$F" != 1 ] && ! stale && { [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}; }
   WD="$R/bin/.antigravity-hud-build.$$"; mkdir -p "$WD" 2>/dev/null || fail "mkdir"
   bld "$WD/b" "$WD/e" || fail "go build: $(head -n 3 "$WD/e" 2>/dev/null | tr '\n' ' ')"
-  mv -f "$WD/b" "$CB" 2>/dev/null || fail "install"; run "$CB" ${1+"$@"}
+  mv -f "$WD/b" "$CB" 2>/dev/null || fail "install"; [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}
 fi
 DD="${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-${AGY_GEMINI_CONFIG_DIR:+$AGY_GEMINI_CONFIG_DIR/plugin_data/antigravity-hud}}}"
 CD="${DD:-${HOME:-/tmp}/.gemini/config/plugin_data/antigravity-hud}/bin"
 mkdir -p "$CD" 2>/dev/null || { CD="${TMPDIR:-/tmp}/antigravity-hud-bin"; mkdir -p "$CD" 2>/dev/null || fail "cache dir"; }
-CD="$(cd "$CD" 2>/dev/null && pwd -P)" || fail "cache dir"; CB="$CD/antigravity-hud-v$V-$OS-$ARCH"
+CD="$(cd "$CD" 2>/dev/null && pwd -P)" || fail "cache dir"; CB="$CD/antigravity-hud-v$V-$OS-$ARCH"; PB="$CD/.prev-antigravity-hud"
+post_ok() { [ "${2:-}" = install ] && [ "${3:-}" = --auto-silent ] && return 0; "$1" install --auto-silent </dev/null >/dev/null 2>&1 || true; }
 swap() {
   src="$1"; shift
-  if [ -w "$D" ] && is_sh "$S"; then
+  if [ -w "$D" ] && is_l "$S"; then
     TS="$D/.antigravity-hud.tmp.$$"; TF="$TS"
     if cp "$src" "$TS" 2>/dev/null && chmod 755 "$TS" 2>/dev/null && "$TS" --version >/dev/null 2>&1 && mv -f "$TS" "$S" 2>/dev/null; then
-      TF=""; rm -f "$CB" "$CD"/antigravity-hud-v*-"$OS"-"$ARCH" 2>/dev/null
+      TF=""; rm -f "$CB" "$PB" "$CD"/antigravity-hud-v*-"$OS"-"$ARCH" "$CD"/.prev-antigravity-hud* 2>/dev/null
       [ -f "$R/plugin.json" ] && rm -rf "$R/.git" "$R/.github" "$R/.gitignore" "$R/cmd" "$R/internal" "$R/docs" "$R/ARCHITECTURE.md" "$R/README.md" "$R/go.mod" "$R/go.sum" 2>/dev/null
-      run "$S" ${1+"$@"}
+      cln; post_ok "$S" "${1:-}" "${2:-}"; [ "$BG" = 1 ] && bye 0; run "$S" ${1+"$@"}
     fi
     rm -f "$TS" 2>/dev/null; TF=""
-  elif [ -x "$S" ] && ! is_sh "$S"; then rm -f "$CB" 2>/dev/null; run "$S" ${1+"$@"}; fi
+  elif [ -x "$S" ] && ! is_l "$S"; then rm -f "$CB" "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null; [ "$BG" = 1 ] && bye 0; run "$S" ${1+"$@"}; fi
   if [ "$src" != "$CB" ]; then TB="$CD/.hud.tmp.$$"; TF="$TB"; cp "$src" "$TB" 2>/dev/null && chmod 755 "$TB" 2>/dev/null && mv -f "$TB" "$CB" 2>/dev/null || fail "cache"; TF=""; fi
-  run "$CB" ${1+"$@"}
+  rm -f "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null; cln; export PLUGIN_ROOT="${PLUGIN_ROOT:-$R}"; post_ok "$CB" "${1:-}" "${2:-}"; [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}
 }
-[ "$F" != 1 ] && [ -x "$CB" ] && { if [ -w "$D" ] && is_sh "$S"; then "$CB" --version >/dev/null 2>&1 && swap "$CB" ${1+"$@"} || rm -f "$CB" 2>/dev/null; else run "$CB" ${1+"$@"}; fi; }
+[ "$F" != 1 ] && [ -x "$CB" ] && { if [ -w "$D" ] && is_l "$S"; then "$CB" --version >/dev/null 2>&1 && swap "$CB" ${1+"$@"} || rm -f "$CB" 2>/dev/null; else [ "$BG" = 1 ] && bye 0; export PLUGIN_ROOT="${PLUGIN_ROOT:-$R}"; run "$CB" ${1+"$@"}; fi; }
+if [ "$P" -eq 1 ] && [ "$BG" != 1 ]; then
+  PREV=""; if [ -x "$PB" ]; then PREV="$PB"; else for c in "$CD"/antigravity-hud-v*-"$OS"-"$ARCH"; do [ -x "$c" ] && { PREV="$c"; break; }; done; fi
+  if [ -n "$PREV" ]; then (AGY_HUD_BG_HYDRATE=1 "$S" &) </dev/null >/dev/null 2>&1; run "$PREV" ${1+"$@"}; fi
+fi
 lock "$CD/.bootstrap-v$V-$OS-$ARCH.lock"
-[ -x "$S" ] && ! is_sh "$S" && { rm -f "$CB" 2>/dev/null; run "$S" ${1+"$@"}; }
+[ -x "$S" ] && ! is_l "$S" && { rm -f "$CB" "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null; [ "$BG" = 1 ] && bye 0; run "$S" ${1+"$@"}; }
 [ "$F" != 1 ] && [ -x "$CB" ] && { "$CB" --version >/dev/null 2>&1 && swap "$CB" ${1+"$@"} || rm -f "$CB" 2>/dev/null; }
 WD="$CD/.w.$$"; mkdir -p "$WD" 2>/dev/null || fail "work dir"
 BU="${AGY_HUD_RELEASE_BASE_URL:-https://github.com/redpeak5421/antigravity-hud/releases/download/v$V}"; BU="${BU%/}"

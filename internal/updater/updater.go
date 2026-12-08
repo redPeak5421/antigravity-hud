@@ -11,13 +11,13 @@ const (
 	MaxArchiveBytes, MaxExtractedFileBytes, MaxTotalExtractedBytes, MaxChecksumBytes, maxAPIBodyBytes int64 = 128 << 20, 128 << 20, 256 << 20, 1 << 20, 4 << 20
 )
 
-var renameDirFunc = os.Rename
+var renameDirFunc, PostUpdateSync = os.Rename, func(string) {}
 
 type SemVer struct{ Major, Minor, Patch int; Prerelease, Build string }
 type FetchRequest struct{ URL, DestPath string; Headers map[string]string; FollowRedirects bool; MaxBytes int64 }
 type FetchResponse struct{ StatusCode int; Location string; Body []byte }
 type Fetcher func(ctx context.Context, req FetchRequest) (*FetchResponse, error)
-type Options struct{ Repo, Version, GitHubAPIBase, GitHubWebBase, GitHubRawBase, ReleaseBaseURL, MainTarballURL, GOOS, GOARCH, ExecutablePath, AgyPath, CachePath string; CheckOnly, Main, Force, DisableAgyCLI bool; Fetcher Fetcher }
+type Options struct{ Repo, Version, GitHubAPIBase, GitHubWebBase, GitHubRawBase, ReleaseBaseURL, MainTarballURL, GOOS, GOARCH, ExecutablePath, AgyPath, CachePath string; CheckOnly, Main, Force, DisableAgyCLI bool; Fetcher Fetcher; OnUpdated func(*Result) }
 type Result struct {
 	Repo string `json:"repo"`; Source string `json:"source"`; Method string `json:"method"`; CheckOnly bool `json:"check_only"`
 	CurrentVersion string `json:"current_version"`; PluginVersion string `json:"plugin_version,omitempty"`; TargetVersion string `json:"target_version,omitempty"`; LatestVersion string `json:"latest_version,omitempty"`
@@ -218,6 +218,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		if dst != "" && len(r.Body) > 0 && !isReg(dst) { _ = os.MkdirAll(filepath.Dir(dst), 0o755); return nil, 200, os.WriteFile(dst, r.Body, 0o600) }; return r.Body, 200, nil
 	}
 	saveCache := func(cv, pv string) { ua := res.UpdateAvailable; if res.Updated { ua = false }; if WriteUpdateCheckCache(cachePath, UpdateCheckCache{CheckedAt: now, Repo: res.Repo, Source: res.Source, CurrentVersion: cv, PluginVersion: pv, LatestVersion: res.LatestVersion, ReleaseURL: res.ReleaseURL, UpdateAvailable: ua, NoReleasesYet: res.NoReleasesYet}) == nil { res.CachePath = cachePath } }
+	finishUpdate := func() { InvalidateSnapshotCaches(); _ = os.Remove(filepath.Join(core.DataDir(), "bin", ".prev-"+core.PluginName)); if PostUpdateSync != nil && (res.PluginUpdated || res.BinaryUpdated) { PostUpdateSync(res.BinaryPath) }; if opts.OnUpdated != nil { opts.OnUpdated(res) }; NotifyActiveSessions() }
 	standaloneTarget := func() (string, string) {
 		exe := strings.TrimSpace(opts.ExecutablePath); if exe == "" { var e error; if exe, e = os.Executable(); e != nil || exe == "" { return "", "no executable" } }
 		c := filepath.Clean(exe); if r, e := filepath.EvalSymlinks(c); e == nil && r != "" { c = filepath.Clean(r) }; if !isReg(c) { return "", "missing executable" }
@@ -252,8 +253,13 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		standalone, skip := standaloneTarget(); if !plugExists && standalone == "" { return nil, fmt.Errorf("cannot update: %s", skip) }; _, apiF := filePathFromURL(api)
 		if plugExists && mainTB == "" && !opts.DisableAgyCLI && (opts.AgyPath != "" || (opts.Fetcher == nil && !apiF)) {
 			agy := opts.AgyPath; if agy == "" { for _, c := range []string{core.ExpandHome(strings.TrimSpace(os.Getenv("ANTIGRAVITY_AGENTAPI_EXE"))), filepath.Join(core.HomeDir(), ".local", "bin", "agy"), "/opt/homebrew/bin/agy", "/usr/local/bin/agy"} { if c != "" && isReg(c) { agy = c; break } }; if agy == "" { agy, _ = exec.LookPath("agy") } }
-			if agy != "" && isReg(agy) && exec.CommandContext(ctx, agy, "plugin", "install", fmt.Sprintf("%s/%s", web, repo)).Run() == nil {
-				tv := firstNE(readManifestVer(filepath.Join(plugDir, "plugin.json")), curVer, "0.1.0"); res.Method, res.TargetVersion, res.LatestVersion, res.PluginUpdated, res.PluginDir, res.Updated, res.Message = "agy-plugin", tv, tv, true, plugDir, true, fmt.Sprintf("Updated %s via agy plugin install (v%s)", core.PluginName, tv); saveCache(tv, tv); return res, nil
+			if agy != "" && isReg(agy) {
+				pb, prevB := filepath.Join(plugDir, "bin", binName(goos)), filepath.Join(core.DataDir(), "bin", ".prev-"+core.PluginName); staged := isReg(pb) && !isLauncherFile(pb) && AtomicReplaceFile(pb, prevB, 0o755) == nil
+				if exec.CommandContext(ctx, agy, "plugin", "install", fmt.Sprintf("%s/%s", web, repo)).Run() == nil {
+					if isLauncherFile(pb) { hc, hcancel := context.WithTimeout(ctx, 30*time.Second); _ = exec.CommandContext(hc, pb, "--version").Run(); hcancel() }
+					tv := firstNE(readManifestVer(filepath.Join(plugDir, "plugin.json")), curVer, "0.1.0"); res.Method, res.TargetVersion, res.LatestVersion, res.PluginUpdated, res.PluginDir, res.Updated, res.Message = "agy-plugin", tv, tv, true, plugDir, true, fmt.Sprintf("Updated %s via agy plugin install (v%s)", core.PluginName, tv); if isReg(pb) { res.BinaryPath, res.BinaryUpdated = pb, true }; saveCache(tv, tv); finishUpdate(); return res, nil
+				}
+				if staged { _ = os.Remove(prevB) }
 			}
 		}
 		goBin, gerr := exec.LookPath("go"); if gerr != nil { return nil, errors.New("go toolchain not found") }; wd, werr := os.MkdirTemp("", "agy-main-*"); if werr != nil { return nil, werr }; defer os.RemoveAll(wd)
@@ -268,7 +274,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			for _, f := range []string{"plugin.json", "hooks.json", "LICENSE"} { if sp := filepath.Join(srcRoot, f); isReg(sp) { if err := AtomicReplaceFile(sp, filepath.Join(stage, f), 0o644); err != nil { return err } } }
 			for _, d := range []string{"skills", "assets", "bin"} { if i, e := os.Stat(filepath.Join(srcRoot, d)); e == nil && i.IsDir() { if err := CopyDirTree(filepath.Join(srcRoot, d), filepath.Join(stage, d)); err != nil { return err } } }; return nil
 		}); err != nil { return nil, err }
-		res.Method, res.TargetVersion, res.LatestVersion, res.Updated, res.Message = "main-tarball", tv, tv, true, fmt.Sprintf("Updated %s from main tarball (v%s)", core.PluginName, tv); npv := plugVer; if res.PluginUpdated { npv = tv }; saveCache(tv, npv); return res, nil
+		res.Method, res.TargetVersion, res.LatestVersion, res.Updated, res.Message = "main-tarball", tv, tv, true, fmt.Sprintf("Updated %s from main tarball (v%s)", core.PluginName, tv); npv := plugVer; if res.PluginUpdated { npv = tv }; saveCache(tv, npv); finishUpdate(); return res, nil
 	}
 	if opts.Main { return doMain(false) }
 	fetchRel := func(apiPath string) (*githubRelease, int, error) {
@@ -306,7 +312,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		res.PluginArchive = PluginArchiveName; pz := filepath.Join(wd, PluginArchiveName); if _, _, err := fetchOK(asset(PluginArchiveName), false, MaxArchiveBytes, pz); err != nil { return err }
 		if res.PluginSHA256, err = VerifyFileSHA256(pz, expPlug); err != nil { return err }; return ExtractZipStrict(pz, stage)
 	}); err != nil { return nil, err }
-	res.SHA256Verified, res.Updated, res.UpToDate, res.Message = true, true, false, fmt.Sprintf("Updated %s to v%s (SHA-256 verified)", core.PluginName, tv); npv := plugVer; if res.PluginUpdated { npv = tv }; saveCache(tv, npv); return res, nil
+	res.SHA256Verified, res.Updated, res.UpToDate, res.Message = true, true, false, fmt.Sprintf("Updated %s to v%s (SHA-256 verified)", core.PluginName, tv); npv := plugVer; if res.PluginUpdated { npv = tv }; saveCache(tv, npv); finishUpdate(); return res, nil
 }
 func readManifestVer(p string) string { raw, err := os.ReadFile(p); if err != nil { return "" }; return parseManifestVer(raw) }
 func parseManifestVer(raw []byte) string { var m pluginManifest; _ = json.Unmarshal(bytes.TrimPrefix(bytes.TrimSpace(raw), []byte{0xEF, 0xBB, 0xBF}), &m); return NormalizeVersion(m.Version) }
@@ -318,3 +324,13 @@ func filePathFromURL(raw string) (string, bool) { u, e := url.Parse(strings.Trim
 func fileURLToPath(u *url.URL) (string, error) { if u.Host != "" && !strings.EqualFold(u.Host, "localhost") { return "", fmt.Errorf("bad file host %q", u.Host) }; p := u.Path; if strings.ContainsRune(p, 0) { return "", errors.New("NUL in file URL") }; if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' { p = p[1:] }; return filepath.FromSlash(p), nil }
 func isWithinDir(target, dir string) bool { cd := filepath.Clean(dir); if r, err := filepath.EvalSymlinks(cd); err == nil && r != "" { cd = filepath.Clean(r) }; rel, err := filepath.Rel(cd, filepath.Clean(target)); return err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))) }
 func isInsideGit(p string) bool { for d, i := filepath.Dir(filepath.Clean(p)), 0; i < 64; i++ { if _, e := os.Stat(filepath.Join(d, ".git")); e == nil { return true }; if q := filepath.Dir(d); q == d { break } else { d = q } }; return false }
+func isLauncherFile(p string) bool { f, e := os.Open(p); if e != nil { return false }; defer f.Close(); var b [128]byte; n, _ := f.Read(b[:]); return n >= 2 && b[0] == '#' && b[1] == '!' && bytes.Contains(b[:n], []byte("Antigravity HUD")) }
+func InvalidateSnapshotCaches() { sd := core.SessionStateDir(); es, err := os.ReadDir(sd); if err != nil { return }; for _, e := range es { if !e.IsDir() && strings.HasPrefix(e.Name(), "snapshot-") && strings.HasSuffix(e.Name(), ".json") { _ = os.Remove(filepath.Join(sd, e.Name())) } } }
+func NotifyActiveSessions() int {
+	if os.Getenv("AGY_HUD_DISABLE_SIGWINCH") == "1" { return 0 }; sd := core.SessionStateDir(); es, err := os.ReadDir(sd); if err != nil { return 0 }
+	self, seen, n := os.Getpid(), map[int]bool{}, 0; sig := func(pid int) bool { if pid <= 1 || pid == self { return false }; if g, d := seen[pid]; d { return g }; e := sendSessionSIGWINCH(pid); g := e != nil && isProcessGone(e); seen[pid] = g; if e == nil { n++ }; return g }
+	for _, e := range es {
+		if e.IsDir() { continue }; nm, fp := e.Name(), filepath.Join(sd, e.Name())
+		if strings.HasPrefix(nm, "dock-") && strings.HasSuffix(nm, ".pid") { raw, _ := os.ReadFile(fp); pid, pe := strconv.Atoi(strings.TrimSpace(string(raw))); if pe != nil || pid <= 0 { pid, _ = strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(nm, "dock-"), ".pid")) }; if pid <= 1 || sig(pid) { _ = os.Remove(fp) } } else if strings.HasSuffix(nm, ".json") && nm != "latest.json" && nm != "previous-statusline.json" && !strings.HasPrefix(nm, "wrap-") && !strings.HasPrefix(nm, "snapshot-") { var ui core.SessionUIState; if core.ReadJSONSafe(fp, &ui) == nil { sig(ui.HostPID); sig(ui.DockPID) } }
+	}; return n
+}

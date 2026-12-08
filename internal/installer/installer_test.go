@@ -23,7 +23,7 @@ func TestInstallerDoctorAndLinks(t *testing.T) {
 	if _, err := os.Stat(core.ClipboardCachePath()); err == nil { t.Error("clipboard cache not removed") }
 	var ui core.SessionUIState; _ = core.ReadJSONSafe(filepath.Join(core.SessionStateDir(), "s1.json"), &ui); if ui.ActivePreset == core.PresetZen { t.Error("zen state not reset") }
 	var sn core.HudSnapshot; _ = core.ReadJSONSafe(core.SnapshotCachePath("s1"), &sn); if sn.UI.ActivePreset == core.PresetZen || sn.Config.Preset == core.PresetZen { t.Error("zen snapshot not reset") }
-	if zraw, _ := os.ReadFile(filepath.Join(home, ".zshrc")); !strings.Contains(string(zraw), shellHookStartMarker) || !strings.Contains(string(zraw), "wrap") { t.Fatalf("zshrc hook missing: %s", zraw) }
+	if zraw, _ := os.ReadFile(filepath.Join(home, ".zshrc")); !strings.Contains(string(zraw), shellHookStartMarker) || !strings.Contains(string(zraw), "uninstalled.marker") || strings.Contains(string(zraw), bin) { t.Fatalf("dynamic zshrc hook invalid: %s", zraw) }
 	if rep2, e2 := Install(InstallOptions{BinPath: bin}); e2 != nil || !rep2.AlreadyInstalled || rep2.ShellHookUpdated { t.Fatalf("idempotent install: %+v %v", rep2, e2) }
 	noHook := false; if rep3, e3 := Install(InstallOptions{BinPath: bin, ShellHook: &noHook}); e3 != nil || !rep3.ShellHookRemoved { t.Fatalf("remove hook: %+v %v", rep3, e3) }
 
@@ -41,4 +41,26 @@ func TestInstallerDoctorAndLinks(t *testing.T) {
 	for _, bad := range []string{"[]", `{"a":1}{"b":2}`, "null", "{bad"} { _ = os.WriteFile(sp, []byte(bad), 0o600); if _, _, err := readJSONMapPreserveNumbers(sp); err == nil { t.Errorf("want JSON err for %q", bad) } }
 	t.Setenv("NO_COLOR", "1"); if DetectColorTier() != "none" { t.Error("NO_COLOR tier") }; if ok, _ := DetectOSC8Support(); ok { t.Error("NO_COLOR osc8") }
 	t.Setenv("TMUX", "/tmp/tmux-1"); if m, _ := DetectMultiplexer(); m != "tmux" { t.Fatalf("mux=%s", m) }
+}
+
+func TestZeroTouchAutoInstallSymlinkMarkerAndDynamicShell(t *testing.T) {
+	home := t.TempDir(); agyDir, cfgDir := filepath.Join(home, ".gemini", "antigravity-cli"), filepath.Join(home, ".gemini", "config"); dataDir, plugDir, linkDir := filepath.Join(cfgDir, "plugin_data", core.PluginName), filepath.Join(cfgDir, "plugins", core.PluginName), filepath.Join(home, "custom-bin")
+	for _, d := range []string{filepath.Join(plugDir, "bin"), linkDir} { _ = os.MkdirAll(d, 0o755) }
+	for _, kv := range [][2]string{{"HOME", home}, {"ANTIGRAVITY_APP_DATA_DIR", agyDir}, {"AGY_GEMINI_CONFIG_DIR", cfgDir}, {"AGY_HUD_DATA_DIR", dataDir}, {"PLUGIN_DATA", dataDir}, {"PLUGIN_ROOT", ""}, {"AGY_HUD_AUTO_INSTALL", ""}, {"AGY_HUD_BIN_LINK_DIR", linkDir}, {"AGY_HUD_SKIP_SHELL_RC", ""}} { t.Setenv(kv[0], kv[1]) }
+	plugBin, plugJSON := filepath.Join(plugDir, "bin", binaryFilename()), filepath.Join(plugDir, "plugin.json"); _ = os.WriteFile(plugJSON, []byte(`{"name":"antigravity-hud","version":"0.1.0"}`), 0o644); _ = os.WriteFile(plugBin, []byte("#!/bin/sh\necho ok\n"), 0o755)
+	if ShouldAutoInstall() { t.Fatal("test bin must not auto-install") }; t.Setenv("AGY_HUD_AUTO_INSTALL", "1"); if !ShouldAutoInstall() { t.Fatal("AUTO_INSTALL=1") }; t.Setenv("AGY_HUD_AUTO_INSTALL", "0"); t.Setenv("PLUGIN_ROOT", plugDir); if ShouldAutoInstall() { t.Fatal("AUTO_INSTALL=0") }; t.Setenv("AGY_HUD_AUTO_INSTALL", ""); if !ShouldAutoInstall() { t.Fatal("PLUGIN_ROOT") }
+	nonHud := filepath.Join(linkDir, binaryFilename()); _ = os.WriteFile(nonHud, []byte("keep-me"), 0o755)
+	if lp, chg, err := ManagePathSymlink(plugBin, false); err != nil || chg || lp != "" { t.Fatalf("clobbered file: %q %v %v", lp, chg, err) }
+	if _, chg, _ := ManagePathSymlink("", true); chg { t.Fatal("removed file") }; if raw, _ := os.ReadFile(nonHud); string(raw) != "keep-me" { t.Fatal("file altered") }; _ = os.Remove(nonHud)
+	if chg, err := EnsureInstalled(); err != nil || !chg { t.Fatalf("first EnsureInstalled: %v %v", chg, err) }
+	if chg, err := EnsureInstalled(); err != nil || chg { t.Fatalf("in-proc fast path: %v %v", chg, err) }; autoInstallCache.Store(nil); if chg, err := EnsureInstalled(); err != nil || chg { t.Fatalf("stamp fast path: %v %v", chg, err) }
+	if raw, _ := os.ReadFile(core.SettingsJSONPath()); !strings.Contains(string(raw), plugBin) || !isRegularFile(core.PrimaryUserConfigPath()) { t.Fatalf("settings/config: %s", raw) }
+	if runtime.GOOS != "windows" { if tgt, e := os.Readlink(nonHud); e != nil || tgt != plugBin { t.Fatalf("symlink: %q %v", tgt, e) } }
+	if zraw, _ := os.ReadFile(filepath.Join(home, ".zshrc")); !strings.Contains(string(zraw), "_hud_bin") || !strings.Contains(string(zraw), "uninstalled.marker") || strings.Contains(string(zraw), plugBin) { t.Fatalf("zshrc not dynamic: %s", zraw) }
+	if zb, err := exec.LookPath("zsh"); err == nil { if out, e := exec.Command(zb, "-n", filepath.Join(home, ".zshrc")).CombinedOutput(); e != nil { t.Fatalf("zsh -n: %v %s", e, out) } }
+	if un, err := Uninstall(false); err != nil || !un.WasInstalled || (runtime.GOOS != "windows" && !un.BinLinkRemoved) || !isRegularFile(UninstalledMarkerPath()) || !IsUninstalled() { t.Fatalf("uninstall: %+v %v", un, err) }
+	if chg, err := EnsureInstalled(); err != nil || chg { t.Fatalf("must stay uninstalled: %v %v", chg, err) }
+	fut := time.Now().Add(3 * time.Second); _ = os.Chtimes(plugJSON, fut, fut); if chg, err := EnsureInstalled(); err != nil || !chg || isRegularFile(UninstalledMarkerPath()) { t.Fatalf("re-install via newer plugin.json: %v %v", chg, err) }
+	pathBin := filepath.Join(home, "my-path-bin"); _ = os.MkdirAll(pathBin, 0o755); t.Setenv("AGY_HUD_BIN_LINK_DIR", ""); t.Setenv("PATH", pathBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if runtime.GOOS != "windows" { if lp, chg, err := ManagePathSymlink(plugBin, false); err != nil || !chg || filepath.Dir(lp) != pathBin { t.Fatalf("PATH dir pick: %q %v %v", lp, chg, err) } }
 }

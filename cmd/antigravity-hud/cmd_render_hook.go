@@ -3,7 +3,7 @@ package main
 import (
 	"context"; "encoding/json"; "flag"; "fmt"; "io"; "os"; "os/exec"; "path/filepath"; "runtime"; "sort"; "strings"; "time"
 	"github.com/redpeak5421/antigravity-hud/internal/checkpoint"; "github.com/redpeak5421/antigravity-hud/internal/config"; "github.com/redpeak5421/antigravity-hud/internal/core"
-	"github.com/redpeak5421/antigravity-hud/internal/hooks"; "github.com/redpeak5421/antigravity-hud/internal/media"; "github.com/redpeak5421/antigravity-hud/internal/render"
+	"github.com/redpeak5421/antigravity-hud/internal/hooks"; "github.com/redpeak5421/antigravity-hud/internal/installer"; "github.com/redpeak5421/antigravity-hud/internal/media"; "github.com/redpeak5421/antigravity-hud/internal/render"
 	"github.com/redpeak5421/antigravity-hud/internal/stash"; "github.com/redpeak5421/antigravity-hud/internal/telemetry"; "github.com/redpeak5421/antigravity-hud/internal/width"
 )
 
@@ -11,6 +11,7 @@ const clipboardCacheTTL, bgRefreshLockTTL = 3 * time.Second, 5 * time.Second
 
 func runRender(ctx context.Context, args []string, r io.Reader, w io.Writer) {
 	dockActive := os.Getenv("AGY_HUD_DOCK_ACTIVE") == "1"; defer func() { if recover() != nil && !dockActive { _, _ = fmt.Fprintln(w, "✦ Antigravity HUD") } }()
+	if installer.ShouldAutoInstall() { _, _ = installer.EnsureInstalled() }
 	var presetOv, themeOv string; var widthOv int
 	if len(args) > 0 { fs := flag.NewFlagSet("render", flag.ContinueOnError); fs.SetOutput(io.Discard); fs.StringVar(&presetOv, "preset", "", ""); fs.StringVar(&themeOv, "theme", "", ""); fs.IntVar(&widthOv, "width", 0, ""); _ = fs.Parse(args) }
 	status, parseErr := core.ParseStatusLineStdin(r); if status == nil { status = &core.StatusLineData{} }; cfg := config.Load(status.EffectiveProjectDir())
@@ -37,6 +38,7 @@ func runRender(ctx context.Context, args []string, r io.Reader, w io.Writer) {
 }
 func runHook(ctx context.Context, args []string, r io.Reader, w io.Writer) {
 	ev := ""; if len(args) > 0 { ev = strings.ToLower(strings.TrimSpace(args[0])) }; defer func() { if recover() != nil { writeSafeHookFallback(w, ev) } }()
+	if installer.ShouldAutoInstall() { _, _ = installer.EnsureInstalled() }
 	in, _ := core.ParseHookStdin(r); if in == nil { in = &core.HookInput{} }; cfg := config.Load(in.EffectiveProjectDir())
 	out := hooks.Dispatch(ctx, ev, in, hooks.HooksDeps{Config: &cfg, CreateCheckpoint: func(cid, pd, pr string) (*core.CheckpointEntry, error) { return checkpoint.Create(cid, pd, pr, cfg.Checkpoints) }, ConsumeStagedMedia: media.ConsumeForInvocation})
 	if json.NewEncoder(w).Encode(out) != nil { writeSafeHookFallback(w, ev) }

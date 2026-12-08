@@ -5,7 +5,7 @@
       {
         "type": "command",
         "command": "./bin/antigravity-hud hook session-start",
-        "timeout": 5
+        "timeout": 25
       }
     ],
     "PreInvocation": [
