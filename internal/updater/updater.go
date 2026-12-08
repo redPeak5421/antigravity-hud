@@ -1,1526 +1,320 @@
 package updater
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"net/http"
-	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
-	"strings"
-	"time"
-
+	"archive/tar"; "archive/zip"; "bytes"; "cmp"; "compress/gzip"; "context"; "crypto/sha256"; "crypto/subtle"; "encoding/hex"; "encoding/json"; "errors"; "fmt"; "io"; "net/url"; "os"; "os/exec"; "path"; "path/filepath"; "runtime"; "strconv"; "strings"; "time"
 	"github.com/redpeak5421/antigravity-hud/internal/core"
 )
 
 const (
-	// DefaultRepo is the canonical GitHub repository slug for antigravity-hud.
-	DefaultRepo = "redpeak5421/antigravity-hud"
-	// DefaultGitHubAPIBase is the default GitHub REST API origin.
-	DefaultGitHubAPIBase = "https://api.github.com"
-	// DefaultGitHubWebBase is the default GitHub web origin for release downloads and redirects.
-	DefaultGitHubWebBase = "https://github.com"
-	// DefaultGitHubRawBase is the default raw.githubusercontent.com origin.
-	DefaultGitHubRawBase = "https://raw.githubusercontent.com"
-	// PluginArchiveName is the release asset containing plugin.json, hooks.json, skills/, assets/, docs/.
-	PluginArchiveName = "antigravity-hud-plugin.zip"
-	// ChecksumsFilename is the SHA-256 manifest attached to every GitHub release.
-	ChecksumsFilename = "checksums.txt"
-
-	maxAPIBodyBytes = 4 << 20 // 4 MiB
+	DefaultRepo, DefaultGitHubAPIBase, DefaultGitHubWebBase, DefaultGitHubRawBase                           = "redpeak5421/antigravity-hud", "https://api.github.com", "https://github.com", "https://raw.githubusercontent.com"
+	PluginArchiveName, ChecksumsFilename                                                                    = "antigravity-hud-plugin.zip", "checksums.txt"
+	MaxArchiveBytes, MaxExtractedFileBytes, MaxTotalExtractedBytes, MaxChecksumBytes, maxAPIBodyBytes int64 = 128 << 20, 128 << 20, 256 << 20, 1 << 20, 4 << 20
 )
 
-// Options configures online update checking and execution.
-type Options struct {
-	// Repo is the GitHub repository slug ("owner/repo"). Defaults to $AGY_HUD_REPO or DefaultRepo.
-	Repo string
-	// CheckOnly checks remote metadata and writes update-check.json without modifying installed files.
-	CheckOnly bool
-	// Version pins a specific release SemVer tag (with or without leading "v").
-	Version string
-	// Main updates directly from the repository's main branch instead of GitHub Releases.
-	Main bool
-	// Force reinstalls even when up to date, allows downgrades, or replaces a binary inside a git checkout.
-	Force bool
+var renameDirFunc = os.Rename
 
-	// Optional overrides (primarily for env wiring and offline/hermetic testing).
-	GitHubAPIBase  string
-	GitHubWebBase  string
-	GitHubRawBase  string
-	ReleaseBaseURL string
-	MainTarballURL string
-	GOOS           string
-	GOARCH         string
-	ExecutablePath string
-	AgyPath        string
-	DisableAgyCLI  bool
-	HTTPTransport  http.RoundTripper
-	CachePath      string
-}
-
-// Result is the structured outcome emitted by Run (and serialized by `update --json`).
+type SemVer struct{ Major, Minor, Patch int; Prerelease, Build string }
+type FetchRequest struct{ URL, DestPath string; Headers map[string]string; FollowRedirects bool; MaxBytes int64 }
+type FetchResponse struct{ StatusCode int; Location string; Body []byte }
+type Fetcher func(ctx context.Context, req FetchRequest) (*FetchResponse, error)
+type Options struct{ Repo, Version, GitHubAPIBase, GitHubWebBase, GitHubRawBase, ReleaseBaseURL, MainTarballURL, GOOS, GOARCH, ExecutablePath, AgyPath, CachePath string; CheckOnly, Main, Force, DisableAgyCLI bool; Fetcher Fetcher }
 type Result struct {
-	Repo                 string `json:"repo"`
-	Source               string `json:"source"` // "release" or "main"
-	Method               string `json:"method"` // "check", "release", "agy-plugin", "main-tarball", "noop"
-	CheckOnly            bool   `json:"check_only"`
-	CurrentVersion       string `json:"current_version"`
-	PluginVersion        string `json:"plugin_version,omitempty"`
-	TargetVersion        string `json:"target_version,omitempty"`
-	LatestVersion        string `json:"latest_version,omitempty"`
-	Tag                  string `json:"tag,omitempty"`
-	ReleaseURL           string `json:"release_url,omitempty"`
-	UpdateAvailable      bool   `json:"update_available"`
-	Updated              bool   `json:"updated"`
-	UpToDate             bool   `json:"up_to_date"`
-	NoReleasesYet        bool   `json:"no_releases_yet,omitempty"`
-	FallbackToMain       bool   `json:"fallback_to_main,omitempty"`
-	RateLimitFallback    bool   `json:"rate_limit_fallback,omitempty"`
-	SHA256Verified       bool   `json:"sha256_verified,omitempty"`
-	BinaryArchive        string `json:"binary_archive,omitempty"`
-	BinarySHA256         string `json:"binary_sha256,omitempty"`
-	PluginArchive        string `json:"plugin_archive,omitempty"`
-	PluginSHA256         string `json:"plugin_sha256,omitempty"`
-	PluginDir            string `json:"plugin_dir,omitempty"`
-	PluginUpdated        bool   `json:"plugin_updated,omitempty"`
-	BinaryPath           string `json:"binary_path,omitempty"`
-	BinaryUpdated        bool   `json:"binary_updated,omitempty"`
-	StandaloneBinaryPath string `json:"standalone_binary_path,omitempty"`
-	CachedBinaryPath     string `json:"cached_binary_path,omitempty"`
-	CachePath            string `json:"cache_path,omitempty"`
-	CheckedAt            string `json:"checked_at"`
-	Message              string `json:"message"`
+	Repo string `json:"repo"`; Source string `json:"source"`; Method string `json:"method"`; CheckOnly bool `json:"check_only"`
+	CurrentVersion string `json:"current_version"`; PluginVersion string `json:"plugin_version,omitempty"`; TargetVersion string `json:"target_version,omitempty"`; LatestVersion string `json:"latest_version,omitempty"`
+	Tag string `json:"tag,omitempty"`; ReleaseURL string `json:"release_url,omitempty"`; UpdateAvailable bool `json:"update_available"`; Updated bool `json:"updated"`; UpToDate bool `json:"up_to_date"`
+	NoReleasesYet bool `json:"no_releases_yet,omitempty"`; FallbackToMain bool `json:"fallback_to_main,omitempty"`; RateLimitFallback bool `json:"rate_limit_fallback,omitempty"`; SHA256Verified bool `json:"sha256_verified,omitempty"`
+	BinaryArchive string `json:"binary_archive,omitempty"`; BinarySHA256 string `json:"binary_sha256,omitempty"`; PluginArchive string `json:"plugin_archive,omitempty"`; PluginSHA256 string `json:"plugin_sha256,omitempty"`
+	PluginDir string `json:"plugin_dir,omitempty"`; PluginUpdated bool `json:"plugin_updated,omitempty"`; BinaryPath string `json:"binary_path,omitempty"`; BinaryUpdated bool `json:"binary_updated,omitempty"`
+	StandaloneBinaryPath string `json:"standalone_binary_path,omitempty"`; CachedBinaryPath string `json:"cached_binary_path,omitempty"`; CachePath string `json:"cache_path,omitempty"`; CheckedAt string `json:"checked_at"`; Message string `json:"message"`
 }
-
-// UpdateCheckCache is persisted at <CacheDir()>/update-check.json after `--check` or `update`
-// so `antigravity-hud doctor` can passively surface update status with zero network calls.
 type UpdateCheckCache struct {
-	CheckedAt       time.Time `json:"checked_at"`
-	Repo            string    `json:"repo"`
-	Source          string    `json:"source"`
-	CurrentVersion  string    `json:"current_version"`
-	PluginVersion   string    `json:"plugin_version,omitempty"`
-	LatestVersion   string    `json:"latest_version,omitempty"`
-	ReleaseURL      string    `json:"release_url,omitempty"`
-	UpdateAvailable bool      `json:"update_available"`
-	NoReleasesYet   bool      `json:"no_releases_yet,omitempty"`
+	CheckedAt time.Time `json:"checked_at"`; Repo string `json:"repo"`; Source string `json:"source"`; CurrentVersion string `json:"current_version"`
+	PluginVersion string `json:"plugin_version,omitempty"`; LatestVersion string `json:"latest_version,omitempty"`; ReleaseURL string `json:"release_url,omitempty"`
+	UpdateAvailable bool `json:"update_available"`; NoReleasesYet bool `json:"no_releases_yet,omitempty"`
 }
+type githubRelease struct{ TagName string `json:"tag_name"`; HTMLURL string `json:"html_url"`; Assets []struct{ Name string `json:"name"`; BrowserDownloadURL string `json:"browser_download_url"` } `json:"assets"` }
+type pluginManifest struct{ Name, Version string }
 
-type githubRelease struct {
-	TagName     string        `json:"tag_name"`
-	Name        string        `json:"name"`
-	HTMLURL     string        `json:"html_url"`
-	PublishedAt string        `json:"published_at"`
-	Draft       bool          `json:"draft"`
-	Prerelease  bool          `json:"prerelease"`
-	Assets      []githubAsset `json:"assets"`
+func NormalizeVersion(raw string) string { s := strings.TrimSpace(raw); if len(s) > 1 && (s[0] == 'v' || s[0] == 'V') { return s[1:] }; return s }
+func allDigits(s string) bool { for i := 0; i < len(s); i++ { if s[i] < '0' || s[i] > '9' { return false } }; return s != "" }
+func validIDs(s string, noZ bool) bool {
+	if s == "" { return false }; for _, p := range strings.Split(s, ".") {
+		if p == "" || (noZ && allDigits(p) && len(p) > 1 && p[0] == '0') { return false }
+		for i := 0; i < len(p); i++ { c := p[i]; if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-') { return false } }
+	}; return true
 }
-
-type githubAsset struct {
-	Name               string `json:"name"`
-	BrowserDownloadURL string `json:"browser_download_url"`
-	Size               int64  `json:"size"`
+func ParseSemVer(raw string) (v SemVer, err error) {
+	s := NormalizeVersion(raw); if s == "" { return v, errors.New("empty version") }; var has bool
+	if s, v.Build, has = strings.Cut(s, "+"); has && !validIDs(v.Build, false) { return v, fmt.Errorf("invalid build %q", raw) }
+	if s, v.Prerelease, has = strings.Cut(s, "-"); has && !validIDs(v.Prerelease, true) { return v, fmt.Errorf("invalid pre %q", raw) }
+	ps := strings.Split(s, "."); if len(ps) != 3 { return v, fmt.Errorf("invalid semver %q", raw) }
+	for i, ptr := range [3]*int{&v.Major, &v.Minor, &v.Patch} { n, e := strconv.Atoi(ps[i]); if ps[i] == "" || (len(ps[i]) > 1 && ps[i][0] == '0') || !allDigits(ps[i]) || e != nil || n < 0 { return v, fmt.Errorf("invalid semver %q", raw) }; *ptr = n }
+	return v, nil
 }
-
-type pluginManifest struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-}
-
-type httpStatusError struct {
-	URL        string
-	StatusCode int
-	Status     string
-	Body       string
-}
-
-func (e *httpStatusError) Error() string {
-	if e.Body != "" {
-		return fmt.Sprintf("HTTP %d from %s: %s", e.StatusCode, e.URL, e.Body)
+func (v SemVer) String() string { s := fmt.Sprintf("%d.%d.%d", v.Major, v.Minor, v.Patch); if v.Prerelease != "" { s += "-" + v.Prerelease }; if v.Build != "" { s += "+" + v.Build }; return s }
+func CompareSemVer(a, b SemVer) int {
+	if c := cmp.Or(cmp.Compare(a.Major, b.Major), cmp.Compare(a.Minor, b.Minor), cmp.Compare(a.Patch, b.Patch)); c != 0 { return c }
+	if a.Prerelease == b.Prerelease { return 0 }; if a.Prerelease == "" { return 1 }; if b.Prerelease == "" { return -1 }
+	ap, bp := strings.Split(a.Prerelease, "."), strings.Split(b.Prerelease, ".")
+	for i := 0; i < min(len(ap), len(bp)); i++ {
+		if ap[i] == bp[i] { continue }; an, bn := allDigits(ap[i]), allDigits(bp[i])
+		if an && bn { if au, ea := strconv.ParseUint(ap[i], 10, 64); ea == nil { if bu, eb := strconv.ParseUint(bp[i], 10, 64); eb == nil { return cmp.Compare(au, bu) } }; return cmp.Or(cmp.Compare(len(ap[i]), len(bp[i])), strings.Compare(ap[i], bp[i])) }
+		if an != bn { if an { return -1 }; return 1 }; return strings.Compare(ap[i], bp[i])
 	}
-	return fmt.Sprintf("HTTP %d (%s) from %s", e.StatusCode, e.Status, e.URL)
+	return cmp.Compare(len(ap), len(bp))
 }
-
-func isRateLimitStatus(code int) bool {
-	return code == http.StatusForbidden || code == http.StatusTooManyRequests
+func CompareVersionStrings(a, b string) (int, error) { va, e := ParseSemVer(a); if e != nil { return 0, e }; vb, e := ParseSemVer(b); if e != nil { return 0, e }; return CompareSemVer(va, vb), nil }
+func NeedsUpdate(binVer, plugVer, targetVer string) (needs, binOut, plugOut bool, err error) {
+	tv, err := ParseSemVer(targetVer); if err != nil { return false, false, false, err }; bv, err := ParseSemVer(binVer); if err != nil { return false, false, false, err }
+	binOut = CompareSemVer(bv, tv) < 0; if strings.TrimSpace(plugVer) != "" { if pv, e := ParseSemVer(plugVer); e != nil || CompareSemVer(pv, tv) < 0 { plugOut = true } }; return binOut || plugOut, binOut, plugOut, nil
 }
-
-// ReadUpdateCheckCache reads <CacheDir()>/update-check.json (or an explicit path) without network I/O.
-func ReadUpdateCheckCache(paths ...string) (*UpdateCheckCache, error) {
-	p := core.UpdateCheckCachePath()
-	if len(paths) > 0 && strings.TrimSpace(paths[0]) != "" {
-		p = paths[0]
-	}
-	var c UpdateCheckCache
-	if err := core.ReadJSONSafe(p, &c); err != nil {
-		return nil, err
-	}
-	return &c, nil
-}
-
-// WriteUpdateCheckCache atomically writes cache to path (or core.UpdateCheckCachePath() if empty).
-func WriteUpdateCheckCache(path string, cache UpdateCheckCache) error {
-	if strings.TrimSpace(path) == "" {
-		path = core.UpdateCheckCachePath()
-	}
-	return core.WriteJSONAtomic(path, cache)
-}
-
-// ValidateRepo validates a GitHub "owner/repo" slug.
-func ValidateRepo(repo string) (string, error) {
-	r := strings.TrimSpace(repo)
-	parts := strings.Split(r, "/")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", fmt.Errorf("invalid repository %q (expected owner/repo)", repo)
-	}
-	for _, part := range parts {
-		if part == "." || part == ".." || strings.Contains(part, "..") {
-			return "", fmt.Errorf("invalid repository %q", repo)
-		}
-		for i := 0; i < len(part); i++ {
-			c := part[i]
-			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
-				return "", fmt.Errorf("invalid character %q in repository %q", c, repo)
+func EffectiveInstalledVersion(binVer, plugVer string) string { nb, np := NormalizeVersion(binVer), NormalizeVersion(plugVer); if vb, ea := ParseSemVer(nb); ea == nil && np != "" { if vp, eb := ParseSemVer(np); eb == nil && CompareSemVer(vp, vb) < 0 { return vp.String() }; return vb.String() }; return nb }
+func isHex64(s string) bool { if len(s) != 64 { return false }; for i := 0; i < 64; i++ { if !((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f')) { return false } }; return true }
+func ParseChecksums(raw []byte) (map[string]string, error) {
+	if int64(len(raw)) > MaxChecksumBytes { return nil, errors.New("checksums too large") }; out := map[string]string{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if ln := strings.TrimSpace(strings.TrimSuffix(line, "\r")); ln != "" && ln[0] != '#' {
+			if f := strings.Fields(ln); len(f) >= 2 && isHex64(strings.ToLower(f[0])) {
+				if n := path.Clean(strings.ReplaceAll(strings.TrimPrefix(strings.TrimPrefix(f[1], "*"), "./"), "\\", "/")); n != "" && n != "." && !strings.HasPrefix(n, "../") { out[n] = strings.ToLower(f[0]) }
 			}
 		}
 	}
+	if len(out) == 0 { return nil, errors.New("checksums.txt has no valid SHA-256 entries") }; return out, nil
+}
+func ComputeFileSHA256(p string) (string, error) { f, e := os.Open(p); if e != nil { return "", e }; defer f.Close(); h := sha256.New(); if _, e = io.Copy(h, f); e != nil { return "", e }; return hex.EncodeToString(h.Sum(nil)), nil }
+func VerifyFileSHA256(p, exp string) (string, error) {
+	e := strings.ToLower(strings.TrimSpace(exp)); if !isHex64(e) { return "", fmt.Errorf("invalid SHA-256 %q", exp) }
+	a, err := ComputeFileSHA256(p); if err != nil { return "", err }; if subtle.ConstantTimeCompare([]byte(a), []byte(e)) != 1 { return a, fmt.Errorf("SHA-256 mismatch: expected %s, got %s", e, a) }; return a, nil
+}
+func safeArcPath(root, raw string) (string, string, error) {
+	n := strings.ReplaceAll(raw, "\\", "/")
+	if raw == "" || strings.ContainsRune(raw, 0) || strings.HasPrefix(n, "/") || (len(n) >= 2 && n[1] == ':' && ((n[0] >= 'a' && n[0] <= 'z') || (n[0] >= 'A' && n[0] <= 'Z'))) { return "", "", fmt.Errorf("invalid path %q", raw) }
+	for _, seg := range strings.Split(n, "/") { if seg == ".." { return "", "", fmt.Errorf("traversal %q", raw) } }
+	c := path.Clean(n); if c == "." || c == "" { return "", "", nil }; if c == ".." || strings.HasPrefix(c, "../") || strings.HasPrefix(c, "/") { return "", "", fmt.Errorf("escape %q", raw) }; if root == "" { return c, "", nil }
+	cr := filepath.Clean(root); t := filepath.Join(cr, filepath.FromSlash(c)); rel, err := filepath.Rel(cr, t); if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) { return "", "", fmt.Errorf("escape dest %q", raw) }
+	for cur, ps := cr, strings.Split(rel, string(os.PathSeparator)); len(ps) > 0; ps = ps[1:] { if ps[0] != "" && ps[0] != "." { cur = filepath.Join(cur, ps[0]); if info, e := os.Lstat(cur); e == nil && info.Mode()&os.ModeSymlink != 0 { return "", "", fmt.Errorf("symlink %s", cur) } } }
+	return c, t, nil
+}
+func extractArchive(arcPath, dest, wantBin string, isZip, wantJSON bool) ([]byte, error) {
+	var total int64; var found bool; var jsonOut []byte
+	handle := func(name string, isDir bool, perm os.FileMode, size int64, open func() (io.ReadCloser, error)) (bool, error) {
+		root := ""; if wantBin == "" && !wantJSON { root = dest }; c, t, err := safeArcPath(root, name); if err != nil || c == "" { return false, err }
+		if wantJSON {
+			if isDir || (c != "plugin.json" && !(strings.Count(c, "/") == 1 && path.Base(c) == "plugin.json")) { return false, nil }
+			rc, err := open(); if err != nil { return true, err }; defer rc.Close(); raw, re := io.ReadAll(io.LimitReader(rc, MaxChecksumBytes+1)); if re != nil || int64(len(raw)) > MaxChecksumBytes { return true, cmp.Or(re, errors.New("too large")) }; jsonOut = raw; return true, nil
+		}
+		if wantBin != "" {
+			if isDir || (c != wantBin && path.Base(c) != wantBin) { return false, nil }; if size > MaxExtractedFileBytes { return true, errors.New("too large") }
+			rc, err := open(); if err != nil { return true, err }; defer rc.Close(); found = true; _, err = writeBounded(dest, rc, MaxExtractedFileBytes, 0o755, true); return true, err
+		}
+		if isDir { return false, os.MkdirAll(t, 0o755) }
+		rc, err := open(); if err != nil { return true, err }; defer rc.Close(); n, err := writeBounded(t, rc, min(MaxExtractedFileBytes, MaxTotalExtractedBytes-total), perm, false); total += n; return false, err
+	}
+	if wantBin == "" && !wantJSON { if err := os.MkdirAll(dest, 0o755); err != nil { return nil, err } }
+	if isZip {
+		zr, err := zip.OpenReader(arcPath); if err != nil { return nil, err }; defer zr.Close()
+		for _, e := range zr.File {
+			m := e.Mode(); if m&(os.ModeSymlink|os.ModeDevice|os.ModeCharDevice|os.ModeNamedPipe|os.ModeSocket) != 0 { return nil, fmt.Errorf("disallowed zip entry %q", e.Name) }
+			perm := os.FileMode(0o644); if m&0o111 != 0 { perm = 0o755 }; if stop, err := handle(e.Name, e.FileInfo().IsDir(), perm, int64(e.UncompressedSize64), e.Open); err != nil || stop { if err != nil { return nil, err }; break }
+		}
+	} else {
+		f, err := os.Open(arcPath); if err != nil { return nil, err }; defer f.Close(); gz, err := gzip.NewReader(f); if err != nil { return nil, err }; defer gz.Close()
+		for tr := tar.NewReader(gz); ; {
+			h, err := tr.Next(); if errors.Is(err, io.EOF) { break }; if err != nil { return nil, err }
+			switch h.Typeflag {
+			case tar.TypeXHeader, tar.TypeXGlobalHeader, tar.TypeGNULongName, tar.TypeGNULongLink: continue
+			case tar.TypeDir, tar.TypeReg, tar.TypeRegA:
+				perm := os.FileMode(0o644); if h.Mode&0o111 != 0 { perm = 0o755 }
+				if stop, err := handle(h.Name, h.Typeflag == tar.TypeDir, perm, h.Size, func() (io.ReadCloser, error) { return io.NopCloser(tr), nil }); err != nil { return nil, err } else if stop { goto done }
+			default: return nil, fmt.Errorf("disallowed tar entry %q", h.Name)
+			}
+		}
+	}
+done:
+	if wantBin != "" && !found { return nil, fmt.Errorf("binary %q not found", wantBin) }; if wantJSON && jsonOut == nil { return nil, os.ErrNotExist }; return jsonOut, nil
+}
+func ExtractBinaryFromTarGz(arc, dst, bin string) error { _, err := extractArchive(arc, dst, bin, false, false); return err }
+func ExtractBinaryFromZip(arc, dst, bin string) error   { _, err := extractArchive(arc, dst, bin, true, false); return err }
+func ExtractZipStrict(zp, destDir string) error         { _, err := extractArchive(zp, destDir, "", true, false); return err }
+func ReadPluginJSONFromTarGz(tp string) ([]byte, error) { return extractArchive(tp, "", "", false, true) }
+func ExtractSourceTarGzStrict(tp, destDir string) (string, error) {
+	if _, err := extractArchive(tp, destDir, "", false, false); err != nil { return "", err }
+	if isReg(filepath.Join(destDir, "plugin.json")) || isReg(filepath.Join(destDir, "go.mod")) { return destDir, nil }
+	es, _ := os.ReadDir(destDir); var dirs []string; for _, e := range es { if e.IsDir() { dirs = append(dirs, filepath.Join(destDir, e.Name())) } }; if len(dirs) == 1 { return dirs[0], nil }; return destDir, nil
+}
+func AtomicReplaceFile(src, dst string, perm os.FileMode) error { if perm == 0 { perm = 0o755 }; f, e := os.Open(src); if e != nil { return e }; defer f.Close(); _, e = writeBounded(dst, f, MaxExtractedFileBytes, perm, true); return e }
+func writeBounded(dst string, r io.Reader, lim int64, perm os.FileMode, atomic bool) (int64, error) {
+	if lim <= 0 { return 0, errors.New("size limit exceeded") }; if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil { return 0, err }
+	var f *os.File; var err error; tp := dst; if atomic { if f, err = os.CreateTemp(filepath.Dir(dst), ".agy-*"); err == nil { tp = f.Name() } } else { f, err = os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm) }
+	if err != nil { return 0, err }; ok := false; defer func() { if !ok { _ = os.Remove(tp) } }(); n, err := io.Copy(f, io.LimitReader(r, lim+1))
+	if err != nil || n > lim || f.Chmod(perm) != nil || (atomic && f.Sync() != nil) || f.Close() != nil { _ = f.Close(); return 0, cmp.Or(err, errors.New("write/limit error")) }
+	if atomic { if err = os.Rename(tp, dst); err != nil { if runtime.GOOS != "windows" { return 0, err }; old := dst + ".old"; _ = os.Remove(old); if _, se := os.Stat(dst); se == nil { if err = os.Rename(dst, old); err != nil { return 0, err }; if err = os.Rename(tp, dst); err != nil { _ = os.Rename(old, dst); return 0, err }; _ = os.Remove(old) } else if err = os.Rename(tp, dst); err != nil { return 0, err } } }
+	ok = true; return n, nil
+}
+func CopyDirTree(src, dst string) error {
+	if err := os.MkdirAll(dst, 0o755); err != nil { return err }
+	return filepath.WalkDir(src, func(p string, d os.DirEntry, we error) error {
+		if we != nil { return we }; rel, err := filepath.Rel(src, p); if err != nil || rel == "." { return err }
+		if b := d.Name(); b == ".git" || b == ".DS_Store" || strings.HasPrefix(b, ".antigravity-hud-") { if d.IsDir() { return filepath.SkipDir }; return nil }
+		if d.Type()&os.ModeSymlink != 0 { return fmt.Errorf("disallowed symlink %q", rel) }; t := filepath.Join(dst, rel); if d.IsDir() { return os.MkdirAll(t, 0o755) }
+		info, err := d.Info(); if err != nil || !info.Mode().IsRegular() { return err }; perm := os.FileMode(0o644); if info.Mode()&0o111 != 0 { perm = 0o755 }
+		in, err := os.Open(p); if err != nil { return err }; defer in.Close(); _, err = writeBounded(t, in, MaxExtractedFileBytes, perm, false); return err
+	})
+}
+func AtomicSwapDir(stage, target string) error {
+	sc, tc := filepath.Clean(stage), filepath.Clean(target); if filepath.Dir(sc) != filepath.Dir(tc) { return errors.New("stage and target must share parent") }; if i, err := os.Stat(sc); err != nil || !i.IsDir() { return fmt.Errorf("invalid stage %s", sc) }
+	bak := filepath.Join(filepath.Dir(tc), fmt.Sprintf(".%s.bak-%d-%d", filepath.Base(tc), os.Getpid(), time.Now().UnixNano())); had := false
+	if _, err := os.Lstat(tc); err == nil { had = true; if err := renameDirFunc(tc, bak); err != nil { return err } } else if !errors.Is(err, os.ErrNotExist) { return err }
+	if err := renameDirFunc(sc, tc); err != nil { if had { _ = renameDirFunc(bak, tc) }; return fmt.Errorf("promote failed (rolled back): %w", err) }; if had { _ = os.RemoveAll(bak) }; return nil
+}
+func ReadUpdateCheckCache(paths ...string) (*UpdateCheckCache, error) { p := core.UpdateCheckCachePath(); if len(paths) > 0 && strings.TrimSpace(paths[0]) != "" { p = paths[0] }; var c UpdateCheckCache; if err := core.ReadJSONSafe(p, &c); err != nil { return nil, err }; return &c, nil }
+func WriteUpdateCheckCache(p string, c UpdateCheckCache) error { if strings.TrimSpace(p) == "" { p = core.UpdateCheckCachePath() }; return core.WriteJSONAtomic(p, c) }
+func ValidateRepo(repo string) (string, error) {
+	r := strings.TrimSpace(repo); ps := strings.Split(r, "/"); if len(ps) != 2 || ps[0] == "" || ps[1] == "" { return "", fmt.Errorf("invalid repository %q", repo) }
+	for _, p := range ps { if p == "." || p == ".." || strings.Contains(p, "..") { return "", fmt.Errorf("invalid repository %q", repo) }; for i := 0; i < len(p); i++ { c := p[i]; if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { return "", fmt.Errorf("invalid repository %q", repo) } } }
 	return r, nil
 }
-
-// ResolveRepo resolves the target GitHub repository from explicit flag, $AGY_HUD_REPO, or DefaultRepo.
-func ResolveRepo(explicit string) (string, error) {
-	raw := strings.TrimSpace(explicit)
-	if raw == "" {
-		raw = strings.TrimSpace(os.Getenv("AGY_HUD_REPO"))
-	}
-	if raw == "" {
-		raw = DefaultRepo
-	}
-	return ValidateRepo(raw)
+func ResolveRepo(explicit string) (string, error) { return ValidateRepo(firstNE(explicit, os.Getenv("AGY_HUD_REPO"), DefaultRepo)) }
+func curlFetch(ctx context.Context, req FetchRequest) (*FetchResponse, error) {
+	cb, err := exec.LookPath("curl"); if err != nil { return nil, err }; outP, tmp := req.DestPath, false
+	if outP == "" { f, err := os.CreateTemp("", "agy-*"); if err != nil { return nil, err }; outP = f.Name(); _ = f.Close(); tmp = true } else if err := os.MkdirAll(filepath.Dir(outP), 0o755); err != nil { return nil, err }
+	defer func() { if tmp { _ = os.Remove(outP) } }(); var cfg bytes.Buffer
+	for k, v := range req.Headers { cfg.WriteString("header = \"" + strings.NewReplacer("\r", "", "\n", "", `\`, `\\`, `"`, `\"`).Replace(k+": "+v) + "\"\n") }
+	mt := "120"; if req.DestPath == "" { mt = "30" }; cmd := exec.CommandContext(ctx, cb, "-sS", "--connect-timeout", "10", "--max-time", mt, "-K", "-", "-o", outP, "-w", "%{http_code}\n%{redirect_url}", "--", req.URL)
+	cmd.Stdin = &cfg; var out, eb bytes.Buffer; cmd.Stdout, cmd.Stderr = &out, &eb; if err := cmd.Run(); err != nil { return nil, fmt.Errorf("curl %s: %w (%s)", req.URL, err, strings.TrimSpace(eb.String())) }
+	lines := strings.Split(strings.TrimRight(out.String(), "\r\n"), "\n"); code, err := strconv.Atoi(strings.TrimSpace(lines[0])); if err != nil { return nil, err }; loc := ""; if len(lines) > 1 { loc = strings.TrimSpace(lines[1]) }
+	if i, se := os.Stat(outP); se == nil && req.MaxBytes > 0 && i.Size() > req.MaxBytes { _ = os.Remove(outP); return nil, errors.New("response exceeds limit") }
+	if req.DestPath != "" { if code != 200 { b, _ := os.ReadFile(outP); _ = os.Remove(outP); return &FetchResponse{StatusCode: code, Location: loc, Body: b[:min(len(b), 256)]}, nil }; return &FetchResponse{StatusCode: code, Location: loc}, nil }
+	b, err := os.ReadFile(outP); return &FetchResponse{StatusCode: code, Location: loc, Body: b}, err
 }
 
-// Run executes an update check or verified atomic update against GitHub Releases or the main branch.
 func Run(ctx context.Context, opts Options) (*Result, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if opts.Main && strings.TrimSpace(opts.Version) != "" {
-		return nil, errors.New("cannot combine --main with --version")
-	}
-
-	repo, err := ResolveRepo(opts.Repo)
-	if err != nil {
-		return nil, err
-	}
-
-	env := newRuntimeEnv(opts, repo)
-	now := time.Now().UTC()
-
-	res := &Result{
-		Repo:           repo,
-		Source:         "release",
-		CheckOnly:      opts.CheckOnly,
-		CurrentVersion: env.currentVer,
-		PluginVersion:  env.pluginVer,
-		CheckedAt:      now.Format(time.RFC3339),
-	}
-	if env.pluginExists {
-		res.PluginDir = env.pluginDir
-	}
-
-	// Explicit --main branch flow.
-	if opts.Main {
-		res.Source = "main"
-		if opts.CheckOnly {
-			return env.checkMain(ctx, res, now)
-		}
-		return env.runMainUpdate(ctx, opts, res, now)
-	}
-
-	// Release flow: latest or pinned --version.
-	rel, rateFallback, noReleases, err := env.resolveRelease(ctx, opts)
-	if err != nil {
-		return nil, err
-	}
-	res.RateLimitFallback = rateFallback
-
-	if noReleases {
-		res.NoReleasesYet = true
-		res.Source = "main"
-		if opts.CheckOnly {
-			return env.checkMainNoReleases(ctx, res, now)
-		}
-		res.FallbackToMain = true
-		return env.runMainUpdate(ctx, opts, res, now)
-	}
-
-	targetVer := NormalizeVersion(rel.TagName)
-	if _, err := ParseSemVer(targetVer); err != nil {
-		return nil, fmt.Errorf("invalid release version %q from tag %q: %w", targetVer, rel.TagName, err)
-	}
-
-	res.Tag = rel.TagName
-	if !strings.HasPrefix(res.Tag, "v") {
-		res.Tag = "v" + targetVer
-	}
-	res.TargetVersion = targetVer
-	res.LatestVersion = targetVer
-	res.ReleaseURL = rel.HTMLURL
-	if res.ReleaseURL == "" {
-		res.ReleaseURL = fmt.Sprintf("%s/%s/releases/tag/%s", env.webBase, repo, res.Tag)
-	}
-
-	needsUpdate, binaryOutdated, pluginOutdated, err := NeedsUpdate(env.currentVer, env.pluginVer, targetVer)
-	if err != nil {
-		return nil, err
-	}
-	res.UpdateAvailable = needsUpdate
-	res.UpToDate = !needsUpdate
-
-	if opts.CheckOnly {
-		res.Method = "check"
-		res.Message = formatCheckMessage(res, binaryOutdated, pluginOutdated)
-		env.persistCache(res, now, env.currentVer, env.pluginVer)
-		return res, nil
-	}
-
-	if !needsUpdate && !opts.Force {
-		res.Method = "noop"
-		eff := EffectiveInstalledVersion(env.currentVer, env.pluginVer)
-		if cmp, cErr := CompareVersionStrings(eff, targetVer); cErr == nil && cmp > 0 {
-			res.Message = fmt.Sprintf("%s v%s is newer than target v%s (pass --force to downgrade)", core.PluginName, eff, targetVer)
-		} else {
-			res.Message = fmt.Sprintf("%s v%s is already up to date (pass --force to reinstall)", core.PluginName, targetVer)
-		}
-		env.persistCache(res, now, env.currentVer, env.pluginVer)
-		return res, nil
-	}
-
-	return env.runReleaseUpdate(ctx, opts, rel, res, now)
-}
-
-type runtimeEnv struct {
-	repo           string
-	apiBase        string
-	webBase        string
-	rawBase        string
-	releaseBaseURL string
-	mainTarballURL string
-	goos           string
-	goarch         string
-	pluginDir      string
-	pluginExists   bool
-	currentVer     string
-	pluginVer      string
-	cachePath      string
-	token          string
-	allowedAuth    map[string]struct{}
-	client         *http.Client
-	noRedirClient  *http.Client
-	opts           Options
-}
-
-func newRuntimeEnv(opts Options, repo string) *runtimeEnv {
-	apiBase := strings.TrimSpace(opts.GitHubAPIBase)
-	if apiBase == "" {
-		apiBase = strings.TrimSpace(os.Getenv("AGY_HUD_GITHUB_API_URL"))
-	}
-	if apiBase == "" {
-		apiBase = DefaultGitHubAPIBase
-	}
-	apiBase = strings.TrimRight(apiBase, "/")
-
-	webBase := strings.TrimSpace(opts.GitHubWebBase)
-	if webBase == "" {
-		webBase = DefaultGitHubWebBase
-	}
-	webBase = strings.TrimRight(webBase, "/")
-
-	rawBase := strings.TrimSpace(opts.GitHubRawBase)
-	if rawBase == "" {
-		rawBase = DefaultGitHubRawBase
-	}
-	rawBase = strings.TrimRight(rawBase, "/")
-
-	releaseBaseURL := strings.TrimSpace(opts.ReleaseBaseURL)
-	if releaseBaseURL == "" {
-		releaseBaseURL = strings.TrimSpace(os.Getenv("AGY_HUD_RELEASE_BASE_URL"))
-	}
-	releaseBaseURL = strings.TrimRight(releaseBaseURL, "/")
-
-	mainTarballURL := strings.TrimSpace(opts.MainTarballURL)
-	if mainTarballURL == "" {
-		mainTarballURL = strings.TrimSpace(os.Getenv("AGY_HUD_MAIN_TARBALL_URL"))
-	}
-
-	goos := strings.TrimSpace(opts.GOOS)
-	if goos == "" {
-		goos = runtime.GOOS
-	}
-	goarch := strings.TrimSpace(opts.GOARCH)
-	if goarch == "" {
-		goarch = runtime.GOARCH
-	}
-
-	pluginDir := core.PluginInstallDir()
-	pluginExists := false
-	if info, err := os.Stat(pluginDir); err == nil && info.IsDir() {
-		pluginExists = true
-	}
-
-	currentVer := NormalizeVersion(core.Version)
-	pluginVer := ""
-	if pluginExists {
-		pluginVer = readPluginManifestVersion(filepath.Join(pluginDir, "plugin.json"))
-	}
-
-	cachePath := strings.TrimSpace(opts.CachePath)
-	if cachePath == "" {
-		cachePath = core.UpdateCheckCachePath()
-	}
-
-	token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
-	if token == "" {
-		token = strings.TrimSpace(os.Getenv("GH_TOKEN"))
-	}
-
-	allowedAuth := map[string]struct{}{
-		"api.github.com":            {},
-		"github.com":                {},
-		"raw.githubusercontent.com": {},
-		"uploads.github.com":        {},
-		"objects.githubusercontent.com": {},
-	}
-	for _, raw := range []string{apiBase, webBase, rawBase, releaseBaseURL, mainTarballURL} {
-		if u, err := url.Parse(raw); err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") {
-			allowedAuth[strings.ToLower(u.Host)] = struct{}{}
-		}
-	}
-
-	baseRT := opts.HTTPTransport
-	if baseRT == nil {
-		baseRT = &http.Transport{
-			Proxy:               http.ProxyFromEnvironment,
-			ForceAttemptHTTP2:   true,
-			MaxIdleConns:        10,
-			IdleConnTimeout:     30 * time.Second,
-			TLSHandshakeTimeout: 10 * time.Second,
-		}
-	}
-	rt := &fileAwareTransport{base: baseRT}
-
-	env := &runtimeEnv{
-		repo:           repo,
-		apiBase:        apiBase,
-		webBase:        webBase,
-		rawBase:        rawBase,
-		releaseBaseURL: releaseBaseURL,
-		mainTarballURL: mainTarballURL,
-		goos:           goos,
-		goarch:         goarch,
-		pluginDir:      pluginDir,
-		pluginExists:   pluginExists,
-		currentVer:     currentVer,
-		pluginVer:      pluginVer,
-		cachePath:      cachePath,
-		token:          token,
-		allowedAuth:    allowedAuth,
-		opts:           opts,
-	}
-
-	env.client = &http.Client{
-		Transport: rt,
-		Timeout:   120 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
+	if ctx == nil { ctx = context.Background() }; if opts.Main && strings.TrimSpace(opts.Version) != "" { return nil, errors.New("cannot combine --main with --version") }
+	repo, err := ResolveRepo(opts.Repo); if err != nil { return nil, err }
+	api, web, raw := strings.TrimRight(firstNE(opts.GitHubAPIBase, os.Getenv("AGY_HUD_GITHUB_API_URL"), DefaultGitHubAPIBase), "/"), strings.TrimRight(firstNE(opts.GitHubWebBase, DefaultGitHubWebBase), "/"), strings.TrimRight(firstNE(opts.GitHubRawBase, DefaultGitHubRawBase), "/")
+	relBase, mainTB := strings.TrimRight(firstNE(opts.ReleaseBaseURL, os.Getenv("AGY_HUD_RELEASE_BASE_URL")), "/"), firstNE(opts.MainTarballURL, os.Getenv("AGY_HUD_MAIN_TARBALL_URL"))
+	goos, goarch, plugDir, curVer, cachePath, tok := firstNE(opts.GOOS, runtime.GOOS), firstNE(opts.GOARCH, runtime.GOARCH), core.PluginInstallDir(), NormalizeVersion(core.Version), firstNE(opts.CachePath, core.UpdateCheckCachePath()), firstNE(os.Getenv("GITHUB_TOKEN"), os.Getenv("GH_TOKEN"))
+	authHosts := map[string]struct{}{"api.github.com": {}, "github.com": {}, "raw.githubusercontent.com": {}, "uploads.github.com": {}, "objects.githubusercontent.com": {}}
+	for _, r := range []string{api, web, raw, relBase, mainTB} { if u, e := url.Parse(r); e == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") { authHosts[strings.ToLower(u.Host)] = struct{}{} } }
+	plugExists, plugVer := false, ""; if i, e := os.Stat(plugDir); e == nil && i.IsDir() { plugExists, plugVer = true, readManifestVer(filepath.Join(plugDir, "plugin.json")) }
+	now := time.Now().UTC(); res := &Result{Repo: repo, Source: "release", CheckOnly: opts.CheckOnly, CurrentVersion: curVer, PluginVersion: plugVer, CheckedAt: now.Format(time.RFC3339)}; if plugExists { res.PluginDir = plugDir }
+	fetch := func(rawURL string, isAPI, follow bool, maxB int64, dest string) (*FetchResponse, error) {
+		for cur, hop := rawURL, 0; hop <= 10; hop++ {
+			u, err := url.Parse(cur); if err != nil { return nil, err }
+			if hop == 0 && strings.EqualFold(u.Scheme, "file") {
+				p, err := fileURLToPath(u); if err != nil { return nil, err }; info, err := os.Stat(p); if err != nil { if errors.Is(err, os.ErrNotExist) { return &FetchResponse{StatusCode: 404}, nil }; if errors.Is(err, os.ErrPermission) { return &FetchResponse{StatusCode: 403}, nil }; return nil, err }
+				if info.IsDir() { return &FetchResponse{StatusCode: 404}, nil }; if maxB > 0 && info.Size() > maxB { return nil, errors.New("file exceeds limit") }
+				if dest != "" { in, err := os.Open(p); if err != nil { return nil, err }; defer in.Close(); _, err = writeBounded(dest, in, maxB, 0o600, false); return &FetchResponse{StatusCode: 200}, err }; b, err := os.ReadFile(p); return &FetchResponse{StatusCode: 200, Body: b}, err
 			}
-			// Never leak GitHub auth tokens to unrelated redirect hosts.
-			if _, ok := env.allowedAuth[strings.ToLower(req.URL.Host)]; !ok {
-				req.Header.Del("Authorization")
-			}
-			return nil
-		},
-	}
-
-	env.noRedirClient = &http.Client{
-		Transport: rt,
-		Timeout:   20 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-
-	return env
-}
-
-// fileAwareTransport dispatches file:// URLs to local disk and all other schemes to base.
-type fileAwareTransport struct {
-	base http.RoundTripper
-}
-
-func (t *fileAwareTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req == nil || req.URL == nil {
-		return nil, errors.New("nil HTTP request or URL")
-	}
-	scheme := strings.ToLower(req.URL.Scheme)
-	switch scheme {
-	case "file":
-		return roundTripFileURL(req)
-	case "http", "https":
-		return t.base.RoundTrip(req)
-	default:
-		return nil, fmt.Errorf("unsupported URL scheme %q in %s", req.URL.Scheme, req.URL.String())
-	}
-}
-
-func roundTripFileURL(req *http.Request) (*http.Response, error) {
-	localPath, err := fileURLToPath(req.URL)
-	if err != nil {
-		return nil, err
-	}
-	info, err := os.Stat(localPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return &http.Response{
-				StatusCode: http.StatusNotFound,
-				Status:     "404 Not Found",
-				Header:     make(http.Header),
-				Body:       io.NopCloser(strings.NewReader("not found")),
-				Request:    req,
-			}, nil
+			if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") { return nil, fmt.Errorf("unsupported scheme %q", u.Scheme) }
+			h := map[string]string{"User-Agent": core.PluginName + "/" + curVer}; if isAPI { h["Accept"], h["X-GitHub-Api-Version"] = "application/vnd.github+json", "2022-11-28" }; if tok != "" { if _, ok := authHosts[strings.ToLower(u.Host)]; ok { h["Authorization"] = "Bearer " + tok } }
+			fn := opts.Fetcher; if fn == nil { fn = curlFetch }; resp, err := fn(ctx, FetchRequest{URL: cur, Headers: h, MaxBytes: maxB, DestPath: dest}); if err != nil { return nil, err }
+			if follow && resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.Location != "" { if hop == 10 { return nil, errors.New("too many redirects") }; nxt, pe := u.Parse(resp.Location); if pe != nil { return nil, pe }; cur = nxt.String(); continue }; return resp, nil
 		}
-		if errors.Is(err, os.ErrPermission) {
-			return &http.Response{
-				StatusCode: http.StatusForbidden,
-				Status:     "403 Forbidden",
-				Header:     make(http.Header),
-				Body:       io.NopCloser(strings.NewReader("permission denied")),
-				Request:    req,
-			}, nil
+		return nil, errors.New("too many redirects")
+	}
+	fetchOK := func(u string, isAPI bool, maxB int64, dst string) ([]byte, int, error) {
+		r, err := fetch(u, isAPI, true, maxB, dst); if err != nil { return nil, 0, err }; if r.StatusCode != 200 { return r.Body, r.StatusCode, fmt.Errorf("HTTP %d from %s", r.StatusCode, u) }
+		if dst != "" && len(r.Body) > 0 && !isReg(dst) { _ = os.MkdirAll(filepath.Dir(dst), 0o755); return nil, 200, os.WriteFile(dst, r.Body, 0o600) }; return r.Body, 200, nil
+	}
+	saveCache := func(cv, pv string) { ua := res.UpdateAvailable; if res.Updated { ua = false }; if WriteUpdateCheckCache(cachePath, UpdateCheckCache{CheckedAt: now, Repo: res.Repo, Source: res.Source, CurrentVersion: cv, PluginVersion: pv, LatestVersion: res.LatestVersion, ReleaseURL: res.ReleaseURL, UpdateAvailable: ua, NoReleasesYet: res.NoReleasesYet}) == nil { res.CachePath = cachePath } }
+	standaloneTarget := func() (string, string) {
+		exe := strings.TrimSpace(opts.ExecutablePath); if exe == "" { var e error; if exe, e = os.Executable(); e != nil || exe == "" { return "", "no executable" } }
+		c := filepath.Clean(exe); if r, e := filepath.EvalSymlinks(c); e == nil && r != "" { c = filepath.Clean(r) }; if !isReg(c) { return "", "missing executable" }
+		b := strings.ToLower(filepath.Base(c)); if strings.HasSuffix(b, ".test") || strings.HasSuffix(b, ".test.exe") || strings.Contains(c, string(os.PathSeparator)+"go-build") { return "", "go test binary" }
+		if (plugExists && isWithinDir(c, plugDir)) || isWithinDir(c, filepath.Join(core.DataDir(), "bin")) { return "", "" }; if !opts.Force && isInsideGit(c) { return "", fmt.Sprintf("%s is inside a git checkout (pass --force)", c) }; return c, ""
+	}
+	installArt := func(binPath, tv, bn, standalone string, stageFn func(string) error) error {
+		if goos != "windows" && goos == runtime.GOOS && goarch == runtime.GOARCH { c, cancel := context.WithTimeout(ctx, 5*time.Second); defer cancel(); if out, e := exec.CommandContext(c, binPath, "--version").CombinedOutput(); e != nil || strings.TrimSpace(string(out)) == "" { return fmt.Errorf("--version failed: %v", e) } }
+		if plugExists {
+			stage := filepath.Join(filepath.Dir(plugDir), fmt.Sprintf(".%s.stage-%d", core.PluginName, os.Getpid())); _ = os.RemoveAll(stage); defer os.RemoveAll(stage); if err := stageFn(stage); err != nil { return err }
+			raw, err := os.ReadFile(filepath.Join(stage, "plugin.json")); if err != nil { return fmt.Errorf("missing plugin.json: %w", err) }
+			var m pluginManifest; if json.Unmarshal(bytes.TrimPrefix(bytes.TrimSpace(raw), []byte{0xEF, 0xBB, 0xBF}), &m) != nil || strings.TrimSpace(m.Name) == "" { return errors.New("invalid plugin.json") }
+			if err = AtomicReplaceFile(binPath, filepath.Join(stage, "bin", bn), 0o755); err != nil { return err }; if err = AtomicSwapDir(stage, plugDir); err != nil { return err }
+			if ms, _ := filepath.Glob(filepath.Join(core.DataDir(), "bin", fmt.Sprintf("%s-v*-%s-%s*", core.PluginName, goos, goarch))); len(ms) > 0 { for _, x := range ms { _ = os.Remove(x) } }
+			res.PluginUpdated, res.BinaryUpdated, res.BinaryPath = true, true, filepath.Join(plugDir, "bin", bn)
 		}
-		return nil, err
-	}
-	if info.IsDir() {
-		return &http.Response{
-			StatusCode: http.StatusNotFound,
-			Status:     "404 Not Found",
-			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader("is a directory")),
-			Request:    req,
-		}, nil
-	}
-	f, err := os.Open(localPath)
-	if err != nil {
-		return nil, err
-	}
-	hdr := make(http.Header)
-	if strings.HasSuffix(strings.ToLower(localPath), ".json") {
-		hdr.Set("Content-Type", "application/json")
-	} else {
-		hdr.Set("Content-Type", "application/octet-stream")
-	}
-	return &http.Response{
-		StatusCode:    http.StatusOK,
-		Status:        "200 OK",
-		Header:        hdr,
-		ContentLength: info.Size(),
-		Body:          f,
-		Request:       req,
-	}, nil
-}
-
-func fileURLToPath(u *url.URL) (string, error) {
-	if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
-		return "", fmt.Errorf("unsupported file URL host %q", u.Host)
-	}
-	p := u.Path
-	if strings.ContainsRune(p, 0) {
-		return "", errors.New("file URL contains NUL byte")
-	}
-	// On Windows, file:///C:/foo has leading slash before drive letter.
-	if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
-		p = p[1:]
-	}
-	return filepath.FromSlash(p), nil
-}
-
-func isFileURL(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	return err == nil && strings.EqualFold(u.Scheme, "file")
-}
-
-func (e *runtimeEnv) newRequest(ctx context.Context, rawURL string, isAPI bool) (*http.Request, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", fmt.Sprintf("%s/%s", core.PluginName, e.currentVer))
-	if isAPI {
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	}
-	if e.token != "" {
-		if _, ok := e.allowedAuth[strings.ToLower(req.URL.Host)]; ok {
-			req.Header.Set("Authorization", "Bearer "+e.token)
+		if standalone != "" {
+			if !plugExists { ext := ""; if goos == "windows" { ext = ".exe" }; cached := filepath.Join(core.DataDir(), "bin", fmt.Sprintf("%s-v%s-%s-%s%s", core.PluginName, tv, goos, goarch, ext)); if err := AtomicReplaceFile(binPath, cached, 0o755); err != nil { return err }; res.CachedBinaryPath = cached }
+			if err := AtomicReplaceFile(binPath, standalone, 0o755); err != nil { return err }; res.StandaloneBinaryPath, res.BinaryUpdated = standalone, true; if res.BinaryPath == "" { res.BinaryPath = standalone }
 		}
-	}
-	return req, nil
-}
-
-func (e *runtimeEnv) getBytes(ctx context.Context, rawURL string, maxBytes int64, isAPI bool) ([]byte, int, error) {
-	req, err := e.newRequest(ctx, rawURL, isAPI)
-	if err != nil {
-		return nil, 0, err
-	}
-	resp, err := e.client.Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
-		return nil, resp.StatusCode, err
-	}
-	if int64(len(body)) > maxBytes {
-		return nil, resp.StatusCode, fmt.Errorf("response from %s exceeds %d byte limit", rawURL, maxBytes)
-	}
-	if resp.StatusCode != http.StatusOK {
-		snippet := strings.TrimSpace(string(body))
-		if len(snippet) > 256 {
-			snippet = snippet[:256] + "..."
-		}
-		return body, resp.StatusCode, &httpStatusError{
-			URL:        rawURL,
-			StatusCode: resp.StatusCode,
-			Status:     resp.Status,
-			Body:       snippet,
-		}
-	}
-	return body, resp.StatusCode, nil
-}
-
-func (e *runtimeEnv) downloadToFile(ctx context.Context, rawURL, destPath string, maxBytes int64) error {
-	req, err := e.newRequest(ctx, rawURL, false)
-	if err != nil {
-		return err
-	}
-	resp, err := e.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("download %s: %w", rawURL, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return &httpStatusError{
-			URL:        rawURL,
-			StatusCode: resp.StatusCode,
-			Status:     resp.Status,
-			Body:       strings.TrimSpace(string(snippet)),
-		}
-	}
-	if resp.ContentLength > maxBytes {
-		return fmt.Errorf("download %s exceeds %d byte size limit (%d bytes)", rawURL, maxBytes, resp.ContentLength)
-	}
-
-	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	n, err := io.Copy(f, io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
-		_ = f.Close()
-		_ = os.Remove(destPath)
-		return fmt.Errorf("read %s: %w", rawURL, err)
-	}
-	if n > maxBytes {
-		_ = f.Close()
-		_ = os.Remove(destPath)
-		return fmt.Errorf("download %s exceeds %d byte size limit", rawURL, maxBytes)
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return nil
-}
-
-func (e *runtimeEnv) resolveRelease(ctx context.Context, opts Options) (*githubRelease, bool, bool, error) {
-	// Pinned release mode: --version <ver>.
-	if strings.TrimSpace(opts.Version) != "" {
-		ver, err := ParseSemVer(opts.Version)
-		if err != nil {
-			return nil, false, false, fmt.Errorf("invalid --version %q: %w", opts.Version, err)
-		}
-		tag := "v" + ver.String()
-
-		// Offline shortcut: if AGY_HUD_RELEASE_BASE_URL is a local file:// URL and no GitHub API mock was provided,
-		// avoid hitting real api.github.com for a pinned local version.
-		if isFileURL(e.releaseBaseURL) && !isFileURL(e.apiBase) && e.opts.HTTPTransport == nil &&
-			strings.TrimSpace(e.opts.GitHubAPIBase) == "" && strings.TrimSpace(os.Getenv("AGY_HUD_GITHUB_API_URL")) == "" {
-			return &githubRelease{
-				TagName: tag,
-				HTMLURL: fmt.Sprintf("%s/%s/releases/tag/%s", e.webBase, e.repo, tag),
-			}, false, false, nil
-		}
-
-		rel, statusCode, err := e.fetchReleaseJSON(ctx, fmt.Sprintf("/repos/%s/releases/tags/%s", e.repo, tag))
-		if err == nil {
-			if strings.TrimSpace(rel.TagName) == "" {
-				rel.TagName = tag
-			}
-			return rel, false, false, nil
-		}
-		if isRateLimitStatus(statusCode) {
-			// API rate-limited: synthesize release metadata and download directly from release base URL.
-			return &githubRelease{
-				TagName: tag,
-				HTMLURL: fmt.Sprintf("%s/%s/releases/tag/%s", e.webBase, e.repo, tag),
-			}, true, false, nil
-		}
-		if statusCode == http.StatusNotFound {
-			return nil, false, false, fmt.Errorf("release %s not found in %s", tag, e.repo)
-		}
-		return nil, false, false, fmt.Errorf("resolve release %s: %w", tag, err)
-	}
-
-	// Latest release mode.
-	rel, statusCode, err := e.fetchReleaseJSON(ctx, fmt.Sprintf("/repos/%s/releases/latest", e.repo))
-	if err == nil {
-		if strings.TrimSpace(rel.TagName) == "" {
-			return nil, false, false, errors.New("GitHub release metadata missing tag_name")
-		}
-		return rel, false, false, nil
-	}
-	if statusCode == http.StatusNotFound {
-		return nil, false, true, nil
-	}
-	if isRateLimitStatus(statusCode) {
-		tag, htmlURL, noRel, fbErr := e.resolveLatestViaRedirect(ctx)
-		if fbErr != nil {
-			return nil, true, false, fmt.Errorf("GitHub API rate-limited (HTTP %d) and redirect fallback failed: %w", statusCode, fbErr)
-		}
-		if noRel {
-			return nil, true, true, nil
-		}
-		return &githubRelease{
-			TagName: tag,
-			HTMLURL: htmlURL,
-		}, true, false, nil
-	}
-	return nil, false, false, fmt.Errorf("query latest release: %w", err)
-}
-
-func (e *runtimeEnv) fetchReleaseJSON(ctx context.Context, apiPath string) (*githubRelease, int, error) {
-	candidates := []string{e.apiBase + apiPath}
-
-	// Support file:// mocks pointing either at a directory mirroring GitHub API paths
-	// (with or without .json extension) or directly at a single JSON file.
-	if isFileURL(e.apiBase) {
-		if u, err := url.Parse(e.apiBase); err == nil {
-			if local, pErr := fileURLToPath(u); pErr == nil {
-				if info, sErr := os.Stat(local); sErr == nil && info.Mode().IsRegular() {
-					candidates = []string{e.apiBase}
-				} else {
-					candidates = append(candidates, e.apiBase+apiPath+".json")
-				}
-			}
-		}
-	}
-
-	var lastStatus int
-	var lastErr error
-	for _, u := range candidates {
-		body, code, err := e.getBytes(ctx, u, maxAPIBodyBytes, true)
-		if err != nil {
-			lastStatus = code
-			lastErr = err
-			if code == http.StatusNotFound {
-				continue
-			}
-			return nil, code, err
-		}
-		var rel githubRelease
-		if jErr := json.Unmarshal(body, &rel); jErr != nil {
-			return nil, http.StatusOK, fmt.Errorf("parse release JSON from %s: %w", u, jErr)
-		}
-		return &rel, http.StatusOK, nil
-	}
-	return nil, lastStatus, lastErr
-}
-
-func (e *runtimeEnv) resolveLatestViaRedirect(ctx context.Context) (tag string, htmlURL string, noReleases bool, err error) {
-	probeURL := fmt.Sprintf("%s/%s/releases/latest", e.webBase, e.repo)
-	req, err := e.newRequest(ctx, probeURL, false)
-	if err != nil {
-		return "", "", false, err
-	}
-	resp, err := e.noRedirClient.Do(req)
-	if err != nil {
-		return "", "", false, err
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-
-	if resp.StatusCode == http.StatusNotFound {
-		return "", "", true, nil
-	}
-	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
-		return "", "", false, fmt.Errorf("expected redirect from %s, got HTTP %d", probeURL, resp.StatusCode)
-	}
-	loc := strings.TrimSpace(resp.Header.Get("Location"))
-	if loc == "" {
-		return "", "", false, fmt.Errorf("redirect response from %s missing Location header", probeURL)
-	}
-
-	parsedLoc, err := resp.Request.URL.Parse(loc)
-	if err != nil {
-		return "", "", false, fmt.Errorf("parse redirect Location %q: %w", loc, err)
-	}
-	const marker = "/releases/tag/"
-	idx := strings.Index(parsedLoc.Path, marker)
-	if idx < 0 {
-		// GitHub redirects /releases/latest -> /releases when a repository has no releases yet.
-		if strings.HasSuffix(strings.TrimRight(parsedLoc.Path, "/"), "/releases") {
-			return "", "", true, nil
-		}
-		return "", "", false, fmt.Errorf("redirect Location %q does not contain %s", loc, marker)
-	}
-	rawTag := strings.Trim(parsedLoc.Path[idx+len(marker):], "/")
-	if slash := strings.IndexByte(rawTag, '/'); slash >= 0 {
-		rawTag = rawTag[:slash]
-	}
-	if unesc, uErr := url.PathUnescape(rawTag); uErr == nil {
-		rawTag = unesc
-	}
-	if rawTag == "" {
-		return "", "", false, fmt.Errorf("empty tag in redirect Location %q", loc)
-	}
-	return rawTag, parsedLoc.String(), false, nil
-}
-
-func (e *runtimeEnv) fetchMainPluginVersion(ctx context.Context) (string, error) {
-	// 1. If a local file:// main tarball is configured, read plugin.json straight from it without network I/O.
-	if isFileURL(e.mainTarballURL) {
-		if u, err := url.Parse(e.mainTarballURL); err == nil {
-			if localPath, pErr := fileURLToPath(u); pErr == nil {
-				if raw, rErr := ReadPluginJSONFromTarGz(localPath); rErr == nil {
-					if v := parsePluginManifestVersionBytes(raw); v != "" {
-						return v, nil
-					}
-				}
-			}
-		}
-	}
-
-	// 2. If API base is a local file:// directory, check local raw plugin.json candidates before hitting network.
-	if isFileURL(e.apiBase) && strings.TrimSpace(e.opts.GitHubRawBase) == "" {
-		if u, err := url.Parse(e.apiBase); err == nil {
-			if baseLocal, pErr := fileURLToPath(u); pErr == nil {
-				if info, sErr := os.Stat(baseLocal); sErr == nil && info.IsDir() {
-					for _, relPath := range []string{
-						filepath.Join(baseLocal, "raw", filepath.FromSlash(e.repo), "main", "plugin.json"),
-						filepath.Join(baseLocal, "plugin.json"),
-					} {
-						if v := readPluginManifestVersion(relPath); v != "" {
-							return v, nil
-						}
-					}
-					return "", os.ErrNotExist
-				}
-			}
-		}
-	}
-
-	rawURL := fmt.Sprintf("%s/%s/main/plugin.json", e.rawBase, e.repo)
-	body, _, err := e.getBytes(ctx, rawURL, maxAPIBodyBytes, false)
-	if err != nil {
-		return "", err
-	}
-	ver := parsePluginManifestVersionBytes(body)
-	if ver == "" {
-		return "", fmt.Errorf("plugin.json at %s missing version field", rawURL)
-	}
-	return ver, nil
-}
-
-func (e *runtimeEnv) checkMain(ctx context.Context, res *Result, now time.Time) (*Result, error) {
-	res.Method = "check"
-	mainVer, err := e.fetchMainPluginVersion(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("check main branch plugin.json: %w", err)
-	}
-	res.TargetVersion = mainVer
-	res.LatestVersion = mainVer
-	res.ReleaseURL = fmt.Sprintf("%s/%s/tree/main", e.webBase, e.repo)
-
-	needs, binOut, plugOut, nErr := NeedsUpdate(e.currentVer, e.pluginVer, mainVer)
-	if nErr == nil {
-		res.UpdateAvailable = needs
-		res.UpToDate = !needs
-	}
-	if res.UpdateAvailable {
-		res.Message = fmt.Sprintf("main branch has v%s (%s); run 'antigravity-hud update --main' to update", mainVer, formatDriftDetail(e.currentVer, e.pluginVer, binOut, plugOut))
-	} else {
-		res.Message = fmt.Sprintf("main branch is at v%s (installed v%s); run 'antigravity-hud update --main' to pull latest main commits", mainVer, e.currentVer)
-	}
-	e.persistCache(res, now, e.currentVer, e.pluginVer)
-	return res, nil
-}
-
-func (e *runtimeEnv) checkMainNoReleases(ctx context.Context, res *Result, now time.Time) (*Result, error) {
-	res.Method = "check"
-	res.ReleaseURL = fmt.Sprintf("%s/%s/tree/main", e.webBase, e.repo)
-
-	mainVer, err := e.fetchMainPluginVersion(ctx)
-	if err == nil && mainVer != "" {
-		res.TargetVersion = mainVer
-		res.LatestVersion = mainVer
-		if needs, _, _, nErr := NeedsUpdate(e.currentVer, e.pluginVer, mainVer); nErr == nil {
-			res.UpdateAvailable = needs
-			res.UpToDate = !needs
-		}
-		res.Message = fmt.Sprintf("no published GitHub releases yet for %s (main branch is v%s); run 'antigravity-hud update --main' to update from main", e.repo, mainVer)
-	} else {
-		res.UpToDate = false
-		res.Message = fmt.Sprintf("no published GitHub releases yet for %s; run 'antigravity-hud update --main' to update from main", e.repo)
-	}
-	e.persistCache(res, now, e.currentVer, e.pluginVer)
-	return res, nil
-}
-
-func (e *runtimeEnv) assetURL(rel *githubRelease, filename string) string {
-	if e.releaseBaseURL != "" {
-		return e.releaseBaseURL + "/" + filename
-	}
-	if rel != nil {
-		for _, a := range rel.Assets {
-			if a.Name == filename && strings.TrimSpace(a.BrowserDownloadURL) != "" {
-				return strings.TrimSpace(a.BrowserDownloadURL)
-			}
-		}
-	}
-	tag := ""
-	if rel != nil {
-		tag = rel.TagName
-	}
-	if tag == "" {
-		tag = "v" + e.currentVer
-	}
-	return fmt.Sprintf("%s/%s/releases/download/%s/%s", e.webBase, e.repo, tag, filename)
-}
-
-func (e *runtimeEnv) runReleaseUpdate(ctx context.Context, opts Options, rel *githubRelease, res *Result, now time.Time) (*Result, error) {
-	targetVer := res.TargetVersion
-	binName := binaryFilenameFor(e.goos)
-	binArchive := binaryArchiveNameFor(targetVer, e.goos, e.goarch)
-	res.Method = "release"
-	res.BinaryArchive = binArchive
-
-	// Check target installation locations up front before downloading large archives.
-	standaloneExe, skipReason := e.resolveStandaloneTarget(opts)
-	if !e.pluginExists && standaloneExe == "" {
-		if skipReason != "" {
-			return nil, fmt.Errorf("cannot update: no installed plugin at %s and %s", e.pluginDir, skipReason)
-		}
-		return nil, fmt.Errorf("cannot update: no installed plugin at %s and no replaceable executable found", e.pluginDir)
-	}
-
-	// 1. Download and parse checksums.txt.
-	checksumsURL := e.assetURL(rel, ChecksumsFilename)
-	checksumsRaw, _, err := e.getBytes(ctx, checksumsURL, MaxChecksumBytes, false)
-	if err != nil {
-		return nil, fmt.Errorf("download %s: %w", ChecksumsFilename, err)
-	}
-	checksums, err := ParseChecksums(checksumsRaw)
-	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", ChecksumsFilename, err)
-	}
-
-	expectedBinSHA, ok := checksums[binArchive]
-	if !ok {
-		return nil, fmt.Errorf("%s does not contain SHA-256 checksum for %s", ChecksumsFilename, binArchive)
-	}
-	var expectedPluginSHA string
-	if e.pluginExists {
-		expectedPluginSHA, ok = checksums[PluginArchiveName]
-		if !ok {
-			return nil, fmt.Errorf("%s does not contain SHA-256 checksum for %s", ChecksumsFilename, PluginArchiveName)
-		}
-	}
-
-	workDir, err := os.MkdirTemp("", "antigravity-hud-update-*")
-	if err != nil {
-		return nil, fmt.Errorf("create temp workspace: %w", err)
-	}
-	defer os.RemoveAll(workDir)
-
-	// 2. Download binary archive & verify SHA-256 BEFORE extraction.
-	binArchivePath := filepath.Join(workDir, binArchive)
-	if err := e.downloadToFile(ctx, e.assetURL(rel, binArchive), binArchivePath, MaxArchiveBytes); err != nil {
-		return nil, fmt.Errorf("download %s: %w", binArchive, err)
-	}
-	actualBinSHA, err := VerifyFileSHA256(binArchivePath, expectedBinSHA)
-	if err != nil {
-		return nil, fmt.Errorf("verify %s: %w", binArchive, err)
-	}
-	res.BinarySHA256 = actualBinSHA
-
-	// 3. Extract binary (0755) & run `--version` sanity check on Unix.
-	extractedBin := filepath.Join(workDir, "extracted", binName)
-	if e.goos == "windows" {
-		err = ExtractBinaryFromZip(binArchivePath, extractedBin, binName)
-	} else {
-		err = ExtractBinaryFromTarGz(binArchivePath, extractedBin, binName)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("extract %s: %w", binArchive, err)
-	}
-	if err := e.sanityCheckBinary(ctx, extractedBin); err != nil {
-		return nil, err
-	}
-
-	cachedBinPath := cachedBinaryPathFor(targetVer, e.goos, e.goarch)
-
-	// 4. If plugin directory exists, download & SHA-256-verify plugin zip, stage into sibling dir,
-	//    install native binary into stageDir/bin/antigravity-hud + cached path, and atomically swap.
-	if e.pluginExists {
-		res.PluginArchive = PluginArchiveName
-		pluginZipPath := filepath.Join(workDir, PluginArchiveName)
-		if err := e.downloadToFile(ctx, e.assetURL(rel, PluginArchiveName), pluginZipPath, MaxArchiveBytes); err != nil {
-			return nil, fmt.Errorf("download %s: %w", PluginArchiveName, err)
-		}
-		actualPluginSHA, err := VerifyFileSHA256(pluginZipPath, expectedPluginSHA)
-		if err != nil {
-			return nil, fmt.Errorf("verify %s: %w", PluginArchiveName, err)
-		}
-		res.PluginSHA256 = actualPluginSHA
-
-		pluginsDir := filepath.Dir(e.pluginDir)
-		stageDir := filepath.Join(pluginsDir, fmt.Sprintf(".%s.stage-%d", core.PluginName, os.Getpid()))
-		_ = os.RemoveAll(stageDir)
-		defer os.RemoveAll(stageDir)
-
-		if err := ExtractZipStrict(pluginZipPath, stageDir); err != nil {
-			return nil, fmt.Errorf("extract %s: %w", PluginArchiveName, err)
-		}
-		if err := validateStagedPluginDir(stageDir); err != nil {
-			return nil, err
-		}
-
-		stageBin := filepath.Join(stageDir, "bin", binName)
-		if err := AtomicReplaceFile(extractedBin, stageBin, 0o755); err != nil {
-			return nil, fmt.Errorf("install native binary into staged plugin: %w", err)
-		}
-		if err := AtomicReplaceFile(extractedBin, cachedBinPath, 0o755); err != nil {
-			return nil, fmt.Errorf("cache native binary at %s: %w", cachedBinPath, err)
-		}
-		res.CachedBinaryPath = cachedBinPath
-
-		if err := AtomicSwapDir(stageDir, e.pluginDir); err != nil {
-			return nil, fmt.Errorf("atomic plugin directory swap failed: %w", err)
-		}
-		res.PluginUpdated = true
-		res.BinaryPath = filepath.Join(e.pluginDir, "bin", binName)
-		res.BinaryUpdated = true
-	}
-
-	// 5. Atomically replace standalone executable if applicable.
-	if standaloneExe != "" {
-		if res.CachedBinaryPath == "" {
-			if err := AtomicReplaceFile(extractedBin, cachedBinPath, 0o755); err != nil {
-				return nil, fmt.Errorf("cache native binary at %s: %w", cachedBinPath, err)
-			}
-			res.CachedBinaryPath = cachedBinPath
-		}
-		if err := AtomicReplaceFile(extractedBin, standaloneExe, 0o755); err != nil {
-			return nil, fmt.Errorf("replace standalone binary %s: %w", standaloneExe, err)
-		}
-		res.StandaloneBinaryPath = standaloneExe
-		res.BinaryUpdated = true
-		if res.BinaryPath == "" {
-			res.BinaryPath = standaloneExe
-		}
-	}
-
-	res.SHA256Verified = true
-	res.Updated = true
-	res.UpToDate = false
-	effFrom := EffectiveInstalledVersion(e.currentVer, e.pluginVer)
-	if effFrom == targetVer {
-		res.Message = fmt.Sprintf("Reinstalled %s v%s (SHA-256 verified)", core.PluginName, targetVer)
-	} else {
-		res.Message = fmt.Sprintf("Updated %s from v%s to v%s (SHA-256 verified)", core.PluginName, effFrom, targetVer)
-	}
-
-	newPluginVer := e.pluginVer
-	if res.PluginUpdated {
-		newPluginVer = targetVer
-	}
-	e.persistCache(res, now, targetVer, newPluginVer)
-	return res, nil
-}
-
-func (e *runtimeEnv) runMainUpdate(ctx context.Context, opts Options, res *Result, now time.Time) (*Result, error) {
-	res.Source = "main"
-	res.ReleaseURL = fmt.Sprintf("%s/%s/tree/main", e.webBase, e.repo)
-
-	standaloneExe, skipReason := e.resolveStandaloneTarget(opts)
-	if !e.pluginExists && standaloneExe == "" {
-		if skipReason != "" {
-			return nil, fmt.Errorf("cannot update from main: no installed plugin at %s and %s", e.pluginDir, skipReason)
-		}
-		return nil, fmt.Errorf("cannot update from main: no installed plugin at %s and no replaceable executable found", e.pluginDir)
-	}
-
-	// Path A: Use `agy plugin install https://github.com/<repo>` when updating installed plugin,
-	// `agy` is available, and no custom main tarball URL is configured.
-	// Auto-discovered host `agy` is skipped during injected-transport or file:// mock runs
-	// unless opts.AgyPath is explicitly supplied by the caller/test.
-	canUseAgy := e.pluginExists &&
-		e.mainTarballURL == "" &&
-		!opts.DisableAgyCLI &&
-		(strings.TrimSpace(opts.AgyPath) != "" || (opts.HTTPTransport == nil && !isFileURL(e.apiBase)))
-	if canUseAgy {
-		if agyBin := e.findAgyBinary(); agyBin != "" {
-			if ok, err := e.tryUpdateViaAgyPluginInstall(ctx, agyBin, standaloneExe, res, now); ok && err == nil {
-				return res, nil
-			}
-			// If `agy plugin install` fails (e.g., already installed / network quirk),
-			// fall through to the pure-Go main tarball build + atomic swap flow.
-		}
-	}
-
-	// Path B: Download main.tar.gz, compile pure-Go binary with -ldflags Version injection,
-	// and atomically swap plugin dir / standalone binary + cached binary.
-	return e.runMainTarballUpdate(ctx, standaloneExe, res, now)
-}
-
-func (e *runtimeEnv) tryUpdateViaAgyPluginInstall(ctx context.Context, agyBin, standaloneExe string, res *Result, now time.Time) (bool, error) {
-	repoURL := fmt.Sprintf("%s/%s", e.webBase, e.repo)
-	cmd := exec.CommandContext(ctx, agyBin, "plugin", "install", repoURL)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return false, fmt.Errorf("agy plugin install failed: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-
-	targetVer := readPluginManifestVersion(filepath.Join(e.pluginDir, "plugin.json"))
-	if targetVer == "" {
-		targetVer = e.currentVer
-	}
-
-	res.Method = "agy-plugin"
-	res.TargetVersion = targetVer
-	res.LatestVersion = targetVer
-	res.PluginUpdated = true
-	res.PluginDir = e.pluginDir
-
-	binName := binaryFilenameFor(e.goos)
-	cachedBinPath := cachedBinaryPathFor(targetVer, e.goos, e.goarch)
-
-	// Hydrate a native binary immediately if Go toolchain & Go sources are present in pluginDir.
-	if goBin, gErr := exec.LookPath("go"); gErr == nil && fileExistsRegular(filepath.Join(e.pluginDir, "go.mod")) {
-		workDir, wErr := os.MkdirTemp("", "antigravity-hud-main-build-*")
-		if wErr == nil {
-			defer os.RemoveAll(workDir)
-			builtBin := filepath.Join(workDir, binName)
-			if bErr := e.compileBinaryFromSource(ctx, goBin, e.pluginDir, builtBin, targetVer); bErr == nil {
-				if sErr := e.sanityCheckBinary(ctx, builtBin); sErr == nil {
-					if cErr := AtomicReplaceFile(builtBin, cachedBinPath, 0o755); cErr == nil {
-						res.CachedBinaryPath = cachedBinPath
-					}
-					pluginBin := filepath.Join(e.pluginDir, "bin", binName)
-					if pErr := AtomicReplaceFile(builtBin, pluginBin, 0o755); pErr == nil {
-						res.BinaryPath = pluginBin
-						res.BinaryUpdated = true
-					}
-					if standaloneExe != "" {
-						if rErr := AtomicReplaceFile(builtBin, standaloneExe, 0o755); rErr == nil {
-							res.StandaloneBinaryPath = standaloneExe
-							res.BinaryUpdated = true
-						}
-					}
-				}
-			}
-		}
-	}
-
-	res.Updated = true
-	res.UpToDate = false
-	res.Message = fmt.Sprintf("Updated %s from %s main branch via agy plugin install (v%s)", core.PluginName, e.repo, targetVer)
-	e.persistCache(res, now, targetVer, targetVer)
-	return true, nil
-}
-
-func (e *runtimeEnv) runMainTarballUpdate(ctx context.Context, standaloneExe string, res *Result, now time.Time) (*Result, error) {
-	goBin, err := exec.LookPath("go")
-	if err != nil || goBin == "" {
-		return nil, errors.New("Go toolchain ('go') not found on PATH; required to build from main branch tarball")
-	}
-
-	tarballURL := e.mainTarballURL
-	if tarballURL == "" {
-		tarballURL = fmt.Sprintf("%s/%s/archive/refs/heads/main.tar.gz", e.webBase, e.repo)
-	}
-
-	workDir, err := os.MkdirTemp("", "antigravity-hud-main-*")
-	if err != nil {
-		return nil, fmt.Errorf("create temp workspace: %w", err)
-	}
-	defer os.RemoveAll(workDir)
-
-	tarballPath := filepath.Join(workDir, "main.tar.gz")
-	if err := e.downloadToFile(ctx, tarballURL, tarballPath, MaxArchiveBytes); err != nil {
-		return nil, fmt.Errorf("download main tarball from %s: %w", tarballURL, err)
-	}
-
-	srcRoot, err := ExtractSourceTarGzStrict(tarballPath, filepath.Join(workDir, "src"))
-	if err != nil {
-		return nil, fmt.Errorf("extract main tarball: %w", err)
-	}
-	if !fileExistsRegular(filepath.Join(srcRoot, "go.mod")) {
-		return nil, fmt.Errorf("main tarball missing go.mod at %s", srcRoot)
-	}
-
-	targetVer := readPluginManifestVersion(filepath.Join(srcRoot, "plugin.json"))
-	if targetVer == "" {
-		targetVer = e.currentVer
-	}
-	if targetVer == "" {
-		targetVer = "0.1.0"
-	}
-
-	binName := binaryFilenameFor(e.goos)
-	builtBin := filepath.Join(workDir, "built", binName)
-	if err := os.MkdirAll(filepath.Dir(builtBin), 0o755); err != nil {
-		return nil, err
-	}
-	if err := e.compileBinaryFromSource(ctx, goBin, srcRoot, builtBin, targetVer); err != nil {
-		return nil, err
-	}
-	if err := e.sanityCheckBinary(ctx, builtBin); err != nil {
-		return nil, err
-	}
-
-	cachedBinPath := cachedBinaryPathFor(targetVer, e.goos, e.goarch)
-	if err := AtomicReplaceFile(builtBin, cachedBinPath, 0o755); err != nil {
-		return nil, fmt.Errorf("cache compiled binary at %s: %w", cachedBinPath, err)
-	}
-	res.CachedBinaryPath = cachedBinPath
-
-	if e.pluginExists {
-		if !fileExistsRegular(filepath.Join(srcRoot, "plugin.json")) {
-			return nil, fmt.Errorf("main tarball missing plugin.json")
-		}
-		pluginsDir := filepath.Dir(e.pluginDir)
-		stageDir := filepath.Join(pluginsDir, fmt.Sprintf(".%s.stage-%d", core.PluginName, os.Getpid()))
-		_ = os.RemoveAll(stageDir)
-		defer os.RemoveAll(stageDir)
-
-		if err := CopyDirTree(srcRoot, stageDir); err != nil {
-			return nil, fmt.Errorf("stage plugin directory from main tarball: %w", err)
-		}
-		if err := validateStagedPluginDir(stageDir); err != nil {
-			return nil, err
-		}
-		stageBin := filepath.Join(stageDir, "bin", binName)
-		if err := AtomicReplaceFile(builtBin, stageBin, 0o755); err != nil {
-			return nil, fmt.Errorf("install compiled binary into staged plugin: %w", err)
-		}
-		if err := AtomicSwapDir(stageDir, e.pluginDir); err != nil {
-			return nil, fmt.Errorf("atomic plugin directory swap failed: %w", err)
-		}
-		res.PluginUpdated = true
-		res.BinaryPath = filepath.Join(e.pluginDir, "bin", binName)
-		res.BinaryUpdated = true
-	}
-
-	if standaloneExe != "" {
-		if err := AtomicReplaceFile(builtBin, standaloneExe, 0o755); err != nil {
-			return nil, fmt.Errorf("replace standalone binary %s: %w", standaloneExe, err)
-		}
-		res.StandaloneBinaryPath = standaloneExe
-		res.BinaryUpdated = true
-		if res.BinaryPath == "" {
-			res.BinaryPath = standaloneExe
-		}
-	}
-
-	res.Method = "main-tarball"
-	res.TargetVersion = targetVer
-	res.LatestVersion = targetVer
-	res.Updated = true
-	res.UpToDate = false
-	if res.FallbackToMain {
-		res.Message = fmt.Sprintf("No published releases yet; updated %s from main branch (v%s)", core.PluginName, targetVer)
-	} else {
-		res.Message = fmt.Sprintf("Updated %s from main branch tarball (v%s)", core.PluginName, targetVer)
-	}
-
-	newPluginVer := e.pluginVer
-	if res.PluginUpdated {
-		newPluginVer = targetVer
-	}
-	e.persistCache(res, now, targetVer, newPluginVer)
-	return res, nil
-}
-
-func (e *runtimeEnv) compileBinaryFromSource(ctx context.Context, goBin, srcDir, outBin, version string) error {
-	cleanVer := sanitizeLDFlagVersion(version)
-	ldflags := fmt.Sprintf("-s -w -X github.com/redpeak5421/antigravity-hud/internal/core.Version=%s", cleanVer)
-	cmd := exec.CommandContext(ctx, goBin,
-		"build",
-		"-buildvcs=false",
-		"-trimpath",
-		"-ldflags="+ldflags,
-		"-o", outBin,
-		"./cmd/antigravity-hud",
-	)
-	cmd.Dir = srcDir
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+e.goos, "GOARCH="+e.goarch)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if len(msg) > 512 {
-			msg = msg[:512] + "..."
-		}
-		return fmt.Errorf("go build from main failed: %w (%s)", err, msg)
-	}
-	return os.Chmod(outBin, 0o755)
-}
-
-func sanitizeLDFlagVersion(v string) string {
-	v = NormalizeVersion(v)
-	if v == "" {
-		return "0.1.0"
-	}
-	for i := 0; i < len(v); i++ {
-		c := v[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '-' || c == '+') {
-			return "0.1.0"
-		}
-	}
-	return v
-}
-
-func (e *runtimeEnv) sanityCheckBinary(ctx context.Context, binPath string) error {
-	// Skip executing cross-compiled binaries or Windows executables on Unix.
-	if e.goos == "windows" || e.goos != runtime.GOOS || e.goarch != runtime.GOARCH {
 		return nil
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(checkCtx, binPath, "--version")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("extracted binary failed --version sanity check: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	if strings.TrimSpace(string(out)) == "" {
-		return errors.New("extracted binary produced empty --version output")
-	}
-	return nil
-}
-
-func (e *runtimeEnv) resolveStandaloneTarget(opts Options) (target string, skipReason string) {
-	exe := strings.TrimSpace(opts.ExecutablePath)
-	if exe == "" {
-		var err error
-		exe, err = os.Executable()
-		if err != nil || strings.TrimSpace(exe) == "" {
-			return "", "unable to determine current executable path"
+	doMain := func(noRel bool) (*Result, error) {
+		res.Source, res.ReleaseURL = "main", fmt.Sprintf("%s/%s/tree/main", web, repo)
+		if opts.CheckOnly {
+			res.Method = "check"; mv := ""
+			if p, ok := filePathFromURL(mainTB); ok { if b, e := ReadPluginJSONFromTarGz(p); e == nil { mv = parseManifestVer(b) } }
+			if mv == "" { if p, ok := filePathFromURL(api); ok && opts.GitHubRawBase == "" { for _, r := range []string{filepath.Join(p, "raw", filepath.FromSlash(repo), "main", "plugin.json"), filepath.Join(p, "plugin.json")} { if mv = readManifestVer(r); mv != "" { break } } } else if b, _, e := fetchOK(fmt.Sprintf("%s/%s/main/plugin.json", raw, repo), false, maxAPIBodyBytes, ""); e == nil { mv = parseManifestVer(b) } else if !noRel { return nil, e } }
+			if mv != "" { res.TargetVersion, res.LatestVersion = mv, mv; if n, _, _, ne := NeedsUpdate(curVer, plugVer, mv); ne == nil { res.UpdateAvailable, res.UpToDate = n, !n } }
+			res.Message = fmt.Sprintf("main v%s (run 'antigravity-hud update --main')", mv); if noRel { res.Message = fmt.Sprintf("no published releases for %s; run 'antigravity-hud update --main'", repo) }; saveCache(curVer, plugVer); return res, nil
 		}
-	}
-	clean := filepath.Clean(exe)
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil && resolved != "" {
-		clean = filepath.Clean(resolved)
-	}
-	if !fileExistsRegular(clean) {
-		return "", fmt.Sprintf("executable %s does not exist", clean)
-	}
-	if isTestBinaryPath(clean) {
-		return "", "current process is a go test binary"
-	}
-	if e.pluginExists && isPathWithinDir(clean, e.pluginDir) {
-		// Covered atomically by the plugin directory swap.
-		return "", ""
-	}
-	if isPathWithinDir(clean, filepath.Join(core.DataDir(), "bin")) {
-		// Never overwrite a versioned cache binary like antigravity-hud-v0.1.0-darwin-arm64 in place.
-		return "", ""
-	}
-	if !opts.Force && isInsideGitCheckout(clean) {
-		return "", fmt.Sprintf("executable %s is inside a git checkout (pass --force to replace it)", clean)
-	}
-	return clean, ""
-}
-
-func (e *runtimeEnv) findAgyBinary() string {
-	if p := strings.TrimSpace(e.opts.AgyPath); p != "" {
-		if fileExistsRegular(p) {
-			return p
+		standalone, skip := standaloneTarget(); if !plugExists && standalone == "" { return nil, fmt.Errorf("cannot update: %s", skip) }; _, apiF := filePathFromURL(api)
+		if plugExists && mainTB == "" && !opts.DisableAgyCLI && (opts.AgyPath != "" || (opts.Fetcher == nil && !apiF)) {
+			agy := opts.AgyPath; if agy == "" { for _, c := range []string{core.ExpandHome(strings.TrimSpace(os.Getenv("ANTIGRAVITY_AGENTAPI_EXE"))), filepath.Join(core.HomeDir(), ".local", "bin", "agy"), "/opt/homebrew/bin/agy", "/usr/local/bin/agy"} { if c != "" && isReg(c) { agy = c; break } }; if agy == "" { agy, _ = exec.LookPath("agy") } }
+			if agy != "" && isReg(agy) && exec.CommandContext(ctx, agy, "plugin", "install", fmt.Sprintf("%s/%s", web, repo)).Run() == nil {
+				tv := firstNE(readManifestVer(filepath.Join(plugDir, "plugin.json")), curVer, "0.1.0"); res.Method, res.TargetVersion, res.LatestVersion, res.PluginUpdated, res.PluginDir, res.Updated, res.Message = "agy-plugin", tv, tv, true, plugDir, true, fmt.Sprintf("Updated %s via agy plugin install (v%s)", core.PluginName, tv); saveCache(tv, tv); return res, nil
+			}
 		}
-		return ""
+		goBin, gerr := exec.LookPath("go"); if gerr != nil { return nil, errors.New("go toolchain not found") }; wd, werr := os.MkdirTemp("", "agy-main-*"); if werr != nil { return nil, werr }; defer os.RemoveAll(wd)
+		tbP := filepath.Join(wd, "main.tar.gz"); if _, _, err = fetchOK(firstNE(mainTB, fmt.Sprintf("%s/%s/archive/refs/heads/main.tar.gz", web, repo)), false, MaxArchiveBytes, tbP); err != nil { return nil, err }
+		srcRoot, serr := ExtractSourceTarGzStrict(tbP, filepath.Join(wd, "src")); if serr != nil { return nil, serr }; if !isReg(filepath.Join(srcRoot, "go.mod")) { return nil, errors.New("main tarball missing go.mod") }
+		tv, bn := firstNE(readManifestVer(filepath.Join(srcRoot, "plugin.json")), curVer, "0.1.0"), binName(goos); built := filepath.Join(wd, "built", bn); _ = os.MkdirAll(filepath.Dir(built), 0o755)
+		vf := NormalizeVersion(tv); if vf == "" || strings.ContainsAny(vf, " \t\r\n'\"$`\\;") { vf = "0.1.0" }
+		cmd := exec.CommandContext(ctx, goBin, "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w -X github.com/redpeak5421/antigravity-hud/internal/core.Version="+vf, "-o", built, "./cmd/antigravity-hud")
+		cmd.Dir, cmd.Env = srcRoot, append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch); if out, berr := cmd.CombinedOutput(); berr != nil { return nil, fmt.Errorf("go build: %w (%s)", berr, strings.TrimSpace(string(out))) }; _ = os.Chmod(built, 0o755)
+		if err = installArt(built, tv, bn, standalone, func(stage string) error {
+			if err := os.MkdirAll(stage, 0o755); err != nil { return err }
+			for _, f := range []string{"plugin.json", "hooks.json", "LICENSE"} { if sp := filepath.Join(srcRoot, f); isReg(sp) { if err := AtomicReplaceFile(sp, filepath.Join(stage, f), 0o644); err != nil { return err } } }
+			for _, d := range []string{"skills", "assets", "bin"} { if i, e := os.Stat(filepath.Join(srcRoot, d)); e == nil && i.IsDir() { if err := CopyDirTree(filepath.Join(srcRoot, d), filepath.Join(stage, d)); err != nil { return err } } }; return nil
+		}); err != nil { return nil, err }
+		res.Method, res.TargetVersion, res.LatestVersion, res.Updated, res.Message = "main-tarball", tv, tv, true, fmt.Sprintf("Updated %s from main tarball (v%s)", core.PluginName, tv); npv := plugVer; if res.PluginUpdated { npv = tv }; saveCache(tv, npv); return res, nil
 	}
-	if envExe := strings.TrimSpace(os.Getenv("ANTIGRAVITY_AGENTAPI_EXE")); envExe != "" {
-		expanded := core.ExpandHome(envExe)
-		if fileExistsRegular(expanded) {
-			return expanded
-		}
+	if opts.Main { return doMain(false) }
+	fetchRel := func(apiPath string) (*githubRelease, int, error) {
+		cs := []string{api + apiPath}; if p, ok := filePathFromURL(api); ok { if isReg(p) { cs = []string{api} } else { cs = append(cs, api+apiPath+".json") } }; var lc int; var le error
+		for _, u := range cs { b, c, err := fetchOK(u, true, maxAPIBodyBytes, ""); if err != nil { lc, le = c, err; if c == 404 { continue }; return nil, c, err }; var rel githubRelease; if je := json.Unmarshal(b, &rel); je != nil { return nil, 200, je }; return &rel, 200, nil }; return nil, lc, le
 	}
-	if p, err := exec.LookPath("agy"); err == nil && p != "" {
-		return p
-	}
-	for _, cand := range []string{
-		filepath.Join(core.HomeDir(), ".local", "bin", "agy"),
-		"/opt/homebrew/bin/agy",
-		"/usr/local/bin/agy",
-	} {
-		if fileExistsRegular(cand) {
-			return cand
-		}
-	}
-	return ""
+	var rel *githubRelease
+	if strings.TrimSpace(opts.Version) != "" {
+		ver, verr := ParseSemVer(opts.Version); if verr != nil { return nil, verr }; tag := "v" + ver.String()
+		if _, isF := filePathFromURL(relBase); isF && opts.Fetcher == nil && opts.GitHubAPIBase == "" && os.Getenv("AGY_HUD_GITHUB_API_URL") == "" { rel = &githubRelease{TagName: tag, HTMLURL: fmt.Sprintf("%s/%s/releases/tag/%s", web, repo, tag)}
+		} else if r, c, rerr := fetchRel(fmt.Sprintf("/repos/%s/releases/tags/%s", repo, tag)); rerr == nil { if r.TagName == "" { r.TagName = tag }; rel = r
+		} else if c == 403 || c == 429 { res.RateLimitFallback, rel = true, &githubRelease{TagName: tag, HTMLURL: fmt.Sprintf("%s/%s/releases/tag/%s", web, repo, tag)}
+		} else if c == 404 { return nil, fmt.Errorf("release %s not found", tag) } else { return nil, rerr }
+	} else if r, c, rerr := fetchRel(fmt.Sprintf("/repos/%s/releases/latest", repo)); rerr == nil { if strings.TrimSpace(r.TagName) == "" { return nil, errors.New("missing tag_name") }; rel = r
+	} else if c == 404 { res.NoReleasesYet, res.FallbackToMain = true, !opts.CheckOnly; return doMain(true)
+	} else if c == 403 || c == 429 {
+		res.RateLimitFallback = true; probe := fmt.Sprintf("%s/%s/releases/latest", web, repo); resp, re := fetch(probe, false, false, 4096, ""); if re != nil { return nil, re }; if resp.StatusCode == 404 { res.NoReleasesYet, res.FallbackToMain = true, !opts.CheckOnly; return doMain(true) }
+		if resp.StatusCode < 300 || resp.StatusCode >= 400 || resp.Location == "" { return nil, fmt.Errorf("bad redirect %d", resp.StatusCode) }; base, _ := url.Parse(probe); loc, pe := base.Parse(resp.Location); if pe != nil { return nil, pe }
+		if idx := strings.Index(loc.Path, "/releases/tag/"); idx >= 0 { if tag := strings.Split(strings.Trim(loc.Path[idx+14:], "/"), "/")[0]; tag != "" { if u, ue := url.PathUnescape(tag); ue == nil { tag = u }; rel = &githubRelease{TagName: tag, HTMLURL: loc.String()} } }
+		if rel == nil { if strings.HasSuffix(strings.TrimRight(loc.Path, "/"), "/releases") { res.NoReleasesYet, res.FallbackToMain = true, !opts.CheckOnly; return doMain(true) }; return nil, fmt.Errorf("redirect missing tag: %s", resp.Location) }
+	} else { return nil, rerr }
+	tv := NormalizeVersion(rel.TagName); if _, err = ParseSemVer(tv); err != nil { return nil, err }; res.Tag = rel.TagName; if !strings.HasPrefix(res.Tag, "v") { res.Tag = "v" + tv }
+	res.TargetVersion, res.LatestVersion, res.ReleaseURL = tv, tv, firstNE(rel.HTMLURL, fmt.Sprintf("%s/%s/releases/tag/%s", web, repo, res.Tag))
+	needs, _, _, err := NeedsUpdate(curVer, plugVer, tv); if err != nil { return nil, err }; res.UpdateAvailable, res.UpToDate = needs, !needs
+	if opts.CheckOnly { res.Method = "check"; if needs { res.Message = fmt.Sprintf("Update available: v%s -> v%s (run 'antigravity-hud update')", EffectiveInstalledVersion(curVer, plugVer), tv) } else { res.Message = fmt.Sprintf("%s v%s is already up to date", core.PluginName, curVer) }; saveCache(curVer, plugVer); return res, nil }
+	if !needs && !opts.Force { res.Method, res.Message = "noop", fmt.Sprintf("%s v%s is up to date or newer than v%s (pass --force)", core.PluginName, EffectiveInstalledVersion(curVer, plugVer), tv); saveCache(curVer, plugVer); return res, nil }
+	bn, binArc := binName(goos), arcName(tv, goos, goarch); res.Method, res.BinaryArchive = "release", binArc
+	asset := func(name string) string { if relBase != "" { return relBase + "/" + name }; for _, a := range rel.Assets { if a.Name == name && a.BrowserDownloadURL != "" { return a.BrowserDownloadURL } }; return fmt.Sprintf("%s/%s/releases/download/%s/%s", web, repo, firstNE(rel.TagName, res.Tag), name) }
+	standalone, skip := standaloneTarget(); if !plugExists && standalone == "" { return nil, fmt.Errorf("cannot update: %s", skip) }
+	csRaw, _, err := fetchOK(asset(ChecksumsFilename), false, MaxChecksumBytes, ""); if err != nil { return nil, err }; cs, err := ParseChecksums(csRaw); if err != nil { return nil, err }
+	expBin, ok := cs[binArc]; if !ok { return nil, fmt.Errorf("checksums missing %s", binArc) }; expPlug := ""; if plugExists { if expPlug, ok = cs[PluginArchiveName]; !ok { return nil, fmt.Errorf("checksums missing %s", PluginArchiveName) } }
+	wd, err := os.MkdirTemp("", "agy-upd-*"); if err != nil { return nil, err }; defer os.RemoveAll(wd); arcP := filepath.Join(wd, binArc); if _, _, err = fetchOK(asset(binArc), false, MaxArchiveBytes, arcP); err != nil { return nil, err }
+	if res.BinarySHA256, err = VerifyFileSHA256(arcP, expBin); err != nil { return nil, err }; extBin := filepath.Join(wd, "ext", bn); if _, err = extractArchive(arcP, extBin, bn, goos == "windows", false); err != nil { return nil, err }
+	if err = installArt(extBin, tv, bn, standalone, func(stage string) error {
+		res.PluginArchive = PluginArchiveName; pz := filepath.Join(wd, PluginArchiveName); if _, _, err := fetchOK(asset(PluginArchiveName), false, MaxArchiveBytes, pz); err != nil { return err }
+		if res.PluginSHA256, err = VerifyFileSHA256(pz, expPlug); err != nil { return err }; return ExtractZipStrict(pz, stage)
+	}); err != nil { return nil, err }
+	res.SHA256Verified, res.Updated, res.UpToDate, res.Message = true, true, false, fmt.Sprintf("Updated %s to v%s (SHA-256 verified)", core.PluginName, tv); npv := plugVer; if res.PluginUpdated { npv = tv }; saveCache(tv, npv); return res, nil
 }
-
-func (e *runtimeEnv) persistCache(res *Result, checkedAt time.Time, currentVer, pluginVer string) {
-	updateAvail := res.UpdateAvailable
-	if res.Updated {
-		updateAvail = false
-	}
-	cache := UpdateCheckCache{
-		CheckedAt:       checkedAt,
-		Repo:            res.Repo,
-		Source:          res.Source,
-		CurrentVersion:  currentVer,
-		PluginVersion:   pluginVer,
-		LatestVersion:   res.LatestVersion,
-		ReleaseURL:      res.ReleaseURL,
-		UpdateAvailable: updateAvail,
-		NoReleasesYet:   res.NoReleasesYet,
-	}
-	if err := WriteUpdateCheckCache(e.cachePath, cache); err == nil {
-		res.CachePath = e.cachePath
-	}
-}
-
-func validateStagedPluginDir(stageDir string) error {
-	manifestPath := filepath.Join(stageDir, "plugin.json")
-	raw, err := os.ReadFile(manifestPath)
-	if err != nil {
-		return fmt.Errorf("staged plugin bundle missing plugin.json: %w", err)
-	}
-	var m pluginManifest
-	if err := json.Unmarshal(bytes.TrimPrefix(bytes.TrimSpace(raw), []byte{0xEF, 0xBB, 0xBF}), &m); err != nil {
-		return fmt.Errorf("staged plugin.json is invalid JSON: %w", err)
-	}
-	if strings.TrimSpace(m.Name) == "" {
-		return errors.New("staged plugin.json missing name field")
-	}
-	return nil
-}
-
-func readPluginManifestVersion(manifestPath string) string {
-	raw, err := os.ReadFile(manifestPath)
-	if err != nil {
-		return ""
-	}
-	return parsePluginManifestVersionBytes(raw)
-}
-
-func parsePluginManifestVersionBytes(raw []byte) string {
-	var m pluginManifest
-	trimmed := bytes.TrimPrefix(bytes.TrimSpace(raw), []byte{0xEF, 0xBB, 0xBF})
-	if err := json.Unmarshal(trimmed, &m); err != nil {
-		return ""
-	}
-	return NormalizeVersion(m.Version)
-}
-
-func binaryFilenameFor(goos string) string {
-	if goos == "windows" {
-		return core.PluginName + ".exe"
-	}
-	return core.PluginName
-}
-
-func binaryArchiveNameFor(version, goos, goarch string) string {
-	ext := ".tar.gz"
-	if goos == "windows" {
-		ext = ".zip"
-	}
-	return fmt.Sprintf("%s_%s_%s_%s%s", core.PluginName, NormalizeVersion(version), goos, goarch, ext)
-}
-
-func cachedBinaryPathFor(version, goos, goarch string) string {
-	ext := ""
-	if goos == "windows" {
-		ext = ".exe"
-	}
-	return filepath.Join(core.DataDir(), "bin", fmt.Sprintf("%s-v%s-%s-%s%s", core.PluginName, NormalizeVersion(version), goos, goarch, ext))
-}
-
-func isTestBinaryPath(p string) bool {
-	base := strings.ToLower(filepath.Base(p))
-	return strings.HasSuffix(base, ".test") ||
-		strings.HasSuffix(base, ".test.exe") ||
-		strings.Contains(p, string(os.PathSeparator)+"go-build")
-}
-
-func isPathWithinDir(target, dir string) bool {
-	cleanTarget := filepath.Clean(target)
-	cleanDir := filepath.Clean(dir)
-	if resolved, err := filepath.EvalSymlinks(cleanDir); err == nil && resolved != "" {
-		cleanDir = filepath.Clean(resolved)
-	}
-	rel, err := filepath.Rel(cleanDir, cleanTarget)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
-}
-
-func isInsideGitCheckout(targetPath string) bool {
-	dir := filepath.Dir(filepath.Clean(targetPath))
-	for i := 0; i < 64; i++ {
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			return true
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return false
-}
-
-func formatCheckMessage(res *Result, binaryOutdated, pluginOutdated bool) string {
-	if res.UpdateAvailable {
-		detail := formatDriftDetail(res.CurrentVersion, res.PluginVersion, binaryOutdated, pluginOutdated)
-		return fmt.Sprintf("Update available: %s -> v%s (run 'antigravity-hud update' to install)", detail, res.TargetVersion)
-	}
-	return fmt.Sprintf("%s v%s is already up to date", core.PluginName, res.CurrentVersion)
-}
-
-func formatDriftDetail(binVer, plugVer string, binOut, plugOut bool) string {
-	switch {
-	case binOut && plugOut && plugVer != "" && plugVer != binVer:
-		return fmt.Sprintf("binary v%s, plugin v%s", binVer, plugVer)
-	case !binOut && plugOut && plugVer != "":
-		return fmt.Sprintf("plugin v%s (binary v%s)", plugVer, binVer)
-	case binOut && !plugOut && plugVer != "" && plugVer != binVer:
-		return fmt.Sprintf("binary v%s (plugin v%s)", binVer, plugVer)
-	default:
-		return "v" + binVer
-	}
-}
+func readManifestVer(p string) string { raw, err := os.ReadFile(p); if err != nil { return "" }; return parseManifestVer(raw) }
+func parseManifestVer(raw []byte) string { var m pluginManifest; _ = json.Unmarshal(bytes.TrimPrefix(bytes.TrimSpace(raw), []byte{0xEF, 0xBB, 0xBF}), &m); return NormalizeVersion(m.Version) }
+func binName(goos string) string { if goos == "windows" { return core.PluginName + ".exe" }; return core.PluginName }
+func arcName(v, os, arch string) string { ext := ".tar.gz"; if os == "windows" { ext = ".zip" }; return fmt.Sprintf("%s_%s_%s_%s%s", core.PluginName, NormalizeVersion(v), os, arch, ext) }
+func firstNE(vs ...string) string { for _, v := range vs { if s := strings.TrimSpace(v); s != "" { return s } }; return "" }
+func isReg(p string) bool { i, e := os.Stat(p); return e == nil && i.Mode().IsRegular() }
+func filePathFromURL(raw string) (string, bool) { u, e := url.Parse(strings.TrimSpace(raw)); if e != nil || !strings.EqualFold(u.Scheme, "file") { return "", false }; p, e := fileURLToPath(u); return p, e == nil }
+func fileURLToPath(u *url.URL) (string, error) { if u.Host != "" && !strings.EqualFold(u.Host, "localhost") { return "", fmt.Errorf("bad file host %q", u.Host) }; p := u.Path; if strings.ContainsRune(p, 0) { return "", errors.New("NUL in file URL") }; if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' { p = p[1:] }; return filepath.FromSlash(p), nil }
+func isWithinDir(target, dir string) bool { cd := filepath.Clean(dir); if r, err := filepath.EvalSymlinks(cd); err == nil && r != "" { cd = filepath.Clean(r) }; rel, err := filepath.Rel(cd, filepath.Clean(target)); return err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))) }
+func isInsideGit(p string) bool { for d, i := filepath.Dir(filepath.Clean(p)), 0; i < 64; i++ { if _, e := os.Stat(filepath.Join(d, ".git")); e == nil { return true }; if q := filepath.Dir(d); q == d { break } else { d = q } }; return false }
