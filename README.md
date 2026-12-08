@@ -53,20 +53,19 @@ Floating image preview window (`Alt+i`, `[🔍]`, or `antigravity-hud media view
 
 ## Install
 
-Install directly from GitHub without cloning the repository:
+Install directly from GitHub with a single command — no manual `install` script needed:
 
 ```sh
 agy plugin install https://github.com/redpeak5421/antigravity-hud
-~/.gemini/config/plugins/antigravity-hud/bin/antigravity-hud install
-~/.gemini/config/plugins/antigravity-hud/bin/antigravity-hud doctor
 ```
 
-To pin a specific tag or branch, append `/tree/<ref>` (for example `.../antigravity-hud/tree/v0.1.0`). Re-running `agy plugin install` replaces the installed plugin in place.
+To pin a specific tag or branch, append `/tree/<ref>` (for example `.../antigravity-hud/tree/v0.1.0`). Re-running `agy plugin install` upgrades the installed plugin in place.
 
-What happens on first run:
-- `bin/antigravity-hud` is a portable POSIX launcher for macOS (`arm64`, `amd64`) and Linux (`amd64`, `arm64`). On first run in an installed plugin, it downloads the prebuilt release tarball, checks its SHA-256 against `checksums.txt` (falling back to a local `go build` if offline and Go 1.27+ is available), replaces itself in place with the native binary (leaving zero duplicate copy in `<DataDir>/bin/` when writable), and prunes non-runtime repo bloat (`.git`, `.github`, `cmd`, `internal`, `docs`, `go.mod`, etc.) while keeping `plugin.json`, `hooks.json`, `bin/antigravity-hud`, `skills/`, `assets/`, and `LICENSE`. Windows `amd64`/`arm64` `.zip` builds are on GitHub Releases; see [ARCHITECTURE.md](ARCHITECTURE.md) for cache paths and lock behavior.
-- `antigravity-hud install` writes `statusLine` into `~/.gemini/antigravity-cli/settings.json` (`0600`, preserving existing keys and backing up any previous value for `uninstall --restore`), initializes `config.json`, and installs the `agy()` PTY wrapper in `~/.zshrc`. Pass `--shell-hook=false` for passive statusline only, or `--stack` to render below `agy`'s default bar.
-- `agy` adds the plugin `bin/` directory to `PATH` inside agent tool calls, not in your interactive shell. Add `export PATH="$HOME/.gemini/config/plugins/antigravity-hud/bin:$PATH"` to your shell profile if you want to invoke bare `antigravity-hud` outside `agy`.
+What happens automatically on the first session/hook (`SessionStart` / `PreInvocation` / `render`):
+- `bin/antigravity-hud` is a portable POSIX launcher for macOS (`arm64`, `amd64`) and Linux (`amd64`, `arm64`). It downloads the prebuilt release tarball, verifies its SHA-256 against `checksums.txt` (falling back to a local `go build` if offline and Go 1.27+ is available), replaces itself in place with the native binary, and prunes non-runtime repo files (leaving `0 B` duplicate/repo bloat while keeping `plugin.json`, `hooks.json`, `bin/antigravity-hud`, `skills/`, `assets/`, and `LICENSE`). Windows `amd64`/`arm64` `.zip` builds are on GitHub Releases; see [ARCHITECTURE.md](ARCHITECTURE.md) for details.
+- `installer.EnsureInstalled()` automatically wires `statusLine` in `~/.gemini/antigravity-cli/settings.json` (`0600`, preserving existing keys and backing up any previous command for `uninstall --restore`), creates default `config.json`, symlinks `antigravity-hud` into `~/.local/bin` (or an active user-writable `$PATH` directory so bare `antigravity-hud` works immediately with zero `export PATH` or `source ~/.zshrc`), and installs a dynamic path-free `agy()` PTY wrapper in `~/.zshrc`.
+- Explicit `antigravity-hud uninstall` (optional `--restore`) removes the managed symlink and writes `uninstalled.marker` so auto-install stays off until you either run `antigravity-hud install` manually or re-run `agy plugin install ...`.
+- `antigravity-hud install [--stack] [--shell-hook=false]` remains available for custom flags (such as rendering below `agy`'s default bar or disabling the PTY wrapper) or manual repair, and `antigravity-hud doctor` runs zero-network diagnostics.
 
 Alternative installs from source:
 
@@ -74,7 +73,6 @@ Alternative installs from source:
 # Local git checkout (./bin/antigravity-hud caches builds in bin/.antigravity-hud-<os>-<arch>, keeping git status clean)
 git clone https://github.com/redpeak5421/antigravity-hud.git
 agy plugin install ./antigravity-hud
-~/.gemini/config/plugins/antigravity-hud/bin/antigravity-hud install
 
 # Standalone Go binary (Go 1.27+, installs into $GOPATH/bin)
 go install github.com/redpeak5421/antigravity-hud/cmd/antigravity-hud@latest
@@ -83,7 +81,7 @@ antigravity-hud install
 
 ## Update
 
-`antigravity-hud update` (aliases: `upgrade`, `self-update`) checks and installs updates directly from GitHub:
+`antigravity-hud update` (aliases: `upgrade`, `self-update`) checks and installs verified updates directly from GitHub:
 
 ```sh
 antigravity-hud update --check              # check latest release without modifying files
@@ -93,6 +91,13 @@ antigravity-hud update --main               # update directly from the main bran
 ```
 
 Useful flags: `--force` (reinstall, downgrade, or replace inside a git checkout), `--repo <owner/repo>` (override `$AGY_HUD_REPO`, default `redpeak5421/antigravity-hud`), and `--json` (structured status output).
+
+All updates (`antigravity-hud update`, `agy plugin install`, `config set`, `preset`, `theme`) hot-apply immediately without restarting `agy` or running `source ~/.zshrc`:
+- When upgrading over an existing binary, `bin/antigravity-hud` runs non-blocking background hydration (`AGY_HUD_BG_HYDRATE=1`) so passive `render`/`hook` calls serve immediately and never drop a frame or time out.
+- Updates and config mutations broadcast `SIGWINCH` (`NotifyActiveSessions`) so running `agy` windows immediately redraw with the new version and settings.
+- Long-running `antigravity-hud wrap` detects upgraded binaries on disk and hot-delegates `agy-hud://` clicks, `Alt+h` Dashboard, and `Alt+i` Image Viewer modals (`AGY_HUD_MODAL_CHILD=1`) to the new binary without restarting `agy`.
+- Long-running `antigravity-hud dock` hot-re-execs (`syscall.Exec`) in place inside the same multiplexer pane.
+- The dynamic path-free `agy()` shell function and `~/.local/bin/antigravity-hud` symlink resolve upgrades automatically with zero `source ~/.zshrc`.
 
 Release updates verify SHA-256 digests against `checksums.txt` before extracting, update both the installed plugin bundle (`antigravity-hud-plugin.zip`) and the native binary, and swap `~/.gemini/config/plugins/antigravity-hud` atomically with rollback on failure. If a repository has no published releases yet, `--check` reports that and `update` falls back to `--main`. Checking writes a small cache file (`update-check.json`) that `antigravity-hud doctor` reads passively without touching the network.
 
@@ -160,9 +165,9 @@ antigravity-hud config [list|show|get|set|reset|path] Inspect or update configur
 antigravity-hud preset [zen|compact|standard|full|next|list]
 antigravity-hud theme [name|next|list]
 antigravity-hud action <agy-hud://...>                Dispatch an interactive action URI
-antigravity-hud install [--stack] [--shell-hook=false]
+antigravity-hud install [--stack] [--shell-hook=false]  # optional custom flags or manual repair (auto-wired on first session)
 antigravity-hud update [--check|--version vX.Y.Z|--main|--force|--repo owner/repo|--json]
-antigravity-hud uninstall [--restore]                 Remove statusLine and shell hook
+antigravity-hud uninstall [--restore]                 Remove statusLine, PATH symlink & shell hook (writes uninstalled.marker)
 antigravity-hud setup-links                           Generate tmux, WezTerm, and OS agy-hud:// handlers
 antigravity-hud doctor                                Run CLI, settings, binary, and cached-update checks
 antigravity-hud hook <event>                          Lifecycle hook handler for hooks.json
@@ -172,7 +177,7 @@ antigravity-hud version                               Print version
 
 ## Architecture
 
-Cold `render` latency runs around `1.8-2.7 ms` p99 on `darwin/arm64` (`< 0.05 ms` on unchanged transcript tails) with 0 external Go dependencies, zero `net/http`/`crypto/tls` binary bloat, and 0 runtime network calls. Package layout across all 20 Go packages, PTY/DEC 2026 internals, lean bootstrap hydration & bloat pruning, and curl/`file://` updater rollback mechanics are documented in [ARCHITECTURE.md](ARCHITECTURE.md).
+Cold `render` latency runs around `1.8-2.7 ms` p99 on `darwin/arm64` (`< 0.05 ms` on unchanged transcript tails) with 0 external Go dependencies, zero `net/http`/`crypto/tls` binary bloat, and 0 runtime network calls. Package layout across all 20 Go packages, PTY/DEC 2026 internals, zero-touch auto-install, non-blocking background hydration, zero-restart hot-apply (`SIGWINCH` / `wrap` hot-delegation / `dock` `syscall.Exec`), and curl/`file://` updater rollback mechanics are documented in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ---
 
@@ -189,19 +194,21 @@ Cold `render` latency runs around `1.8-2.7 ms` p99 on `darwin/arm64` (`< 0.05 ms
 
 ### 安装
 
-无需手动克隆仓库，直接从 GitHub 安装：
+无需克隆仓库，也无需额外运行手动安装脚本，单条命令即可完成安装：
 
 ```sh
 agy plugin install https://github.com/redpeak5421/antigravity-hud
-~/.gemini/config/plugins/antigravity-hud/bin/antigravity-hud install
-~/.gemini/config/plugins/antigravity-hud/bin/antigravity-hud doctor
 ```
 
-需要固定版本或分支时，在地址后追加 `/tree/v0.1.0` 即可；重复执行 `agy plugin install` 会覆盖已有安装。
+需要固定版本或分支时，在地址后追加 `/tree/v0.1.0` 即可；重复执行 `agy plugin install` 会原地更新。
 
-仓库内的 `bin/antigravity-hud` 是可移植 POSIX 启动脚本（支持 macOS `arm64`/`amd64` 和 Linux `amd64`/`arm64`）。首次在插件目录执行时会自动下载对应平台的预编译包并按 `checksums.txt` 校验 SHA-256（离线且装有 Go 1.27+ 时回退本地 `go build`），随后替换 `bin/antigravity-hud` 为原生可执行文件，后续调用不再经过脚本。`agy` 仅在 Agent 工具环境中将插件 `bin/` 加入 `PATH`，在普通终端里请使用完整路径，或将 `~/.gemini/config/plugins/antigravity-hud/bin` 加入 `PATH`。源码安装方式见上方 [Install](#install)。
+首次进入会话或触发 Hook（`SessionStart` / `PreInvocation` / `render`）时会自动完成全部初始化：
+- 仓库内的 `bin/antigravity-hud` 是可移植 POSIX 启动器（支持 macOS `arm64`/`amd64` 与 Linux `amd64`/`arm64`），会自动下载对应平台预编译包并按 `checksums.txt` 校验 SHA-256（离线且装有 Go 1.27+ 时回退本地 `go build`），原地替换为原生二进制并清理非运行期仓库文件（保持 `0 B` 重复副本与仓库膨胀）。
+- `installer.EnsureInstalled()` 自动在 `~/.gemini/antigravity-cli/settings.json` 中配置 `statusLine`（保留已有配置并备份原有命令）、生成默认 `config.json`、在 `~/.local/bin`（或当前可写 `$PATH` 目录）创建 `antigravity-hud` 软链接（无需手动 `export PATH` 或 `source ~/.zshrc` 即可直接执行 `antigravity-hud`），并在 `~/.zshrc` 写入无硬编码路径的动态 `agy()` 封装函数。
+- 显式运行 `antigravity-hud uninstall`（可选 `--restore`）会移除托管软链接并写入 `uninstalled.marker`，使自动安装保持关闭，直到手动运行 `antigravity-hud install` 或重新执行 `agy plugin install ...`。
+- 如需自定义参数或手动修复，仍可运行 `antigravity-hud install [--stack] [--shell-hook=false]`；使用 `antigravity-hud doctor` 进行零网络诊断。源码安装方式见上方 [Install](#install)。
 
-### 在线更新
+### 在线更新与免重启热生效
 
 使用 `update`（别名 `upgrade`、`self-update`）从 GitHub 检查并安装更新：
 
@@ -213,6 +220,13 @@ antigravity-hud update --main               # 直接更新到 main 分支最新�
 ```
 
 支持 `--force`、`--repo <owner/repo>` 和 `--json`。若仓库尚未发布 Release，则自动回退到 `--main` 流程。`doctor` 只读取本地缓存的检查结果，诊断时不访问网络。
+
+所有更新与配置修改（`antigravity-hud update`、`agy plugin install`、`config set`、`preset`、`theme`）均采用免重启、免重载环境的热生效机制，无需重启 `agy` 或执行 `source ~/.zshrc`：
+- 覆盖升级已有二进制时，`bin/antigravity-hud` 执行非阻塞后台水合（`AGY_HUD_BG_HYDRATE=1`），被动 `render`/`hook` 调用立即返回，不掉帧、不超时。
+- 更新与配置变更会自动广播 `SIGWINCH`（`NotifyActiveSessions`），运行中的 `agy` 窗口立即重绘新版本与新设置。
+- 长驻 `antigravity-hud wrap` 会检测磁盘上的新版二进制，在不重启 `agy` 的情况下将 `agy-hud://` 点击、`Alt+h` 控制中心与 `Alt+i` 图片预览弹窗（`AGY_HUD_MODAL_CHILD=1`）热委派给新二进制。
+- 长驻 `antigravity-hud dock` 会在同一复用器窗格内通过 `syscall.Exec` 原地热重启。
+- 动态 `agy()` 函数与 `~/.local/bin/antigravity-hud` 软链接自动解析升级后的二进制，全程无需 `source ~/.zshrc`。
 
 ### 常用操作与配置
 

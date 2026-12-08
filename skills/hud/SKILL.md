@@ -2,25 +2,27 @@
 name: hud
 description: >-
   Configure, install, update, diagnose, and control Antigravity HUD statusline,
-  PTY wrap, dock, and dashboard. Use for /hud, install/uninstall/update,
-  presets (zen, compact, standard, full), themes, secondary-menu language
-  (en, zh-CN, zh-TW, ja, ko, ru, fr, de), widget toggles, wrap/dock/dashboard,
-  or doctor diagnostics.
+  PTY wrap, dock, and dashboard. Use for /hud, zero-touch install, uninstall,
+  hot-apply update, presets (zen, compact, standard, full), themes,
+  secondary-menu language (en, zh-CN, zh-TW, ja, ko, ru, fr, de), widget
+  toggles, wrap/dock/dashboard, or doctor diagnostics.
 ---
 
 # Antigravity HUD (`/hud`)
 
-Binary: `antigravity-hud` is on `PATH` inside `agy` tool calls; in shells use `~/.gemini/config/plugins/antigravity-hud/bin/antigravity-hud` (or `./bin/antigravity-hud` in a git checkout).
+Binary: auto-symlinked in `~/.local/bin` (or writable `$PATH` dir) and on `PATH` inside `agy` tool calls (plugin: `~/.gemini/config/plugins/antigravity-hud/bin/antigravity-hud`; git: `./bin/antigravity-hud`).
 
-## Install, Update & Diagnostics
+## Zero-Touch Install & Hot-Apply Update
 ```sh
 agy plugin install https://github.com/redpeak5421/antigravity-hud
-antigravity-hud install [--shell-hook=false] [--stack] [--setup-links]
-antigravity-hud uninstall [--restore]
 antigravity-hud update [--check|--main|--version vX.Y.Z|--force|--repo owner/repo] [--json]
+antigravity-hud install [--stack] [--shell-hook=false] [--setup-links]
+antigravity-hud uninstall [--restore]
 antigravity-hud doctor [--json]
 ```
-- Sandbox note: `install` mutates `~/.gemini/antigravity-cli/settings.json` and `update` accesses GitHub (use `BypassSandbox: true`, or `/statusline ~/.gemini/config/plugins/antigravity-hud/bin/antigravity-hud render`). `render`/`hook`/`doctor` make zero network calls.
+- **Auto-install:** First `SessionStart`/`PreInvocation`/`render` hydrates the native binary in place (`0 B` bloat) and runs `EnsureInstalled()` (wires `settings.json` `statusLine`, creates `config.json`, symlinks `$PATH`, installs dynamic path-free `agy()` in `~/.zshrc`). `uninstall` writes `uninstalled.marker` until manual `install` or fresh `agy plugin install`.
+- **Hot-apply (zero restart, zero `source ~/.zshrc`):** `update`, `agy plugin install`, `config set`, `preset`, and `theme` apply live via background hydration (`AGY_HUD_BG_HYDRATE=1`), `SIGWINCH` (`NotifyActiveSessions`), `wrap` hot-delegation (`AGY_HUD_MODAL_CHILD=1`), and `dock` `syscall.Exec`.
+- **Sandbox:** `install`/`uninstall` write `~/.gemini/antigravity-cli/settings.json`; `update` hits GitHub (`BypassSandbox: true`). `render`/`hook`/`doctor` are zero-network.
 
 ## Presets, Themes, Language & Config
 - **Presets:** `compact`, `standard` (default), `full`, `zen` (1-click cycles `compact→standard→full` only).
