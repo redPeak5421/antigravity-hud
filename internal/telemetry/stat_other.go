@@ -1,30 +1,7 @@
 //go:build !unix
 
 package telemetry
-
-import "os"
-
-type fileSig struct {
-	Inode   uint64 `json:"inode"`
-	Size    int64  `json:"size"`
-	MtimeNs int64  `json:"mtime_ns"`
-}
-
-func fileSigFromInfo(info os.FileInfo) fileSig {
-	if info == nil {
-		return fileSig{}
-	}
-	return fileSig{
-		Inode:   0,
-		Size:    info.Size(),
-		MtimeNs: info.ModTime().UnixNano(),
-	}
-}
-
-func statFileSig(path string) (fileSig, os.FileInfo, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return fileSig{}, nil, err
-	}
-	return fileSigFromInfo(info), info, nil
-}
+import "os"; type watchedFD struct{}
+func statSig(p string) (fileSig, error) { info, err := os.Stat(p); if err != nil { return fileSig{}, err }; return fileSig{0, info.Size(), info.ModTime().UnixNano()}, nil }
+func statFileSig(p string) (fileSig, error) { return statSig(p) }; func statFile(p string) (fileSig, *watchedFD, error) { s, err := statSig(p); return s, nil, err }
+func (*watchedFD) release() {}; func (*watchedFD) readAt([]byte, int64) (int, error) { return 0, os.ErrInvalid }
