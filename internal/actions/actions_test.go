@@ -39,4 +39,6 @@ func TestDispatcherRoutesFallbackAndIsolation(t *testing.T) {
 	if ResolveSessionID("") != "foreign" || resolveProjectDir("pending-x") == "/foreign" { t.Fatal("standalone iso") }
 	t.Setenv("AGY_HUD_WRAP_ID", "w77"); if ResolveSessionID("") != "pending-w77" || resolveProjectDir("pending-w77") == "/foreign" { t.Fatal("wrap iso") }
 	_ = core.WriteJSONCompactAtomic(core.WrapSessionPointerPath("w77"), core.LatestSessionPointer{ConversationID: "own-77", ProjectDir: "/own"}); if ResolveSessionID("") != "own-77" || resolveProjectDir("own-77") != "/own" { t.Fatal("wrap bound") }
+	badPid := filepath.Join(core.SessionStateDir(), "dock-0.pid"); _ = core.WriteBytesAtomic(badPid, []byte("0\n"), 0o600); t.Setenv("AGY_HUD_DISABLE_SIGWINCH", ""); _ = NotifyActiveSessions()
+	if _, err := os.Stat(badPid); !os.IsNotExist(err) { t.Fatal("expected dock-0.pid cleanup") }
 }
