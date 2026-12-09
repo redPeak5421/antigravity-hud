@@ -95,7 +95,17 @@ func Validate(cfg core.Config) core.Config {
 	for _, rawEl := range cfg.ElementOrder { el := strings.ToLower(strings.TrimSpace(rawEl)); if el == "usage" { el = core.ElementQuota }; if _, ok := validElements[el]; ok && !slices.Contains(cleaned, el) { cleaned = append(cleaned, el) } }
 	if len(cleaned) == 0 { cleaned = core.DefaultElementOrder() }; cfg.ElementOrder = cleaned; return cfg
 }
-func SaveUserConfig(cfg core.Config) error { cacheMu.Lock(); if cachedLoad != nil { cachedLoad.close(); cachedLoad = nil }; cacheMu.Unlock(); return core.WriteJSONAtomic(core.PrimaryUserConfigPath(), Validate(cfg)) }
+func InvalidateCache()                     { cacheMu.Lock(); if cachedLoad != nil { cachedLoad.close(); cachedLoad = nil }; cacheMu.Unlock() }
+func SaveUserConfig(cfg core.Config) error { InvalidateCache(); err := core.WriteJSONAtomic(core.PrimaryUserConfigPath(), Validate(cfg)); InvalidateCache(); return err }
+func UpdateUserAppearance(kind, val string) error {
+	InvalidateCache(); p, raw := core.PrimaryUserConfigPath(), map[string]any{}; if core.ReadJSONSafe(p, &raw) != nil || raw == nil { raw = map[string]any{} }
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "preset": pr := core.NormalizePreset(val); raw["preset"] = string(pr); _, hd := raw["display"]; _, hl := raw["lineLayout"]; _, hp := raw["pathLevels"]; _, hg := raw["git"]; _, hgs := raw["gitStatus"]; if hd || hl || hp || hg || hgs { base := core.DefaultConfig(); var rj map[string]json.RawMessage; if core.ReadJSONSafe(p, &rj) == nil { mergeObject(&base, reflect.ValueOf(&base).Elem(), rj) }; ap := Validate(core.ApplyPreset(base, pr)); if hl { raw["lineLayout"] = ap.LineLayout }; if hp { raw["pathLevels"] = ap.PathLevels }; if hd { raw["display"] = ap.Display }; if hg || hgs { delete(raw, "gitStatus"); raw["git"] = ap.Git } }
+	case "theme": nt := strings.ToLower(strings.TrimSpace(val)); if nt == "" || nt == "default" || !slices.Contains(core.BuiltInThemes, nt) { nt = core.BuiltInThemes[0] }; raw["theme"] = nt
+	case "lang", "language": raw["language"] = core.NormalizeLanguage(val)
+	default: return nil
+	}; err := core.WriteJSONAtomic(p, raw); InvalidateCache(); return err
+}
 func SetKey(cfg *core.Config, key, val string) error {
 	if cfg == nil { return errors.New("config: nil Config pointer") }
 	var buf [48]byte; kb, v := normalizeKeyBuf(key, &buf), strings.TrimSpace(val)

@@ -23,6 +23,10 @@ func TestTrackerRouterAndSubmitRules(t *testing.T) {
 	if tr.AltScreen() || !strings.Contains(tr.ScreenRowString(5), "Gemini") { t.Fatalf("alt restore: %q", tr.ScreenRowString(5)) }
 	hm := &core.PtyHitmap{SessionID: "conv-1", LineCount: 2, PlainLines: []string{"✦ Gemini │ [◈ Std ▾]", "🔋 92%"}, StyledLines: []string{"\x1b[38;2;56;189;248m✦ Gemini\x1b[0m │ [◈ Std ▾]", "🔋 92%"}, Rects: []core.Rect{{X: 11, Y: 0, W: 9, H: 1, ID: "pill.preset", ActionURI: "agy-hud://preset/next"}}}
 	if inHud, hit := HitTestWithScreen(hm, 0, 12, tr, 13, 5); !inHud || hit == nil || hit.ID != "pill.preset" { t.Fatalf("hittest=%v %+v", inHud, hit) }
+	tr.Process([]byte("\x1b[?1049h\x1b[8;1H  ✦ Gemini │ [◈ Std ▾]\x1b[?1003l"))
+	if tr.RowColOffset(8, hm.PlainLines[0]) != 2 { t.Fatalf("colOff=%d", tr.RowColOffset(8, hm.PlainLines[0])) }
+	if inHud, hit := HitTestWithScreen(hm, 0, 12, tr, 14, 8); !inHud || hit == nil || hit.ID != "pill.preset" { t.Fatalf("indented alt hittest=%v %+v", inHud, hit) }
+	tr.Process([]byte("\x1b[?1049l"))
 	if u := term.UnderlineCellSpan(hm.StyledLines[0], 11, 9); !strings.Contains(u, "\x1b[4m[◈ Std ▾]\x1b[24m") { t.Fatalf("hover=%q", u) }
 
 	r := NewInputRouter()
@@ -78,8 +82,10 @@ func TestLivePTYHoverModalScrollbackAndSubmit(t *testing.T) {
 	_, _ = io.WriteString(inW, "\x1b[13;2u"); time.Sleep(30 * time.Millisecond)
 	if !staged.Load() { t.Fatal("Shift+Enter must not consume staged image") }
 	_, _ = io.WriteString(inW, "prompt\r"); waitOut(filepath.Base(imgPath))
+	_ = core.WriteJSONAtomic(core.SessionStatePath("conv-live"), core.SessionUIState{ConversationID: "conv-live", WrapID: "w-live", ActivePreset: core.PresetFull, OpenDrawer: core.DrawerQuota, PreviewMediaID: "m1"})
 	_, _ = io.WriteString(inW, "EXIT\n"); _ = inW.Close()
 	select { case e := <-done: if e != nil { t.Fatalf("Run err: %v", e) }; case <-time.After(5 * time.Second): t.Fatal("Run hang") }
+	if ui, ok := core.ReadJSONOptional(core.SessionStatePath("conv-live"), core.SessionUIState{}); !ok || ui.OpenDrawer != core.DrawerNone || ui.PreviewMediaID != "" || ui.ActivePreset != core.PresetFull { t.Fatalf("exit collapse: %+v", ui) }
 	outMu.Lock(); final := outBuf.String(); outMu.Unlock()
 	if !strings.Contains(final, SeqSyncBegin) || !strings.Contains(final, SeqSyncEnd) { t.Fatal("missing DEC 2026 sync framing") }
 }

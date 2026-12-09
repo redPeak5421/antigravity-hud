@@ -2,7 +2,7 @@ package actions
 
 import (
 	"context"; "errors"; "os"; "path/filepath"; "strings"; "testing"; "time"
-	"github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/term"
+	"github.com/redpeak5421/antigravity-hud/internal/config"; "github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/term"
 )
 
 func TestDispatcherRoutesFallbackAndIsolation(t *testing.T) {
@@ -11,7 +11,7 @@ func TestDispatcherRoutesFallbackAndIsolation(t *testing.T) {
 	shot, secret, upDir := filepath.Join(tmp, "shot.png"), filepath.Join(tmp, "id_rsa"), filepath.Join(core.BrainDir(cid), ".user_uploaded")
 	_ = os.MkdirAll(upDir, 0o700); p1, p2 := filepath.Join(upDir, "u1.png"), filepath.Join(upDir, "u2.png")
 	for _, f := range []string{shot, secret, p1, p2} { _ = os.WriteFile(f, []byte("x"), 0o600) }
-	_ = core.WriteJSONAtomic(core.PrimaryUserConfigPath(), map[string]any{"theme": "nord"})
+	_ = core.WriteJSONAtomic(core.PrimaryUserConfigPath(), map[string]any{"theme": "nord", "preferredEditor": "zed"})
 	_ = core.WriteJSONAtomic(core.StashesIndexPath(), []core.StashEntry{{ID: "st-1", Text: "draft", CreatedAt: now}, {ID: "st-2", Text: "d2", CreatedAt: now}})
 	_ = core.WriteJSONCompactAtomic(core.SnapshotCachePath(cid), core.HudSnapshot{ConversationID: cid, SessionID: cid, Config: core.DefaultConfig(), SessionMedia: []core.SessionMediaItem{{ID: "up-u1.png", Name: "u1.png", Path: p1, Source: "pasted"}, {ID: "up-u2.png", Name: "u2.png", Path: p2, Source: "pasted"}}})
 	var clipClr, clipPrev bool; var clipOpt, turn int; var dashID, copied string; var ext []string
@@ -21,7 +21,8 @@ func TestDispatcherRoutesFallbackAndIsolation(t *testing.T) {
 	if ui, ok := core.ReadJSONOptional(core.SessionStatePath(cid), core.SessionUIState{}); !ok || ui.ToastExpiresAt == nil || !ui.ToastExpiresAt.Equal(now.Add(DefaultToastTTL)) { t.Fatal(ui) }
 	if r := must("agy-hud://theme/set/grok-neon?s=" + cid); r.ActiveTheme != "grok-neon" { t.Fatal(r) }; if r := must("agy-hud://theme/next?s=" + cid); r.ActiveTheme != "catppuccin" { t.Fatal(r) }
 	if r := must("agy-hud://lang/set/zh-CN?s=" + cid); r.ActiveLanguage != "zh-CN" { t.Fatal(r) }; if r := must("agy-hud://lang/next?s=" + cid); r.ActiveLanguage != "zh-TW" { t.Fatal(r) }; if r := must("agy-hud://language/jp?s=" + cid); r.ActiveLanguage != "ja" { t.Fatal(r) }
-	var cfgM map[string]any; if core.ReadJSONSafe(core.PrimaryUserConfigPath(), &cfgM) != nil || cfgM["language"] != "ja" || cfgM["theme"] != "nord" { t.Fatal(cfgM) }
+	var cfgM map[string]any; if core.ReadJSONSafe(core.PrimaryUserConfigPath(), &cfgM) != nil || cfgM["language"] != "ja" || cfgM["theme"] != "catppuccin" || cfgM["preset"] != "standard" || cfgM["preferredEditor"] != "zed" { t.Fatal(cfgM) }
+	_ = core.WriteJSONAtomic(core.PrimaryUserConfigPath(), core.DefaultConfig()); must("agy-hud://preset/set/full?s=" + cid); if lc := config.Load(""); lc.Preset != core.PresetFull || !lc.Display.ShowThemePill || !lc.Display.ShowTokenBreakdown { t.Fatalf("full preset config: %+v", lc) }
 	if r := must("agy-hud://drawer/toggle/usage?s=" + cid); r.OpenDrawer != core.DrawerQuota || !r.DrawerChanged { t.Fatal(r) }; if r := must("agy-hud://drawer/toggle/limits?s=" + cid); r.OpenDrawer != core.DrawerNone { t.Fatal(r) }
 	must("agy-hud://clip/clear?s=" + cid); must("agy-hud://clip/optimize?s=" + cid); must("agy-hud://clip/preview?s=" + cid); if !clipClr || clipOpt != 1280 || !clipPrev { t.Fatal("clip") }
 	must("agy-hud://stage/add-screenshot?path=" + shot + "&s=" + cid); if r := must("agy-hud://stage/pin/img-1?s=" + cid); !strings.HasPrefix(r.Toast, "Pinned ") { t.Fatal(r) }; if r := must("agy-hud://stage/pin/img-1?s=" + cid); !strings.HasPrefix(r.Toast, "Unpinned ") { t.Fatal(r) }

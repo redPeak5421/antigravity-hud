@@ -52,7 +52,7 @@ func Run(ctx context.Context, opts Options) (int, error) {
 	cmd := exec.CommandContext(ctx, opts.AgyBin, opts.Args...); cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.SysProcAttr = slave, slave, slave, childSysProcAttr(); cmd.Env = append(cleanEnv(os.Environ()), "AGY_HUD_PTY_ACTIVE=1", "AGY_HUD_WRAP_ID="+wid)
 	if err := cmd.Start(); err != nil { _ = slave.Close(); return 1, fmt.Errorf("ptywrap: start %s: %w", opts.AgyBin, err) }; _ = slave.Close(); defer func() { _ = os.Remove(core.PtyHitmapPath(wid)) }()
 	tr, deps := NewOutputTracker(int(rows)), opts.ActionDeps; tr.SetTermSize(int(rows), int(cols)); tr.SetCursorRow(initRow); deps.DisableSIGWINCH = true; if deps.TTYOut == nil { deps.TTYOut = out }
-	s := &supervisor{opts: opts, wrapID: wid, realStdin: in, realStdout: out, master: master, tracker: tr, actionDeps: deps, loopCtx: loopCtx, startBin: resolveLiveBin(opts.LiveBinaryPath, deps.BinPath, ""), rows: rows, cols: cols, xpixel: xp, ypixel: yp, childPID: cmd.Process.Pid, ptyOutNotify: make(chan struct{}, 1), reinjectCh: make(chan []byte, 32)}
+	s := &supervisor{opts: opts, wrapID: wid, realStdin: in, realStdout: out, master: master, tracker: tr, actionDeps: deps, loopCtx: loopCtx, startBin: resolveLiveBin(opts.LiveBinaryPath, deps.BinPath, ""), rows: rows, cols: cols, xpixel: xp, ypixel: yp, childPID: cmd.Process.Pid, ptyOutNotify: make(chan struct{}, 1), reinjectCh: make(chan []byte, 32)}; defer s.collapseDrawersOnExit()
 	watchDone, watchInt := make(chan struct{}), opts.BinaryWatchInterval; if watchInt <= 0 { watchInt = time.Second }
 	go func() { defer close(watchDone); tk := time.NewTicker(watchInt); defer tk.Stop(); last := s.startBin; for { select { case <-loopCtx.Done(): return; case <-tk.C: if cur := s.liveBin(); cur.valid && cur != last { last = cur; if !s.isModalOrExited() { s.nudgePTYRefresh() } } } } }()
 	s.writeRealStdout([]byte(SeqEnableClickMouse))
@@ -121,25 +121,25 @@ func (s *supervisor) handleMouseEvent(ev MouseEvent, router *InputRouter, stopEs
 	if ok, vSid, tid := parseMediaViewerOpenURI(uri); ok && (s.opts.RunMediaViewerModal != nil || s.isBinaryUpgraded()) { router.ResetPending(); stopEsc(); s.openMediaViewerModal(s.resolveCurrentSessionID(vSid), tid); return }
 	s.dispatchAction(uri)
 }
-func (s *supervisor) paintHoverLocked(oldRow int, oldLine string, newRow int, newLine string) { var b strings.Builder; syncOK := syncOutputAllowed(); if syncOK { b.WriteString(SeqSyncBegin) }; b.WriteString("\x1b7"); if oldRow > 0 { fmt.Fprintf(&b, "\x1b[%d;1H\x1b[2K", oldRow); b.WriteString(oldLine) }; if newRow > 0 { fmt.Fprintf(&b, "\x1b[%d;1H\x1b[2K", newRow); b.WriteString(newLine) }; b.WriteString("\x1b8"); if syncOK { b.WriteString(SeqSyncEnd) }; _, _ = s.realStdout.Write([]byte(b.String())) }
+func (s *supervisor) paintHoverLocked(oldRow, oldCol int, oldLine string, newRow, newCol int, newLine string) { var b strings.Builder; syncOK := syncOutputAllowed(); if syncOK { b.WriteString(SeqSyncBegin) }; b.WriteString("\x1b7"); put := func(r, c int, ln string) { if c > 0 { fmt.Fprintf(&b, "\x1b[%d;%dH", r, c+1) } else { fmt.Fprintf(&b, "\x1b[%d;1H\x1b[2K", r) }; b.WriteString(ln) }; if oldRow > 0 { put(oldRow, oldCol, oldLine) }; if newRow > 0 { put(newRow, newCol, newLine) }; b.WriteString("\x1b8"); if syncOK { b.WriteString(SeqSyncEnd) }; _, _ = s.realStdout.Write([]byte(b.String())) }
 func (s *supervisor) suspendMouseForNativeScroll(hm *core.PtyHitmap) {
 	s.outMu.Lock(); defer s.outMu.Unlock(); if s.stdoutClosed || s.isModalOrExited() { return }; s.flushFrameLocked(true)
-	if s.hoveredID != "" { oY, oRow := s.hoveredRelY, s.hoveredTopRow+s.hoveredRelY; s.hoveredID = ""; if !s.tracker.AltScreen() && !s.tracker.InSyncOutput() && hm != nil && len(hm.StyledLines) == len(hm.PlainLines) && oY >= 0 && oY < len(hm.StyledLines) && oRow >= 1 && s.tracker.RowMatchesPlainLine(oRow, hm.PlainLines[oY]) { s.paintHoverLocked(oRow, hm.StyledLines[oY], 0, "") } }
+	if s.hoveredID != "" { oY, oRow := s.hoveredRelY, s.hoveredTopRow+s.hoveredRelY; s.hoveredID = ""; if !s.tracker.InSyncOutput() && hm != nil && len(hm.StyledLines) == len(hm.PlainLines) && oY >= 0 && oY < len(hm.StyledLines) && oRow >= 1 && s.tracker.RowMatchesPlainLine(oRow, hm.PlainLines[oY]) { s.paintHoverLocked(oRow, s.tracker.RowColOffset(oRow, hm.PlainLines[oY]), hm.StyledLines[oY], 0, 0, "") } }
 	s.mouseSuspended = true; s.tracker.SetMouseSuspended(true); _, _ = s.realStdout.Write([]byte(SeqDisableClickMouse)); s.stopScrollTimerLocked(); gen := s.scrollResumeGen; ttl := s.opts.ScrollSuspendTTL; if ttl <= 0 { ttl = defaultScrollSuspendTTL }
 	s.scrollResumeTimer = time.AfterFunc(ttl, func() { s.outMu.Lock(); defer s.outMu.Unlock(); if gen != s.scrollResumeGen || s.stdoutClosed || !s.mouseSuspended { return }; s.stopScrollTimerLocked(); if s.isModalOrExited() { return }; s.mouseSuspended = false; s.tracker.SetMouseSuspended(false); if !s.tracker.AgyMouseActive() { _, _ = s.realStdout.Write([]byte(SeqEnableClickMouse)) } })
 }
 func (s *supervisor) resumeMouseImmediate() { s.outMu.Lock(); defer s.outMu.Unlock(); if !s.mouseSuspended && s.scrollResumeTimer == nil { return }; s.stopScrollTimerLocked(); was := s.mouseSuspended; s.mouseSuspended = false; s.tracker.SetMouseSuspended(false); if was && !s.stdoutClosed && !s.isModalOrExited() && !s.tracker.AgyMouseActive() { _, _ = s.realStdout.Write([]byte(SeqEnableClickMouse)) } }
 func (s *supervisor) handleHoverMotion(hm *core.PtyHitmap, inHud bool, hit *core.Rect, resTop int) {
 	newID, newY, newX, newW := "", 0, 0, 0; if inHud && hit != nil && strings.TrimSpace(hit.ActionURI) != "" { newID, newY, newX, newW = hit.ID, hit.Y, hit.X, hit.W }
-	s.outMu.Lock(); defer s.outMu.Unlock(); if newID == s.hoveredID || s.mouseSuspended || s.stdoutClosed || s.tracker.AltScreen() || s.tracker.InSyncOutput() || len(s.frameBuf) > 0 || s.isModalOrExited() { return }
+	s.outMu.Lock(); defer s.outMu.Unlock(); if newID == s.hoveredID || s.mouseSuspended || s.stdoutClosed || s.tracker.InSyncOutput() || len(s.frameBuf) > 0 || s.isModalOrExited() { return }
 	qg := defaultHoverQuietGuard; if s.opts.HoverQuietGuard < 0 { qg = 0 } else if s.opts.HoverQuietGuard > 0 { qg = s.opts.HoverQuietGuard }; if qg > 0 && !s.lastChildOutputAt.IsZero() && time.Since(s.lastChildOutputAt) < qg { return }
 	if hm == nil || len(hm.StyledLines) == 0 || len(hm.StyledLines) != len(hm.PlainLines) { return }
 	oHad, oY, oRow, nRow := s.hoveredID != "", s.hoveredRelY, s.hoveredTopRow+s.hoveredRelY, resTop+newY
 	paintNew := newID != "" && newY >= 0 && newY < len(hm.StyledLines) && nRow >= 1 && s.tracker.RowMatchesPlainLine(nRow, hm.PlainLines[newY])
 	restOld := oHad && (!paintNew || oRow != nRow) && oY >= 0 && oY < len(hm.StyledLines) && oRow >= 1 && s.tracker.RowMatchesPlainLine(oRow, hm.PlainLines[oY])
 	if !restOld && !paintNew { if newID == "" { s.hoveredID = "" }; return }
-	or, ol, nr, nl := 0, "", 0, ""; if restOld { or, ol = oRow, hm.StyledLines[oY] }; if paintNew { nr, nl = nRow, term.UnderlineCellSpan(hm.StyledLines[newY], newX, newW) }
-	s.paintHoverLocked(or, ol, nr, nl); if paintNew { s.hoveredID, s.hoveredRelY, s.hoveredTopRow = newID, newY, resTop } else { s.hoveredID = "" }
+	or, oc, ol, nr, nc, nl := 0, 0, "", 0, 0, ""; if restOld { or, oc, ol = oRow, s.tracker.RowColOffset(oRow, hm.PlainLines[oY]), hm.StyledLines[oY] }; if paintNew { nr, nc, nl = nRow, s.tracker.RowColOffset(nRow, hm.PlainLines[newY]), term.UnderlineCellSpan(hm.StyledLines[newY], newX, newW) }
+	s.paintHoverLocked(or, oc, ol, nr, nc, nl); if paintNew { s.hoveredID, s.hoveredRelY, s.hoveredTopRow = newID, newY, resTop } else { s.hoveredID = "" }
 }
 func (s *supervisor) liveBin() binFingerprint     { return resolveLiveBin(s.opts.LiveBinaryPath, s.actionDeps.BinPath, s.startBin.path) }
 func (s *supervisor) upgradedBin() (string, bool) { cur := s.liveBin(); if !cur.valid { return "", false }; return cur.path, !s.startBin.valid || cur != s.startBin }
@@ -185,7 +185,14 @@ func (s *supervisor) resolveCurrentSessionID(explicit string) string {
 	if ptr, ok := core.ReadJSONOptional(core.WrapSessionPointerPath(s.wrapID), core.LatestSessionPointer{}); ok { for _, raw := range []string{ptr.ConversationID, ptr.SessionID} { if id := strings.TrimSpace(raw); id != "" { if c := core.SanitizeID(id); !core.IsEphemeralSessionID(c) { return c } } } }
 	if eph != "" && eph != "default" { return eph }; return "pending-" + core.SanitizeID(s.wrapID)
 }
-func (s *supervisor) canInterceptPromptInput() bool { return !s.isModalActive() && (s.tracker == nil || !s.tracker.AltScreen()) }
+func (s *supervisor) collapseDrawersOnExit() {
+	seen := map[string]struct{}{}; for _, cid := range []string{s.resolveCurrentSessionID(""), "pending-" + core.SanitizeID(s.wrapID), "default"} {
+		if cid == "" { continue }; if _, dup := seen[cid]; dup { continue }; seen[cid] = struct{}{}
+		sp := core.SessionStatePath(cid); var ui core.SessionUIState; if core.ReadJSONSafe(sp, &ui) == nil && (cid != "default" || ui.WrapID == "" || ui.WrapID == s.wrapID) && (ui.OpenDrawer != core.DrawerNone || ui.PreviewMediaID != "") { ui.OpenDrawer, ui.PreviewMediaID, ui.UpdatedAt = core.DrawerNone, "", time.Now().UTC(); _ = core.WriteJSONAtomic(sp, ui) }
+		cp := core.SnapshotCachePath(cid); var sn core.HudSnapshot; if core.ReadJSONSafe(cp, &sn) == nil && (cid != "default" || sn.UI.WrapID == "" || sn.UI.WrapID == s.wrapID) && (sn.UI.OpenDrawer != core.DrawerNone || sn.UI.PreviewMediaID != "") { sn.UI.OpenDrawer, sn.UI.PreviewMediaID = core.DrawerNone, ""; _ = core.WriteJSONCompactAtomic(cp, &sn) }
+	}
+}
+func (s *supervisor) canInterceptPromptInput() bool { if s.isModalActive() { return false }; if s.tracker == nil || !s.tracker.AltScreen() { return true }; hm := s.loadHitmap(); return hm != nil && len(hm.PlainLines) > 0 && s.tracker.FindPlainLineTopRow(hm.PlainLines) > 0 }
 func (s *supervisor) isVimNormalMode(sid string) bool { if strings.TrimSpace(sid) == "" { return false }; var sn core.HudSnapshot; return core.ReadJSONSafe(core.SnapshotCachePath(sid), &sn) == nil && sn.Status != nil && sn.Status.Vim != nil && strings.EqualFold(strings.TrimSpace(sn.Status.Vim.Mode), "NORMAL") }
 func (s *supervisor) handleBracketedPaste(a InputAction) bool {
 	if !s.canInterceptPromptInput() { return false }

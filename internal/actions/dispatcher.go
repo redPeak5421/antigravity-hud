@@ -2,7 +2,7 @@ package actions
 
 import (
 	"context"; "encoding/json"; "fmt"; "io"; "net/url"; "os"; "os/exec"; "path/filepath"; "runtime"; "strconv"; "strings"; "time"
-	"github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/term"
+	"github.com/redpeak5421/antigravity-hud/internal/config"; "github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/term"
 )
 
 const DefaultToastTTL, extSchemes = 3 * time.Second, ",cursor,vscode,vscode-insiders,zed,idea,jetbrains,file,http,https,"
@@ -61,17 +61,17 @@ func (d *Dispatcher) dispatchHUD(rawURI string, u *url.URL) (Result, error) {
 	res, sub := Result{URI: rawURI, SessionID: cid, RefocusNeeded: true}, parts[1:]
 	switch parts[0] {
 	case "preset", "theme", "lang", "language":
-		if len(sub) == 0 { return res, fmt.Errorf("actions: missing %s action", parts[0]) }; cmd, arg := strings.ToLower(strings.TrimSpace(sub[0])), ""; if len(sub) > 1 { arg = sub[1] }; var pErr error
+		if len(sub) == 0 { return res, fmt.Errorf("actions: missing %s action", parts[0]) }; cmd, arg := strings.ToLower(strings.TrimSpace(sub[0])), ""; if len(sub) > 1 { arg = sub[1] }; var pErr error; var sHost, sDock int
 		if err := d.mutateUI(cid, func(ui *core.SessionUIState, snap *core.HudSnapshot) {
+			sHost, sDock = ui.HostPID, ui.DockPID
 			switch parts[0] {
-			case "preset": cur := ui.ActivePreset; if cur == "" && snap != nil { cur = snap.Config.Preset }; if cur == "" { cur = core.PresetStandard }; t := core.NormalizePreset(sub[0]); if cmd == "next" { t = core.NextPreset(cur) } else if cmd == "set" { t = core.NormalizePreset(arg) }; ui.ActivePreset, res.ActivePreset, res.Toast = t, t, "Preset: "+string(t); if snap != nil { snap.Config = core.ApplyPreset(snap.Config, t) }
-			case "theme": cur := ui.ActiveTheme; if cur == "" && snap != nil { cur = snap.Config.Theme }; if cur == "" { cur = core.BuiltInThemes[0] }; t := firstNE(strings.ToLower(sub[0]), core.BuiltInThemes[0]); if cmd == "next" { t = core.NextTheme(cur) } else if cmd == "set" { t = firstNE(strings.ToLower(arg), core.BuiltInThemes[0]) }; ui.ActiveTheme, res.ActiveTheme, res.Toast = t, t, "Theme: "+t; if snap != nil { snap.Config.Theme = t }
+			case "preset": cur := ui.ActivePreset; if cur == "" && snap != nil { cur = snap.Config.Preset }; if cur == "" { cur = config.Load("").Preset }; t := core.NormalizePreset(sub[0]); if cmd == "next" { t = core.NextPreset(cur) } else if cmd == "set" { t = core.NormalizePreset(arg) }; ui.ActivePreset, res.ActivePreset, res.Toast = t, t, "Preset: "+string(t); if snap != nil { snap.Config = core.ApplyPreset(snap.Config, t) }; pErr = config.UpdateUserAppearance("preset", string(t))
+			case "theme": cur := ui.ActiveTheme; if cur == "" && snap != nil { cur = snap.Config.Theme }; if cur == "" { cur = config.Load("").Theme }; t := firstNE(strings.ToLower(sub[0]), core.BuiltInThemes[0]); if cmd == "next" { t = core.NextTheme(cur) } else if cmd == "set" { t = firstNE(strings.ToLower(arg), core.BuiltInThemes[0]) }; ui.ActiveTheme, res.ActiveTheme, res.Toast = t, t, "Theme: "+t; if snap != nil { snap.Config.Theme = t }; pErr = config.UpdateUserAppearance("theme", t)
 			default:
-				cur := ui.ActiveLanguage; if cur == "" && snap != nil { cur = snap.Config.Language }; if cur == "" { var m map[string]any; if core.ReadJSONSafe(core.PrimaryUserConfigPath(), &m) == nil { if v, ok := m["language"].(string); ok { cur = v } } }
-				t := core.NormalizeLanguage(sub[0]); if cmd == "next" { t = core.NextLanguage(core.NormalizeLanguage(cur)) } else if cmd == "set" { t = core.NormalizeLanguage(firstNE(arg, "en")) }; ui.ActiveLanguage, res.ActiveLanguage, res.Toast = t, t, "Language: "+t; if snap != nil { snap.Config.Language = t }
-				raw := map[string]any{}; if core.ReadJSONSafe(core.PrimaryUserConfigPath(), &raw) != nil || raw == nil { raw = map[string]any{} }; raw["language"] = t; pErr = core.WriteJSONAtomic(core.PrimaryUserConfigPath(), raw)
+				cur := ui.ActiveLanguage; if cur == "" && snap != nil { cur = snap.Config.Language }; if cur == "" { cur = config.Load("").Language }
+				t := core.NormalizeLanguage(sub[0]); if cmd == "next" { t = core.NextLanguage(core.NormalizeLanguage(cur)) } else if cmd == "set" { t = core.NormalizeLanguage(firstNE(arg, "en")) }; ui.ActiveLanguage, res.ActiveLanguage, res.Toast = t, t, "Language: "+t; if snap != nil { snap.Config.Language = t }; pErr = config.UpdateUserAppearance("language", t)
 			}; d.setToast(ui, res.Toast)
-		}); err != nil { return res, err }; if pErr != nil { return res, pErr }; if !d.Deps.DisableSIGWINCH && (parts[0] == "lang" || parts[0] == "language") { NotifyActiveSessions() }; res.Handled = true; return res, nil
+		}); err != nil { return res, err }; if pErr != nil { return res, pErr }; if !d.Deps.DisableSIGWINCH { notifyActiveExcept(sHost, sDock) }; res.Handled = true; return res, nil
 	case "drawer":
 		if len(sub) == 0 { return res, fmt.Errorf("actions: missing drawer action") }
 		if err := d.mutateUI(cid, func(ui *core.SessionUIState, _ *core.HudSnapshot) { prev, next := normDrawer(string(ui.OpenDrawer)), core.DrawerNone; if sub[0] != "close" && sub[0] != "none" { rk := sub[0]; if sub[0] == "toggle" { rk = "context"; if len(sub) > 1 { rk = sub[1] } }; if req := normDrawer(rk); req != core.DrawerNone && prev != req { next = req } }; ui.OpenDrawer, res.OpenDrawer, res.DrawerChanged = next, next, prev != next }); err != nil { return res, err }; res.Handled = true; return res, nil
@@ -127,11 +127,12 @@ func (d *Dispatcher) dispatchHUD(rawURI string, u *url.URL) (Result, error) {
 func (d *Dispatcher) doneToast(res *Result, cid, msg string, fn func(*core.SessionUIState, *core.HudSnapshot)) (Result, error) { res.Handled, res.Toast = true, msg; _ = d.mutateUI(cid, func(ui *core.SessionUIState, s *core.HudSnapshot) { if fn != nil { fn(ui, s) }; d.setToast(ui, msg) }); return *res, nil }
 func (d *Dispatcher) copyText(t string) error { if d.Deps.CopyText != nil { return d.Deps.CopyText(t) }; return term.CopyToClipboard(t, d.Deps.TTYOut) }
 func (d *Dispatcher) setToast(ui *core.SessionUIState, msg string) { exp := d.now().Add(DefaultToastTTL); ui.ToastMessage, ui.ToastExpiresAt = msg, &exp }
-func (d *Dispatcher) mutateUI(cid string, fn func(*core.SessionUIState, *core.HudSnapshot)) error { sp, cp := core.SessionStatePath(cid), core.SnapshotCachePath(cid); ui, _ := core.ReadJSONOptional(sp, core.SessionUIState{}); ui.ConversationID = cid; var snap core.HudSnapshot; var spPtr *core.HudSnapshot; if core.ReadJSONSafe(cp, &snap) == nil { spPtr = &snap }; fn(&ui, spPtr); ui.UpdatedAt = d.now(); if err := core.WriteJSONAtomic(sp, ui); err != nil { return err }; if spPtr != nil { spPtr.UI = ui; _ = core.WriteJSONCompactAtomic(cp, spPtr) }; if !d.Deps.DisableSIGWINCH { notifyHostPID(ui.HostPID); if ui.DockPID > 1 && ui.DockPID != ui.HostPID { notifyHostPID(ui.DockPID) } }; return nil }
-func NotifyActiveSessions() int {
+func (d *Dispatcher) mutateUI(cid string, fn func(*core.SessionUIState, *core.HudSnapshot)) error { sp, cp := core.SessionStatePath(cid), core.SnapshotCachePath(cid); ui, _ := core.ReadJSONOptional(sp, core.SessionUIState{}); ui.ConversationID = cid; if w := strings.TrimSpace(os.Getenv("AGY_HUD_WRAP_ID")); w != "" && ui.WrapID == "" { ui.WrapID = w }; var snap core.HudSnapshot; var spPtr *core.HudSnapshot; if core.ReadJSONSafe(cp, &snap) == nil { spPtr = &snap }; fn(&ui, spPtr); ui.UpdatedAt = d.now(); if err := core.WriteJSONAtomic(sp, ui); err != nil { return err }; if spPtr != nil { spPtr.UI = ui; _ = core.WriteJSONCompactAtomic(cp, spPtr) }; if !d.Deps.DisableSIGWINCH { notifyHostPID(ui.HostPID); if ui.DockPID > 1 && ui.DockPID != ui.HostPID { notifyHostPID(ui.DockPID) } }; return nil }
+func NotifyActiveSessions() int { return notifyActiveExcept() }
+func notifyActiveExcept(skip ...int) int {
 	if os.Getenv("AGY_HUD_DISABLE_SIGWINCH") == "1" { return 0 }
 	dir := core.SessionStateDir(); ents, err := os.ReadDir(dir); if err != nil { return 0 }
-	self, seen, dead, n := os.Getpid(), map[int]bool{}, map[int]bool{}, 0
+	self, seen, dead, n := os.Getpid(), map[int]bool{}, map[int]bool{}, 0; for _, p := range skip { if p > 1 { seen[p] = true } }
 	ping := func(pid int) bool { if pid <= 1 || pid == self { return false }; if seen[pid] { return !dead[pid] }; seen[pid] = true; if err := notifyRefreshErr(pid); err == nil { n++; return true } else if isDeadProcErr(err) { dead[pid] = true }; return false }
 	for _, e := range ents {
 		if e.IsDir() { continue }; name, full := e.Name(), filepath.Join(dir, e.Name())

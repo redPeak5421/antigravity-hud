@@ -75,6 +75,13 @@ func (t *OutputTracker) rowBytesLocked(row1 int) ([]byte, []byte, int) {
 }
 func matchRowTarget(trim, norm []byte, rc int, pt *plainTarget) bool { return pt.valid && rc >= 4 && (bytes.Contains(trim, pt.trim) || bytes.Contains(norm, pt.norm) || bytes.Contains(norm, pt.pref) || (pt.hasPre && bytes.Contains(norm, markPresetB)) || (pt.hasDash && bytes.Contains(norm, markDashB)) || (pt.hasHsh && bytes.Contains(norm, markHashB)) || (len(pt.qTok) > 0 && bytes.Contains(norm, pt.qTok))) }
 func (t *OutputTracker) RowMatchesPlainLine(row1 int, plainLine string) bool { t.mu.Lock(); defer t.mu.Unlock(); var pt plainTarget; pt, t.pb = buildPlainTarget(t.pb[:0], plainLine); if !pt.valid { return false }; tr, nm, rc := t.rowBytesLocked(row1); return matchRowTarget(tr, nm, rc, &pt) }
+func (t *OutputTracker) RowColOffset(row1 int, plainLine string) int {
+	t.mu.Lock(); defer t.mu.Unlock(); if row1 < 1 || row1 > t.termRows { return 0 }; p := t.physRow(row1 - 1); rl := t.rowLen[p]; if rl == 0 { return 0 }
+	tr := strings.TrimSpace(plainLine); if tr == "" { return 0 }; cells := t.cells[p*t.termCols : p*t.termCols+rl]
+	var pat [6]rune; pn := 0; for _, r := range tr { if pn < len(pat) { pat[pn] = r; pn++ } else { break } }
+	for c := 0; c < rl; c++ { if cells[c] != pat[0] { continue }; ok, k, j := true, c, 0; for j < pn && k < rl { if cells[k] == 0 { k++; continue }; if cells[k] != pat[j] { ok = false; break }; k++; j++ }; if ok && j == pn { return c } }
+	return 0
+}
 func (t *OutputTracker) countMatchedTargetsLocked(topRow int, pts []plainTarget) int { m := 0; for k := range pts { if rn := topRow + k; rn >= 1 && rn <= t.termRows && pts[k].valid { if tr, nm, rc := t.rowBytesLocked(rn); matchRowTarget(tr, nm, rc, &pts[k]) { m++ } } }; return m }
 func (t *OutputTracker) FindPlainLineTopRow(plainLines []string) int {
 	if len(plainLines) == 0 { return 0 }; t.mu.Lock(); defer t.mu.Unlock(); var ptArr [8]plainTarget; pb, pts, nonEmpty := t.pb[:0], ptArr[:0], 0
@@ -171,9 +178,9 @@ func (t *OutputTracker) handleCSIBytesLocked(params []byte, final byte, saw *boo
 		if final != 'h' && final != 'l' { return false }; en, wasMouse, wasAlt, reassert := final == 'h', t.agyMouse, t.altScreen, false
 		for i := 1; i <= len(params); {
 			v, hasDig := 0, false; for i < len(params) && params[i] != ';' { if params[i] >= '0' && params[i] <= '9' { v, hasDig = v*10+int(params[i]-'0'), true } else { hasDig = false }; i++ }; i++; if !hasDig { continue }
-			switch v { case 2026: t.syncOutput = en; case 9, 1006: if !en { reassert = true }; case 1000: t.mouse1000 = en; if !en { reassert = true }; case 1002: t.mouse1002 = en; case 1003: t.mouse1003 = en; case 1049, 1047, 47: if en { if !t.altScreen { if v == 1049 { t.savedRow, t.savedCol = t.curRow, t.curCol }; t.savedCells, t.savedRowLen, t.savedRowHasWide, t.savedTopIdx, t.savedRows, t.savedCols = append([]rune(nil), t.cells...), append([]int(nil), t.rowLen...), append([]bool(nil), t.rowHasWide...), t.topIdx, t.termRows, t.termCols }; t.altScreen, t.curRow, t.curCol = true, 1, 1; t.clearAllLocked() } else { t.altScreen = false; if t.savedCells != nil { t.cells, t.rowLen, t.rowHasWide = resizeFlatGrid(t.savedCells, t.savedRowLen, t.savedRowHasWide, t.savedTopIdx, t.savedRows, t.savedCols, t.termRows, t.termCols); t.topIdx, t.savedCells, t.savedRowLen, t.savedRowHasWide = 0, nil, nil, nil }; if v == 1049 { t.curRow, t.curCol = clamp1(t.savedRow, t.termRows), clamp1(t.savedCol, t.termCols) } } }
+			switch v { case 2026: t.syncOutput = en; case 9, 1006: if !en { reassert = true }; case 1000: t.mouse1000 = en; reassert = true; case 1002: t.mouse1002 = en; reassert = true; case 1003: t.mouse1003 = en; if !en { reassert = true }; case 1049, 1047, 47: if en { if !t.altScreen { if v == 1049 { t.savedRow, t.savedCol = t.curRow, t.curCol }; t.savedCells, t.savedRowLen, t.savedRowHasWide, t.savedTopIdx, t.savedRows, t.savedCols = append([]rune(nil), t.cells...), append([]int(nil), t.rowLen...), append([]bool(nil), t.rowHasWide...), t.topIdx, t.termRows, t.termCols }; t.altScreen, t.curRow, t.curCol = true, 1, 1; t.clearAllLocked() } else { t.altScreen = false; if t.savedCells != nil { t.cells, t.rowLen, t.rowHasWide = resizeFlatGrid(t.savedCells, t.savedRowLen, t.savedRowHasWide, t.savedTopIdx, t.savedRows, t.savedCols, t.termRows, t.termCols); t.topIdx, t.savedCells, t.savedRowLen, t.savedRowHasWide = 0, nil, nil, nil }; if v == 1049 { t.curRow, t.curCol = clamp1(t.savedRow, t.termRows), clamp1(t.savedCol, t.termCols) } } }
 		}
-		t.agyMouse = t.mouse1000 || t.mouse1002 || t.mouse1003; if (wasAlt && !t.altScreen) || (wasMouse && !t.agyMouse) { t.suspended = false; return !t.agyMouse }; return !t.agyMouse && reassert && !t.suspended
+		t.agyMouse = t.mouse1000 || t.mouse1002 || t.mouse1003; if (wasAlt && !t.altScreen) || (wasMouse && !t.agyMouse) { t.suspended = false; return !t.agyMouse }; return reassert && !t.suspended
 	}
 	if len(params) > 0 && (params[0] < '0' || params[0] > '9') && params[0] != ';' { return false }; p1 := func(def int) int { return parseCSIParamB(params, def, true) }
 	switch final {

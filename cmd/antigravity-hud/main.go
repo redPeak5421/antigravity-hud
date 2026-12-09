@@ -172,7 +172,7 @@ func runAction(args []string, stdout, stderr io.Writer) int { _, _, js, rest := 
 func loadRichSnapshotForUI(cid string, w int) (*core.HudSnapshot, error) {
 	var sn core.HudSnapshot; if core.ReadJSONSafe(core.SnapshotCachePath(cid), &sn) != nil { sn = core.HudSnapshot{GeneratedAt: time.Now().UTC(), ConversationID: cid, SessionID: cid} }
 	pd := sn.Git.RepoRoot; if sn.Status != nil && sn.Status.EffectiveProjectDir() != "" { pd = sn.Status.EffectiveProjectDir() }; sn.Config = config.Load(pd)
-	if ui, ok := core.ReadJSONOptional(core.SessionStatePath(cid), sn.UI); ok { sn.UI = ui; if ui.ActivePreset != "" { sn.Config = core.ApplyPreset(sn.Config, ui.ActivePreset) }; if ui.ActiveTheme != "" { sn.Config.Theme = ui.ActiveTheme } }
+	if sp := core.SessionStatePath(cid); func() bool { ui, ok := core.ReadJSONOptional(sp, sn.UI); if !ok { return false }; sn.UI, sn.Config = ui, telemetry.ResolveEffectiveAppearance(sn.Config, ui, sp); if telemetry.IsUserConfigNewer(ui, sp) { sn.UI.ActivePreset, sn.UI.ActiveTheme, sn.UI.ActiveLanguage = "", "", "" }; return true }() {}
 	sn.Config.Language = telemetry.ResolveEffectiveLanguage(sn.Config.Language, sn.UI); if st, e := media.ListStaged(cid); e == nil { sn.StagedMedia = st }
 	if sn.Config.Display.ShowClipboard { if c, ok := core.ReadJSONOptional(core.ClipboardCachePath(), core.ClipboardMedia{}); ok { sn.Clipboard = &c } } else { sn.Clipboard = nil }
 	if sn.Config.Display.ShowRecentScreenshots { if sh := fastLatestRecentScreenshot(cid); sh != nil { sn.RecentScreenshot = sh } } else { sn.RecentScreenshot = nil }

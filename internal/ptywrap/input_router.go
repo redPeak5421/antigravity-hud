@@ -108,6 +108,8 @@ func hitTestWithScreenRow(hm *core.PtyHitmap, anchorTopRow, termRows int, tracke
 	if hm == nil || hm.LineCount <= 0 { return false, nil, 0 }; top := 0
 	if tracker != nil && len(hm.PlainLines) > 0 { if top = tracker.matchDirectRowTopRow(row1, hm.PlainLines); top <= 0 { top = tracker.FindPlainLineTopRow(hm.PlainLines) } }
 	if top <= 0 && anchorTopRow > 0 { top = anchorTopRow }; if top <= 0 { top = max(1, termRows-hm.LineCount+1) }
-	in, rect := HitTest(hm, top, termRows, col1, row1); return in, rect, top
+	colOff := 0; if relY := row1 - top; tracker != nil && relY >= 0 && relY < len(hm.PlainLines) { colOff = tracker.RowColOffset(row1, hm.PlainLines[relY]) }
+	if colOff > 0 && col1-1 < colOff { return false, nil, top }
+	in, rect := HitTest(hm, top, termRows, col1-colOff, row1); return in, rect, top
 }
 func cloneBytes(b []byte) []byte { cp := make([]byte, len(b)); copy(cp, b); return cp }

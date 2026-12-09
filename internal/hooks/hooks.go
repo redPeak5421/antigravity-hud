@@ -34,7 +34,10 @@ func Dispatch(ctx context.Context, event string, in *core.HookInput, deps HooksD
 		if wrapID != "" { var cur core.LatestSessionPointer; if wp := core.WrapSessionPointerPath(wrapID); !core.IsEphemeralSessionID(convID) || core.ReadJSONSafe(wp, &cur) != nil || core.IsEphemeralSessionID(cur.ConversationID) { _ = core.WriteJSONCompactAtomic(wp, &ptr) } }
 	}
 	switch ev {
-	case "session-start": var ui core.SessionUIState; if sp := core.SessionStatePath(convID); core.ReadJSONSafe(sp, &ui) != nil || ui.ConversationID == "" { ui.ConversationID, ui.OpenDrawer, ui.UpdatedAt = convID, cmp.Or(ui.OpenDrawer, core.DrawerNone), now; _ = core.WriteJSONCompactAtomic(sp, &ui) }; touchLatest()
+	case "session-start":
+		sp := core.SessionStatePath(convID); var ui core.SessionUIState; ex := core.ReadJSONSafe(sp, &ui) == nil; if ex && telemetry.IsUserConfigNewer(ui, sp) { ui.ActivePreset, ui.ActiveTheme, ui.ActiveLanguage = "", "", "" }
+		if !ex || ui.ConversationID == "" || wrapID == "" || ui.WrapID != wrapID { ui.OpenDrawer, ui.PreviewMediaID = core.DrawerNone, "" }; ui.ConversationID, ui.WrapID, ui.UpdatedAt = convID, wrapID, now; _ = core.WriteJSONCompactAtomic(sp, &ui); telemetry.InvalidateUICache(convID)
+		if ui.OpenDrawer == core.DrawerNone { var sn core.HudSnapshot; cp := core.SnapshotCachePath(convID); if core.ReadJSONSafe(cp, &sn) == nil && (sn.UI.OpenDrawer != core.DrawerNone || sn.UI.PreviewMediaID != "") { sn.UI.OpenDrawer, sn.UI.PreviewMediaID = core.DrawerNone, ""; _ = core.WriteJSONCompactAtomic(cp, &sn) } }; touchLatest()
 	case "post-invocation": touchLatest()
 	case "stop": _ = os.Remove(activeToolPath(convID)); touchLatest(); return core.NewStopHookOutput()
 	case "pre-tool": if in.ToolCall != nil && in.ToolCall.Name != "" { _ = core.WriteJSONCompactAtomic(activeToolPath(convID), &ToolTimingRecord{ToolID: in.ToolCall.ID, ToolName: in.ToolCall.Name, StepIdx: in.StepIdx, TargetPath: toolPath(in.ToolCall.Args), StartedAt: now}) }; return core.NewAllowHookOutput()
