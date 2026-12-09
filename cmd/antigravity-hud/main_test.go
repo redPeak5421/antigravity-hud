@@ -11,6 +11,12 @@ func TestCLIEndToEndFastPathAndZeroNetHTTP(t *testing.T) {
 	runCLI := func(in string, args ...string) (int, string, string) { var out, errB bytes.Buffer; code := runWithIO(context.Background(), args, strings.NewReader(in), &out, &errB); return code, out.String(), errB.String() }
 
 	if c, o, _ := runCLI(`{"conversation_id":"s1","model":{"display_name":"Gemini 3.1 Pro"},"terminal_width":120}`, "render"); c != 0 || !strings.Contains(o, "Gemini") { t.Fatalf("render: %d %q", c, o) }
+	// Pre-existing OS link handler on disk must NOT force OSC 8 hyperlinks, and welcome-screen empty conversation_id must NOT resolve to "brain".
+	fakeApp := filepath.Join(dataDir, "integrations", "AntigravityHUDHandler.app", "Contents", "MacOS", "agy-hud-handler")
+	_ = os.MkdirAll(filepath.Dir(fakeApp), 0o755); _ = os.WriteFile(fakeApp, []byte("#!/bin/sh\n"), 0o755)
+	if c, o, _ := runCLI(`{"transcript_path":"`+filepath.ToSlash(filepath.Join(agyDir, "brain"))+"//.system_generated/logs/transcript.jsonl"+`","model":{"display_name":"Gemini 4 Neon"},"terminal_width":120}`, "render"); c != 0 || strings.Contains(o, "\x1b]8;") { t.Fatalf("unexpected OSC8 with link handler on disk: %d %q", c, o) }
+	if _, e := os.Stat(core.SnapshotCachePath("brain")); e == nil { t.Fatal("welcome-screen transcript path must not resolve session ID to brain") }
+	_ = os.RemoveAll(filepath.Join(dataDir, "integrations"))
 	if c, o, _ := runCLI(`{corrupt json`, "render"); c != 0 || strings.TrimSpace(o) == "" { t.Fatalf("corrupt render: %d %q", c, o) }
 	if c, o, _ := runCLI(`{"conversation_id":"s1"}`, "--preset", "zen", "--width", "72"); c != 0 || strings.TrimSpace(o) == "" { t.Fatalf("flag render: %d %q", c, o) }
 	t.Setenv("AGY_HUD_PTY_ACTIVE", "1"); t.Setenv("AGY_HUD_WRAP_ID", "w1"); if c, _, _ := runCLI(`{"conversation_id":"s1","terminal_width":100}`); c != 0 { t.Fatal("pty render") }

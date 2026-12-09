@@ -1,8 +1,8 @@
 #!/bin/sh
 # Antigravity HUD portable POSIX launcher (darwin/linux, arm64/amd64).
 set -u
-P=0; HK=0; SS=0; BG="${AGY_HUD_BG_HYDRATE:-0}"; [ "$BG" = 1 ] && P=1
-case "${1:-}" in ""|[Rr][Ee][Nn][Dd][Ee][Rr]|[Ss][Tt][Aa][Tt][Uu][Ss][Ll][Ii][Nn][Ee]) P=1 ;; [Hh][Oo][Oo][Kk]) P=1; HK=1; case "${2:-}" in [Ss][Ee][Ss][Ss][Ii][Oo][Nn]-[Ss][Tt][Aa][Rr][Tt]|[Ss][Ee][Ss][Ss][Ii][Oo][Nn][Ss][Tt][Aa][Rr][Tt]) SS=1 ;; esac ;; -v|--version|-V|--VERSION|-h|--help|-H|--HELP) ;; -*) P=1 ;; esac
+P=0; HK=0; SS=0; MCP=0; BG="${AGY_HUD_BG_HYDRATE:-0}"; [ "$BG" = 1 ] && P=1
+case "${1:-}" in ""|[Rr][Ee][Nn][Dd][Ee][Rr]|[Ss][Tt][Aa][Tt][Uu][Ss][Ll][Ii][Nn][Ee]) P=1 ;; [Mm][Cc][Pp]) P=1; MCP=1 ;; [Hh][Oo][Oo][Kk]) P=1; HK=1; case "${2:-}" in [Ss][Ee][Ss][Ss][Ii][Oo][Nn]-[Ss][Tt][Aa][Rr][Tt]|[Ss][Ee][Ss][Ss][Ii][Oo][Nn][Ss][Tt][Aa][Rr][Tt]) SS=1 ;; esac ;; -v|--version|-V|--VERSION|-h|--help|-H|--HELP) ;; -*) P=1 ;; esac
 LO=0; LD=""; WD=""; TF=""
 cln() { [ -n "$TF" ] && rm -f "$TF" 2>/dev/null; [ -n "$WD" ] && rm -rf "$WD" 2>/dev/null; [ "$LO" -eq 1 ] && [ -n "$LD" ] && { rm -rf "$LD" 2>/dev/null; LO=0; }; true; }
 bye() { cln; trap - EXIT INT TERM HUP; if [ "$P" -eq 1 ]; then [ "$HK" -eq 1 ] && [ "$BG" != 1 ] && printf '{}\n'; exit 0; fi; exit "$1"; }
@@ -17,7 +17,7 @@ S="$D/$(basename "$SP")"; R="$(cd "$D/.." 2>/dev/null && pwd -P)" || fail "resol
 case "$(uname -s 2>/dev/null)" in Darwin|darwin) OS=darwin ;; Linux|linux) OS=linux ;; *) fail "unsupported OS" ;; esac
 case "$(uname -m 2>/dev/null)" in arm64|aarch64) ARCH=arm64 ;; x86_64|amd64) ARCH=amd64 ;; *) fail "unsupported arch" ;; esac
 V=""; if [ -f "$R/plugin.json" ]; then while IFS= read -r l || [ -n "$l" ]; do case "$l" in *'"version"'*) t="${l#*\"version\"*:}"; t="${t#*\"}"; V="${t%%\"*}"; break ;; esac; done <"$R/plugin.json"; fi
-V="${V#v}"; case "$V" in ""|*[!0-9A-Za-z.+-]*) V="0.5.4" ;; esac
+V="${V#v}"; case "$V" in ""|*[!0-9A-Za-z.+-]*) V="0.5.5" ;; esac
 M=installed; F="${AGY_HUD_FORCE_REBUILD:-}"
 if [ "${AGY_HUD_DEV_MODE:-}" = 1 ]; then M=git
 elif [ "${AGY_HUD_INSTALL_MODE:-}" != 1 ] && [ -e "$R/.git" ]; then
@@ -64,11 +64,44 @@ find_agy_pid() {
   done
 }
 wake_agy() { [ -n "${AGY_HUD_WAKE_PID:-}" ] && [ "${AGY_HUD_WAKE_PID}" -gt 1 ] 2>/dev/null && kill -WINCH "${AGY_HUD_WAKE_PID}" 2>/dev/null || true; }
+sh_mcp() {
+  TB="$(printf '\t')"
+  while IFS= read -r ln || [ -n "$ln" ]; do
+    case "$ln" in *'"id"'*:*) ;; *) continue ;; esac
+    t="${ln#*\"id\"}"; t="${t#*:}"
+    while :; do case "$t" in ' '*|"$TB"*) t="${t#?}" ;; *) break ;; esac; done
+    case "$t" in
+      null*) continue ;;
+      \"*) t="${t#\"}"; id="\"${t%%\"*}\"" ;;
+      [0-9-]*) id=""; r="$t"; while [ -n "$r" ]; do c="${r%"${r#?}"}"; case "$c" in [0-9-]) id="$id$c"; r="${r#?}" ;; *) break ;; esac; done; [ -n "$id" ] || continue ;;
+      *) continue ;;
+    esac
+    m=""
+    case "$ln" in *'"method"'*:*) mt="${ln#*\"method\"}"; mt="${mt#*:}"; mt="${mt#*\"}"; m="${mt%%\"*}" ;; esac
+    case "$m" in
+      initialize)
+        pv="2024-11-05"
+        case "$ln" in *'"protocolVersion"'*:*) pt="${ln#*\"protocolVersion\"}"; pt="${pt#*:}"; pt="${pt#*\"}"; p2="${pt%%\"*}"; [ -n "$p2" ] && pv="$p2" ;; esac
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"%s","capabilities":{},"serverInfo":{"name":"antigravity-hud","version":"%s"}}}\n' "$id" "$pv" "$V" ;;
+      notifications/*) continue ;;
+      ping) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+      tools/list) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}\n' "$id" ;;
+      resources/list) printf '{"jsonrpc":"2.0","id":%s,"result":{"resources":[]}}\n' "$id" ;;
+      resources/templates/list) printf '{"jsonrpc":"2.0","id":%s,"result":{"resourceTemplates":[]}}\n' "$id" ;;
+      prompts/list) printf '{"jsonrpc":"2.0","id":%s,"result":{"prompts":[]}}\n' "$id" ;;
+      *) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"method not found"}}\n' "$id" ;;
+    esac
+  done
+  bye 0
+}
 if [ "$M" = git ]; then
   CB="$R/bin/.antigravity-hud-$OS-$ARCH"
   stale() { [ -x "$CB" ] && [ "$F" != 1 ] || return 0; set --; for p in "$R/cmd" "$R/internal" "$R/go.mod" "$R/go.sum"; do [ -e "$p" ] && set -- "$@" "$p"; done; [ "$#" -gt 0 ] && [ -n "$(find "$@" -newer "$CB" -print 2>/dev/null | head -n 1)" ]; }
   stale || { [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}; }
-  if [ "$P" -eq 1 ] && [ "$BG" != 1 ] && [ -x "$CB" ]; then (AGY_HUD_BG_HYDRATE=1 "$S" &) </dev/null >/dev/null 2>&1; run "$CB" ${1+"$@"}; fi
+  if [ "$P" -eq 1 ] && [ "$BG" != 1 ]; then
+    if [ -x "$CB" ] && { [ "$MCP" -eq 0 ] || "$CB" help 2>/dev/null | grep -q mcp; }; then (AGY_HUD_BG_HYDRATE=1 "$S" &) </dev/null >/dev/null 2>&1; run "$CB" ${1+"$@"}; fi
+    if [ "$MCP" -eq 1 ]; then (AGY_HUD_BG_HYDRATE=1 "$S" &) </dev/null >/dev/null 2>&1; sh_mcp; fi
+  fi
   lock "$R/bin/.antigravity-hud-build.lock"
   [ "$F" != 1 ] && ! stale && { [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}; }
   WD="$R/bin/.antigravity-hud-build.$$"; mkdir -p "$WD" 2>/dev/null || fail "mkdir"
@@ -97,11 +130,21 @@ swap() {
 [ "$F" != 1 ] && [ -x "$CB" ] && { if [ -w "$D" ] && is_l "$S"; then "$CB" --version >/dev/null 2>&1 && swap "$CB" ${1+"$@"} || rm -f "$CB" 2>/dev/null; else [ "$BG" = 1 ] && bye 0; export PLUGIN_ROOT="${PLUGIN_ROOT:-$R}"; run "$CB" ${1+"$@"}; fi; }
 if [ "$P" -eq 1 ] && [ "$BG" != 1 ]; then
   PREV=""; if [ -x "$PB" ]; then PREV="$PB"; else for c in "$CD"/antigravity-hud-v*-"$OS"-"$ARCH"; do [ -x "$c" ] && { PREV="$c"; break; }; done; fi
-  if [ -n "$PREV" ]; then (AGY_HUD_BG_HYDRATE=1 "$S" &) </dev/null >/dev/null 2>&1; run "$PREV" ${1+"$@"}; fi
+  if [ -n "$PREV" ]; then
+    WP=""; [ "$MCP" -eq 1 ] && WP="$(find_agy_pid || true)"
+    if [ "$MCP" -eq 0 ] || "$PREV" help 2>/dev/null | grep -q mcp; then
+      (AGY_HUD_BG_HYDRATE=1 AGY_HUD_WAKE_PID="$WP" "$S" &) </dev/null >/dev/null 2>&1; run "$PREV" ${1+"$@"}
+    else
+      is_lock_busy "$LKD" || (AGY_HUD_BG_HYDRATE=1 AGY_HUD_WAKE_PID="$WP" "$S" &) </dev/null >/dev/null 2>&1
+      sh_mcp
+    fi
+  fi
   if [ "$SS" -eq 0 ]; then
-    is_lock_busy "$LKD" && bye 0
-    WP="$(find_agy_pid || true)"
-    (AGY_HUD_BG_HYDRATE=1 AGY_HUD_WAKE_PID="$WP" "$S" &) </dev/null >/dev/null 2>&1
+    if ! is_lock_busy "$LKD"; then
+      WP="$(find_agy_pid || true)"
+      (AGY_HUD_BG_HYDRATE=1 AGY_HUD_WAKE_PID="$WP" "$S" &) </dev/null >/dev/null 2>&1
+    fi
+    [ "$MCP" -eq 1 ] && sh_mcp
     bye 0
   fi
 fi

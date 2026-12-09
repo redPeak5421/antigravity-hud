@@ -20,7 +20,7 @@ antigravity-hud install [--stack] [--shell-hook=false] [--setup-links]
 antigravity-hud uninstall [--restore]
 antigravity-hud doctor [--json]
 ```
-- **Auto-install & Auto-update:** `mcp_config.json` (`antigravity-hud mcp`, 0 tools / 0 prompt tokens) runs automatically on `agy` startup (plus `SessionStart`/`render`), hydrating the native binary in place (`0 B` bloat) and running version-stamped `EnsureInstalled()` (wires `settings.json` `statusLine`, creates `config.json`, symlinks `$PATH`, installs dynamic `agy()` in `~/.zshrc`, registers OS handler asynchronously). `uninstall` writes `uninstalled.marker` until manual `install` or fresh `agy plugin install`.
+- **Auto-install & Auto-update:** `mcp_config.json` (`antigravity-hud mcp`, 0 tools / 0 prompt tokens, non-blocking startup handshake + async hydration) runs automatically on `agy` startup (plus `SessionStart`/`render`), hydrating the native binary in place (`0 B` bloat) and running version-stamped `EnsureInstalled()` (wires `settings.json` `statusLine`, creates `config.json` with `osc8Links`/`osc8Actions` off, symlinks `$PATH`, installs dynamic `agy()` in `~/.zshrc`). OS link handlers are strictly opt-in via `setup-links`. `uninstall` writes `uninstalled.marker` until manual `install` or fresh `agy plugin install`.
 - **Hot-apply (zero restart, zero `source ~/.zshrc`):** `update`, `agy plugin install`, `config set`, `preset`, and `theme` apply live via background hydration (`AGY_HUD_BG_HYDRATE=1`), `SIGWINCH` (`NotifyActiveSessions`), `wrap` hot-delegation (`AGY_HUD_MODAL_CHILD=1`), and `dock` `syscall.Exec`.
 - **Sandbox:** `install`/`uninstall` write `~/.gemini/antigravity-cli/settings.json`; `update` hits GitHub (`BypassSandbox: true`). `render`/`hook`/`doctor` are zero-network.
 

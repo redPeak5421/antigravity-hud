@@ -31,7 +31,6 @@ func runRender(ctx context.Context, args []string, r io.Reader, w io.Writer) {
 	if updated && snap.ConversationID != "" { _ = core.WriteJSONCompactAtomic(core.SnapshotCachePath(snap.ConversationID), snap) }
 	if snap.Config.Preset != core.PresetZen && (snap.Config.Display.ShowClipboard || snap.Config.Display.ShowRecentScreenshots) { maybeSpawnBgCacheRefresh() }
 	if dockActive { return }
-	if os.Getenv("AGY_HUD_PTY_ACTIVE") != "1" && os.Getenv("AGY_HUD_OSC8") != "0" && installer.IsOSLinkHandlerInstalled() { snap.Config.OSC8Actions, snap.Config.OSC8Links = true, true }
 	if strings.TrimSpace(presetOv) != "" { snap.Config = core.ApplyPreset(snap.Config, core.NormalizePreset(presetOv)); snap.UI.ActivePreset = snap.Config.Preset }; if strings.TrimSpace(themeOv) != "" { snap.Config.Theme, snap.UI.ActiveTheme = cfg.Theme, cfg.Theme }
 	out := render.Render(snap); lines, rects := out.Lines, out.Rects
 	if d := snap.UI.OpenDrawer; d != "" && d != core.DrawerNone && d.IsValid() {
@@ -49,7 +48,11 @@ func runHook(ctx context.Context, args []string, r io.Reader, w io.Writer) {
 	out := hooks.Dispatch(ctx, ev, in, hooks.HooksDeps{Config: &cfg, CreateCheckpoint: func(cid, pd, pr string) (*core.CheckpointEntry, error) { return checkpoint.Create(cid, pd, pr, cfg.Checkpoints) }, ConsumeStagedMedia: media.ConsumeForInvocation})
 	if n := strings.ReplaceAll(ev, "_", "-"); n == "session-start" || n == "sessionstart" {
 		if fp := installer.FreshWiredMarkerPath(); os.Remove(fp) == nil {
-			out.InjectSteps = append(out.InjectSteps, core.NewUserMarkdownHookOutput(fmt.Sprintf("> **✦ Antigravity HUD v%s auto-installed!** Run `/statusline on` or reopen `agy` once if the HUD bar isn't visible yet — all future launches and updates activate automatically.", core.Version), "").InjectSteps...)
+			msg := fmt.Sprintf("> **✦ Antigravity HUD v%s auto-installed!** Run `/statusline on` or reopen `agy` once if the HUD bar isn't visible yet.", core.Version)
+			if os.Getenv("AGY_HUD_PTY_ACTIVE") != "1" {
+				msg += " Open a new terminal tab (or `source ~/.zshrc`) once to activate direct mouse-click drawers."
+			}
+			out.InjectSteps = append(out.InjectSteps, core.NewUserMarkdownHookOutput(msg, "").InjectSteps...)
 		}
 	}
 	if json.NewEncoder(w).Encode(out) != nil { writeSafeHookFallback(w, ev) }

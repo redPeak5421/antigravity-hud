@@ -54,9 +54,22 @@ func TestZeroTouchAutoInstallSymlinkMarkerAndDynamicShell(t *testing.T) {
 	if _, chg, _ := ManagePathSymlink("", true); chg { t.Fatal("removed file") }; if raw, _ := os.ReadFile(nonHud); string(raw) != "keep-me" { t.Fatal("file altered") }; _ = os.Remove(nonHud)
 	if chg, err := EnsureInstalled(); err != nil || !chg { t.Fatalf("first EnsureInstalled: %v %v", chg, err) }
 	if chg, err := EnsureInstalled(); err != nil || chg { t.Fatalf("in-proc fast path: %v %v", chg, err) }; autoInstallCache.Store(nil); if chg, err := EnsureInstalled(); err != nil || chg { t.Fatalf("stamp fast path: %v %v", chg, err) }
+	// Level-2 stamp fast-path when agy normalizes settings.json mtime without changing statusLine.command.
+	if stTouch := time.Now().Add(2 * time.Second); os.Chtimes(core.SettingsJSONPath(), stTouch, stTouch) == nil {
+		autoInstallCache.Store(nil)
+		if chg, err := EnsureInstalled(); err != nil || chg { t.Fatalf("level-2 mtime fast path: %v %v", chg, err) }
+	}
+	// One-time v3 upgrade migration: disables legacy osc8Links/osc8Actions, removes legacy AntigravityHUDHandler.app, and never auto-creates it.
+	legacyApp := filepath.Join(core.DataDir(), "integrations", "AntigravityHUDHandler.app", "Contents", "MacOS", "agy-hud-handler")
+	_ = os.MkdirAll(filepath.Dir(legacyApp), 0o755); _ = os.WriteFile(legacyApp, []byte("#!/bin/sh\n"), 0o755)
+	_ = core.WriteJSONAtomic(core.PrimaryUserConfigPath(), map[string]any{"theme": "nord", "osc8Links": true, "osc8Actions": true})
+	_ = core.WriteBytesAtomic(AutoInstallStampPath(), []byte("v2\n0.5.4\n"+plugBin+"\n1\n\n\n\n"), 0o600); autoInstallCache.Store(nil)
+	if chg, err := EnsureInstalled(); err != nil || !chg { t.Fatalf("v3 migration: %v %v", chg, err) }
+	if rawC, _ := os.ReadFile(core.PrimaryUserConfigPath()); !strings.Contains(string(rawC), `"osc8Links": false`) || !strings.Contains(string(rawC), `"osc8Actions": false`) || !strings.Contains(string(rawC), `"theme": "nord"`) { t.Fatalf("v3 osc8 migration failed: %s", rawC) }
+	if IsOSLinkHandlerInstalled() { t.Fatalf("v3 migration must remove legacy OS link handler and never auto-create it") }
 	origVer := core.Version; core.Version = "9.9.9-upgrade"; t.Cleanup(func() { core.Version = origVer }); autoInstallCache.Store(nil)
 	if _, err := EnsureInstalled(); err != nil { t.Fatalf("upgrade stamp refresh: %v", err) }
-	if rawS, _ := os.ReadFile(AutoInstallStampPath()); !strings.Contains(string(rawS), "9.9.9-upgrade") { t.Fatalf("stamp not refreshed for version upgrade: %s", rawS) }
+	if rawS, _ := os.ReadFile(AutoInstallStampPath()); !strings.Contains(string(rawS), "9.9.9-upgrade") || !strings.HasPrefix(string(rawS), "v3\n") { t.Fatalf("stamp not refreshed for version upgrade: %s", rawS) }
 	core.Version = origVer; autoInstallCache.Store(nil)
 	if raw, _ := os.ReadFile(core.SettingsJSONPath()); !strings.Contains(string(raw), plugBin) || !isRegularFile(core.PrimaryUserConfigPath()) { t.Fatalf("settings/config: %s", raw) }
 	if runtime.GOOS != "windows" { if tgt, e := os.Readlink(nonHud); e != nil || tgt != plugBin { t.Fatalf("symlink: %q %v", tgt, e) } }

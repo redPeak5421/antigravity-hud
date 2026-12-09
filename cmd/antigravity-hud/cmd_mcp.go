@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bufio"; "context"; "encoding/json"; "io"; "strings"
+	"bufio"; "context"; "encoding/json"; "io"; "strings"; "time"
 	"github.com/redpeak5421/antigravity-hud/internal/core"
 	"github.com/redpeak5421/antigravity-hud/internal/installer"
 	"github.com/redpeak5421/antigravity-hud/internal/updater"
@@ -29,12 +29,18 @@ type mcpError struct {
 // runMCP serves a minimal zero-tool MCP stdio server so `agy` automatically
 // hydrates, wires, and upgrades Antigravity HUD on startup without adding any
 // tools or prompt token overhead.
-func runMCP(_ context.Context, stdin io.Reader, stdout io.Writer) int {
+func runMCP(ctx context.Context, stdin io.Reader, stdout io.Writer) int {
+	bgDone := make(chan struct{})
 	if installer.ShouldAutoInstall() {
-		if chg, err := installer.EnsureInstalled(); err == nil && chg {
-			updater.InvalidateSnapshotCaches()
-			installer.NotifyActiveSessions()
-		}
+		go func() {
+			defer close(bgDone)
+			if chg, err := installer.EnsureInstalled(); err == nil && chg {
+				updater.InvalidateSnapshotCaches()
+				installer.NotifyActiveSessions()
+			}
+		}()
+	} else {
+		close(bgDone)
 	}
 	sc := bufio.NewScanner(stdin)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -71,6 +77,12 @@ func runMCP(_ context.Context, stdin io.Reader, stdout io.Writer) int {
 			resp.Error = &mcpError{Code: -32601, Message: "method not found: " + req.Method}
 		}
 		if enc.Encode(resp) != nil { break }
+	}
+	if ctx == nil { ctx = context.Background() }
+	select {
+	case <-bgDone:
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
 	}
 	return 0
 }

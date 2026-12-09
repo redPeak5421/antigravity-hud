@@ -77,6 +77,20 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(r4, arc4), tb4, 0o644); _ = os.WriteFile(filepath.Join(r4, "checksums.txt"), []byte(sum4+"  "+arc4+"\n"), 0o644)
 	env4 := map[string]string{"HOME": tmp4, "AGY_GEMINI_CONFIG_DIR": cfg4, "AGY_HUD_DATA_DIR": d4, "PLUGIN_DATA": d4, "AGY_HUD_RELEASE_BASE_URL": "file://" + r4}
 	if out, err := runL(filepath.Join(p4, "bin", "antigravity-hud"), env4, "hook", "pre-invocation"); err != nil || strings.TrimSpace(out) != "{}" { t.Fatalf("cold passive hook: %v %q", err, out) }
-	for dl := time.Now().Add(4 * time.Second); time.Now().Before(dl); time.Sleep(25 * time.Millisecond) { if !isBootstrapLauncher(filepath.Join(p4, "bin", "antigravity-hud")) { break } }
+	for dl := time.Now().Add(4 * time.Second); time.Now().Before(dl); time.Sleep(25 * time.Millisecond) { if b, _ := os.ReadFile(filepath.Join(p4, "bin", "antigravity-hud")); bytes.Contains(b, []byte("COLD_V044")) { break } }
 	if out, err := runL(filepath.Join(p4, "bin", "antigravity-hud"), env4, "render"); err != nil || !strings.Contains(out, "COLD_V044:render") { t.Fatalf("post-cold-hydrate render: %v %q", err, out) }
+
+	// 6. Cold passive mcp (PREV=""): responds immediately (<500ms) via POSIX sh_mcp while BG hydration swaps in the native binary.
+	tmp5 := t.TempDir(); cfg5 := filepath.Join(tmp5, ".gemini", "config"); p5, d5, r5 := filepath.Join(cfg5, "plugins", "antigravity-hud"), filepath.Join(cfg5, "plugin_data", "antigravity-hud"), filepath.Join(tmp5, "rel")
+	for _, d := range []string{filepath.Join(p5, "bin"), filepath.Join(p5, ".git"), filepath.Join(d5, "bin"), r5} { _ = os.MkdirAll(d, 0o755) }
+	_ = os.WriteFile(filepath.Join(p5, "bin", "antigravity-hud"), rawL, 0o755); _ = os.WriteFile(filepath.Join(p5, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.5.5"}`), 0o644)
+	tb5, sum5 := mkTar([]byte("#!/bin/sh\nif [ \"${1:-}\" = install ] && [ \"${2:-}\" = --auto-silent ]; then exit 0; fi\necho \"MCP_V055:$*\"\n")); arc5 := fmt.Sprintf("antigravity-hud_0.5.5_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	_ = os.WriteFile(filepath.Join(r5, arc5), tb5, 0o644); _ = os.WriteFile(filepath.Join(r5, "checksums.txt"), []byte(sum5+"  "+arc5+"\n"), 0o644)
+	env5 := map[string]string{"HOME": tmp5, "AGY_GEMINI_CONFIG_DIR": cfg5, "AGY_HUD_DATA_DIR": d5, "PLUGIN_DATA": d5, "AGY_HUD_RELEASE_BASE_URL": "file://" + r5}
+	mcpIn := "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":\"t2\",\"method\":\"tools/list\"}\n"
+	c5 := exec.Command(filepath.Join(p5, "bin", "antigravity-hud"), "mcp"); c5.Stdin = strings.NewReader(mcpIn); c5.Env = append(os.Environ(), "HOME="+tmp5, "AGY_GEMINI_CONFIG_DIR="+cfg5, "AGY_HUD_DATA_DIR="+d5, "PLUGIN_DATA="+d5, "AGY_HUD_RELEASE_BASE_URL=file://"+r5)
+	t0 := time.Now(); o5, e5 := c5.CombinedOutput(); dur := time.Since(t0)
+	if e5 != nil || dur > 500*time.Millisecond || !strings.Contains(string(o5), `"protocolVersion":"2025-03-26"`) || !strings.Contains(string(o5), `"id":"t2"`) || !strings.Contains(string(o5), `"tools":[]`) { t.Fatalf("cold sh_mcp (%v): %v %q", dur, e5, string(o5)) }
+	for dl := time.Now().Add(4 * time.Second); time.Now().Before(dl); time.Sleep(25 * time.Millisecond) { if b, _ := os.ReadFile(filepath.Join(p5, "bin", "antigravity-hud")); bytes.Contains(b, []byte("MCP_V055")) { break } }
+	if out, err := runL(filepath.Join(p5, "bin", "antigravity-hud"), env5, "render"); err != nil || !strings.Contains(out, "MCP_V055:render") { t.Fatalf("BG hydration from cold mcp did not swap launcher: %v %q", err, out) }
 }

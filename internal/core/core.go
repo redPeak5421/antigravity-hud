@@ -73,7 +73,7 @@ const (
 	HookSessionStart, HookPreInvocation, HookPostInvocation, HookPreToolUse, HookPostToolUse, HookStop, HookUserPromptSubmit = "SessionStart", "PreInvocation", "PostInvocation", "PreToolUse", "PostToolUse", "Stop", "UserPromptSubmit"
 )
 var (
-	Version          = "0.5.4"
+	Version          = "0.5.5"
 	AllDrawerKinds   = []DrawerKind{DrawerQuota, DrawerContext, DrawerMedia, DrawerGit, DrawerAgents, DrawerTools, DrawerCheckpoints, DrawerTheme}
 	PresetCycleOrder = []Preset{PresetCompact, PresetStandard, PresetFull}
 	BuiltInThemes    = []string{"antigravity", "grok-neon", "catppuccin", "tokyo-night", "nord", "gruvbox", "zen-mono", "light"}
