@@ -1,4 +1,6 @@
-# `antigravity-hud` Systems Architecture
+# `antigravity-hud` Systems Architecture / 系统架构说明
+
+[English](#1-architectural-principles--runtime-invariants) · [简体中文](#简体中文架构说明)
 
 > **Target Platform:** Google Antigravity CLI (`agy` v1.5.23+) on macOS, Linux, and Windows  
 > **Toolchain:** Go `1.27` — **100% Pure Go Standard Library (Zero external dependencies in `go.mod`)**  
@@ -185,7 +187,7 @@ To support single-command zero-touch installation (`agy plugin install https://g
   1. `hooks.json` grants `SessionStart` a `25s` timeout (other hooks stay `5s`) so first-run cold hydration and auto-wiring succeed even on slow networks.
   2. On passive invocations (`render`, `statusline`, `hook`, no args) during an upgrade over an existing native binary, `bin/antigravity-hud` immediately `exec`s the ready binary (`< 2 ms`, zero blank frames, zero hook timeout) while spawning detached background hydration (`AGY_HUD_BG_HYDRATE=1`).
   3. Hydration downloads `antigravity-hud_<version>_<os>_<arch>.tar.gz` and `checksums.txt` from `${AGY_HUD_RELEASE_BASE_URL:-https://github.com/redpeak5421/antigravity-hud/releases/download/v<version>}` (supporting `file://` directly as well as `curl`/`wget`), verifies SHA-256 (`shasum`/`sha256sum`/`openssl`), extracts `antigravity-hud`, and validates `--version` (falling back to local `CGO_ENABLED=0 go build -buildvcs=false -trimpath` if offline and Go 1.27+ is present).
-  4. On completion, hydration atomically swaps (`mv -f`) the native binary into `<PluginDir>/bin/antigravity-hud` (falling back to `<DataDir>/bin/` only when `<PluginDir>/bin` is read-only), deletes any temporary `.prev-*` or stale cached binaries under `<DataDir>/bin/`, prunes non-runtime repo bloat (`.git`, `.github`, `.gitignore`, `cmd`, `internal`, `docs`, `ARCHITECTURE.md`, `README.md`, `go.mod`, `go.sum`) for `0 B` steady-state bloat, and runs `antigravity-hud install --auto-silent` to sync wiring and broadcast `SIGWINCH`.
+  4. On completion, hydration atomically swaps (`mv -f`) the native binary into `<PluginDir>/bin/antigravity-hud` (falling back to `<DataDir>/bin/` only when `<PluginDir>/bin` is read-only), deletes any temporary `.prev-*` or stale cached binaries under `<DataDir>/bin/`, prunes non-runtime repo bloat (`.git`, `.github`, `.gitignore`, `cmd`, `internal`, `docs`, `AGENTS.md`, `ARCHITECTURE.md`, `README.md`, `go.mod`, `go.sum`) for `0 B` steady-state bloat, and runs `antigravity-hud install --auto-silent` to sync wiring and broadcast `SIGWINCH`.
 - **Zero-Touch Auto-Install (`installer.EnsureInstalled()`):**
   - Invoked automatically from `SessionStart` / `PreInvocation` / `render` only when running from `core.PluginInstallDir()` (or when `AGY_HUD_AUTO_INSTALL=1` is explicitly set, ensuring dev checkouts and `go test ./...` never touch real `~/.gemini`, `~/.zshrc`, or `~/.local/bin`).
   - Fast-paths steady-state ticks via an in-process flag plus a stat stamp (`<SessionStateDir>/auto-install.stamp` vs `settings.json` mtime) for `< 1 µs` overhead.
@@ -268,3 +270,87 @@ Shared across `internal/render` (`Rect.ActionURI` / `Rect.RightURI`), `internal/
 | `internal/hooks` | Lifecycle hook dispatcher (`session-start`, `pre-invocation`, `post-invocation`, `pre-tool`, `post-tool`, `stop`) wiring automatic checkpoints, staged media consumption, and context compaction warnings. |
 | `internal/installer` | Zero-touch `EnsureInstalled()` auto-wiring (`auto-install.stamp` fast path, `uninstalled.marker` opt-out, atomic `0600` `settings.json` `statusLine` merge/uninstall, managed `$PATH` symlink, dynamic path-free `agy()` shell hook, `NotifyActiveSessions` refresh), comprehensive `doctor` diagnostics (zero network calls), and optional OS/terminal `agy-hud://` link handler generators. |
 | `internal/updater` | Zero-`net/http` GitHub online updater (`update` / `upgrade` / `self-update`): SemVer 2.0 comparison, injectable `curl`+`file://` `Fetcher` (zero `net/http`/`crypto/tls` deps), GitHub Releases API + rate-limit redirect fallback + `--main` source flow, SHA-256 verification against `checksums.txt`, zip-slip-safe archive extraction, atomic runtime-only plugin/binary swap with rollback & duplicate cleanup, live `SIGWINCH` hot-apply signaling, and `update-check.json` cache persistence. |
+
+---
+
+## 简体中文架构说明
+
+> **目标平台：** macOS、Linux 与 Windows 上的 Google Antigravity CLI（`agy` v1.5.23+）  
+> **工具链：** Go `1.27` —— **100% 纯 Go 标准库（`go.mod` 零外部依赖）**  
+> **模块路径：** `github.com/redpeak5421/antigravity-hud`  
+> **二进制目标：** `bin/antigravity-hud`（Git 仓库内为可移植 POSIX 自举启动器；安装为插件后原地原子替换为原生 Mach-O/ELF 二进制，实现 `< 3 ms` 冷渲染延迟与零运行期网络调用）
+
+### 1. 架构原则与运行期不变量
+
+1. **零外部依赖（仅使用 Go 1.27 标准库）：**
+   - `go.mod` 不包含任何 `require` 外部依赖。JSON/JSONL 流式解析、PNG/JPEG/GIF/WebP 图像头解析、纯 Go 双线性缩放与 PNG 编码、Kitty / iTerm2 / 24 位半块字符 `▀` 图像渲染、`/dev/ptmx` PTY 分配、原始 `termios` ioctl、SGR/X10 鼠标解析、Kitty CSI-u / xterm `modifyOtherKeys` 按键解码以及原子文件读写均基于 Go 标准库实现。
+2. **100% 被动运行期遥测（零运行期网络请求）：**
+   - `antigravity-hud` 在运行期（`render`、`statusline`、`wrap`、`dashboard`、`dock`、`media`、`hook`、`doctor`）绝不发起任何外网 HTTP/API 请求。所有遥测数据仅来自 `agy` 的 `statusLine` 标准输入 JSON、本地 `transcript.jsonl` 增量 `pread` 追踪、`/swarm` 本地 JSON/JSONL 读取以及带 mtime 缓存门控的 `git --no-optional-locks` 查询。出站网络仅限显式执行 `antigravity-hud update` 及 `bin/antigravity-hud` 首次经过 SHA-256 校验的 GitHub Release 水合；仓库内通过 AST 测试强制约束 `internal/render`、`internal/hooks`、`internal/telemetry` 与 `cmd/antigravity-hud/cmd_render_hook.go` 不得引入 `net/http` 或 `internal/updater`。
+3. **熔断器免疫（Circuit-Breaker Immunity）：**
+   - `agy` 会在自定义 `statusLine` 命令连续非零退出后自动禁用状态栏。`render`、`statusline` 与 `hook` 子命令均具备顶层 `recover()` 兜底，并无条件返回退出码 `0`。
+   - `render` 与 `hook` 路径绝不修改 `/dev/tty` 原始模式，也不输出 SGR 鼠标捕获序列；交互式鼠标追踪严格限定在 `wrap`、`dock`、`dashboard` 与 `media view` 中。
+4. **严格的当前会话与单窗口隔离（`pending-<wrapID>`）：**
+   - 每次启动 `antigravity-hud wrap` 都会生成唯一的 `AGY_HUD_WRAP_ID`，并通过 `WrapSessionPointerPath(wrapID)`（`state/wrap-<wrapID>.json`）追踪当前会话。
+   - 新启动的 `agy` 窗口在收到首个会话 ID 前，会话解析严格隔离在 `pending-<wrapID>`，不会回退读取 `latest.json`，避免串用其他窗口的 `/swarm` 成员表、活跃子代理或待发送图片托盘。
+   - 内联 HUD 状态栏、`Agents` 抽屉与控制中心 Tab 1（`1: 当前会话代理`）严格限定为当前会话范围；跨工作区多会话与全局运行代理统一放在 Tab 4（`4: 全局设置`）。
+5. **严格的插件校验合规：**
+   - 所有斜杠命令均位于 `skills/<name>/SKILL.md`（无遗留 `commands/` 或 `workflows/` 目录），包含与目录名一致的 YAML frontmatter `name: <folder>`、非空 `description`，且单文件体积 `<= 24,000` 字节。
+   - 全部 20 个 Go 包均配备基于 `t.TempDir()` 隔离状态（`PLUGIN_DATA` / `AGY_HUD_DATA_DIR` / `ANTIGRAVITY_APP_DATA_DIR`）的封闭式单测套件 `*_test.go`。
+
+### 2. 核心子系统概览
+
+- **纯 Go 直连子进程 PTY 封装（`internal/ptywrap`）：**
+  - 直接通过 `/dev/ptmx` 启动 `agy` 子进程，无需 `tmux` 或常驻后台守护进程。
+  - **DEC 2026 同步帧合并：** 在 `1.2 ms` 空闲窗口内合并分片重绘（流式输出硬上限 `6 ms`，子进程显式 `?2026h`…`?2026l` 帧安全上限 `12 ms`），对清屏/光标跳转帧自动包裹 `\x1b[?2026h`…`\x1b[?2026l`，普通打字回显保持 `0 ms` 零延迟直通。
+  - **两层屏幕匹配命中测试与悬停下划线：** `render` 将可点击区域 `[]core.Rect` 与行快照写入 `PtyHitmapPath(wrapID)`；`OutputTracker` 维护 2D 虚拟终端屏幕，即使在输入区动态增高时也能精确定位 HUD 行，悬停仅施加纯 SGR 下划线（`\x1b[4m`），左右键点击直接路由至 `internal/actions`，零 OSC 8 弹窗。
+  - **原生回滚自动让渡：** HUD 交互区外的滚轮/触控板手势会短暂暂停 SGR 鼠标捕获（`1200 ms`），确保终端原生滚屏顺滑，键盘输入或滚动结束后自动恢复。
+  - **Kitty CSI-u / `modifyOtherKeys` 粘贴与回车拦截：** 拦截粘贴快捷键（`Cmd+V` / `Ctrl+V` / `Alt+V` / `Ctrl+Shift+V`、空括号粘贴）及拖拽图片路径并暂存到待发送媒体托盘（尊重 Vim `NORMAL` 下的 `Ctrl+V`）；仅在未修饰 `Enter` 提交时逐张以原生括号粘贴注入图片路径，等待子进程确认后再转发回车。
+  - **免重启二进制升级热检测与热委派：** `wrap` 记录当前二进制指纹并每秒轻量巡检；磁盘二进制被 `update` 或 `agy plugin install` 替换后，自动触发 `nudgePTYRefresh()` 重绘，`agy-hud://` 点击热委派给新版二进制，弹窗（`Alt+h` 控制中心 / `Alt+i` 图片预览）以 `AGY_HUD_MODAL_CHILD=1` 管道 stdin 模式拉起新版二进制，无需重启 `agy`。
+- **独立高清 TUI 图片预览子窗（`internal/imgviewer` + `internal/media`）：**
+  - 终端尺寸 `>= 88×22` 时以居中浮窗显示（点击窗外关闭），紧凑终端自动全屏。
+  - 支持 **Kitty Graphics Protocol**（`100%` 适配缩放且在 Retina 像素预算内时走无损原始 PNG 直通快路径）、**iTerm2 OSC 1337** 与 **24 位真彩半块字符 `▀`** 回退，可按 `m` 实时切换；支持 `100%–400%` 缩放、2D 平移、胶片条切换（`1`–`9`）、固定（`p`）与发送前单张删除（`x`），并支持 8 语言界面。
+- **增量遥测、纯前景色渲染与 8 语言本地化（`internal/telemetry` + `internal/render` + `internal/theme` + `internal/i18n`）：**
+  - `transcript.jsonl` 增量读取器按 `(inode, size, mtime_ns, committed_offset, head64, tail64)` 缓存，未变化命中 `< 0.05 ms`；被动解析当前会话 `/swarm` 状态与 mtime 门控的 Git 差异/工作树信息。
+  - 4 套预设（`compact` / `standard` / `full` / `zen`）、5 种进度条样式、3 种图标集、8 套无背景色块纯前景色主题（自动降级 `TrueColor` → `256` → `ANSI-16` → `NO_COLOR`）与 4 档窄终端自适应裁剪/折行。
+  - 8 语言二级菜单（`en`、`zh-CN`、`zh-TW`、`ja`、`ko`、`ru`、`fr`、`de`）覆盖全部 8 个抽屉、4 标签控制中心与图片预览子窗，主状态栏保持紧凑英文与符号。
+- **单命令零接触安装与非阻塞后台水合（`bin/antigravity-hud` + `internal/installer`）：**
+  - 自动区分已安装插件模式（`*/.gemini/config/plugins/*` 或无 `.git`）与开发者源码模式（源码模式不覆盖启动器、不清理仓库文件，缓存编译结果到 `bin/.antigravity-hud-<os>-<arch>`）。
+  - 覆盖升级时被动 `render`/`hook` 立即执行已有二进制（`< 2 ms`、零掉帧）并派生 `AGY_HUD_BG_HYDRATE=1` 后台水合；下载对应平台包并校验 `checksums.txt` SHA-256（离线且装有 Go 1.27+ 时回退本地编译），原子替换 `<PluginDir>/bin/antigravity-hud`，清理非运行期仓库文件（`.git`、`.github`、`.gitignore`、`cmd`、`internal`、`docs`、`AGENTS.md`、`ARCHITECTURE.md`、`README.md`、`go.mod`、`go.sum`）实现 `0 B` 膨胀，并执行 `antigravity-hud install --auto-silent`。
+  - `installer.EnsureInstalled()` 通过 `auto-install.stamp` 快速路径（`< 1 µs`）自动完成 `settings.json` `statusLine` 接入（`0600`、备份原有命令）、默认 `config.json` 初始化、`~/.local/bin`（或可写 `$PATH` 目录）软链接以及 `~/.zshrc` 无硬编码路径动态 `agy()` 函数；显式 `uninstall` 写入 `uninstalled.marker` 停止自动安装，直至手动 `install` 或重新 `agy plugin install`。
+- **零 `net/http` 在线更新与免重启热生效（`internal/updater` + `internal/actions` + `internal/dock`）：**
+  - 不引入 `net/http`、`crypto/tls`、`crypto/x509`，使用可注入 `Fetcher`（`curl -sS -K -` + `file://`），支持 GitHub Releases API、403/429 HTML 重定向回退与 `--main` 源码回退，校验 SHA-256 与 zip-slip/符号链接防护后原子切换 `<PluginInstallDir>` 并在失败时自动回滚。
+  - 更新或修改配置后广播 `SIGWINCH`（`NotifyActiveSessions`）并清理过期快照缓存，配合 `wrap` 热委派与 `dock` `syscall.Exec` 原地重拉起，全程无需重启 `agy` 或 `source ~/.zshrc`。
+
+### 3. 规范动作 URI 契约（`agy-hud://`）
+
+由 `internal/render`、`internal/ptywrap`、`internal/dock`、`internal/dashboard` 与 `internal/actions` 共同遵循（完整 URI 模式列表见上方英文第 4 节）：
+
+- **预设/主题/语言**：`preset/next`、`preset/set/<name>`、`theme/next`、`theme/set/<name>`、`lang/next`、`lang/set/<code>`
+- **抽屉与控制中心**：`drawer/toggle/<kind>`、`drawer/close`、`dashboard/open[?tab=1..4]`
+- **媒体与剪贴板**：`media/viewer/<id>`、`media/preview/<id>`、`media/rm/<id>`、`media/clear`、`stage/add-screenshot`、`stage/pin/<id>`、`stage/rm/<id>`、`stage/clear`、`clip/clear`、`clip/optimize`、`clip/preview`
+- **检查点、暂存与复制**：`checkpoint/undo/<turn>`、`stash/pop/<id>`、`stash/rm/<id>`、`copy?text=<enc>`
+
+### 4. 全部 20 个包职责索引
+
+| 包路径 | 核心职责 |
+| :--- | :--- |
+| `cmd/antigravity-hud` | CLI 入口与全部子命令路由（`render`、`wrap`、`dock`、`dashboard`、`media`、`checkpoint`/`undo`、`stash`、`config`、`preset`、`theme`、`action`、`install`/`--auto-silent`、`update`、`uninstall`、`setup-links`、`doctor`、`hook`、`bench`、`version`），插件运行期自动触发 `EnsureInstalled()` 并在配置/更新变更后广播 `NotifyActiveSessions()`。 |
+| `internal/core` | 共享数据模型、编译期 `Version` 变量、规范路径解析器与原子 JSON/JSONL 持久化。 |
+| `internal/ptywrap` | 直连 `/dev/ptmx` PTY 监管器、DEC 2026 合并帧、2D 虚拟屏幕 `OutputTracker`、CSI-u / `modifyOtherKeys` 粘贴与回车拦截、悬停下划线、原生滚屏让渡及磁盘二进制升级热委派。 |
+| `internal/imgviewer` | 独立高清 TUI 图片预览子窗（Kitty / iTerm2 / 24 位 `▀`），支持缩放、平移、胶片条、固定、发送前删除、8 语言界面及 `AGY_HUD_MODAL_CHILD=1` 管道模式。 |
+| `internal/dashboard` | 4 标签全屏交互控制中心（当前会话代理 / 上下文与配额 / Git·媒体·暂存 / 全局设置与 HUD Studio），支持管道模式热委派。 |
+| `internal/dock` | 可选 2 行底部复用器伴随面板（`tmux` / WezTerm / Kitty / Zellij），`< 2 ms` 焦点归还 `agy` 与原地 `syscall.Exec` 热重载。 |
+| `internal/render` | 响应式内联 HUD 渲染器（4 预设、4 宽度档、5 进度条、3 图标集、多窗口配额、8 抽屉与精确 `[]core.Rect` 命中表）。 |
+| `internal/i18n` | 8 语言二级菜单本地化词典与语言别名归一化。 |
+| `internal/media` | 图像头解析与 Token 估算、剪贴板保护/压缩/清除、近期截图检测、SHA-256 去重待发送托盘与 Retina 高清渲染生成。 |
+| `internal/telemetry` | 并行被动遥测采集：`transcript.jsonl` 增量尾读、`/swarm` 被动解析、mtime 门控 Git 统计、本地端口探测与工作区自定义计数。 |
+| `internal/checkpoint` | 基于 `git stash create` 的离分支影子检查点（`/undo`），不触碰 `HEAD`/暂存区/`refs/stash`，支持差异预览、单文件/整树恢复与恢复前安全快照。 |
+| `internal/stash` | 跨会话 Prompt 草稿与暂存图片保险库（`/stash`），支持原子持久化与剪贴板/OSC 52 弹出恢复。 |
+| `internal/actions` | 规范 `agy-hud://` URI 分发、IDE/浏览器深链打开、`pending-<wrapID>` 解析、UI 状态原子更新与跨进程 `SIGWINCH` 刷新广播。 |
+| `internal/term` | 纯 Go 跨平台原始 `termios`、`TIOCGWINSZ`/`SIGWINCH`、SGR/X10 鼠标与按键解析、DEC 2026 屏幕写入、悬停下划线、OSC 52 与复用器窗格控制。 |
+| `internal/theme` | 8 套纯前景色调色板、`Config.Colors` 覆盖、自动色彩降级、能力门控 OSC 8 与 IDE 深链构造。 |
+| `internal/config` | 4 层局部 JSON 配置深度合并、点号路径读写与分节容错校验器。 |
+| `internal/width` | 零依赖 ANSI/OSC 8 剥离、东亚宽字符与 Emoji 宽度计算、字素安全截断、fish 风格路径缩写与 5 级终端宽度回退。 |
+| `internal/hooks` | 生命周期钩子分发（`SessionStart`、`Pre/PostInvocation`、`Pre/PostToolUse`、`Stop`），串联自动检查点、待发媒体消费与压缩预警。 |
+| `internal/installer` | 零接触 `EnsureInstalled()` 自动接线、`uninstalled.marker` 退出机制、`settings.json` 原子合并与回滚、`$PATH` 软链、动态 `agy()` 钩子、零网络 `doctor` 诊断与 OS 链接处理器生成。 |
+| `internal/updater` | 零 `net/http` GitHub 在线更新器：版本比较、`curl`+`file://` 可注入 `Fetcher`、API/重定向/`--main` 回退、SHA-256 校验、安全解压、原子切换与回滚、`SIGWINCH` 热生效及缓存记录。 |

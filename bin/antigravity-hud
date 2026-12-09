@@ -17,7 +17,7 @@ S="$D/$(basename "$SP")"; R="$(cd "$D/.." 2>/dev/null && pwd -P)" || fail "resol
 case "$(uname -s 2>/dev/null)" in Darwin|darwin) OS=darwin ;; Linux|linux) OS=linux ;; *) fail "unsupported OS" ;; esac
 case "$(uname -m 2>/dev/null)" in arm64|aarch64) ARCH=arm64 ;; x86_64|amd64) ARCH=amd64 ;; *) fail "unsupported arch" ;; esac
 V=""; if [ -f "$R/plugin.json" ]; then while IFS= read -r l || [ -n "$l" ]; do case "$l" in *'"version"'*) t="${l#*\"version\"*:}"; t="${t#*\"}"; V="${t%%\"*}"; break ;; esac; done <"$R/plugin.json"; fi
-V="${V#v}"; case "$V" in ""|*[!0-9A-Za-z.+-]*) V="0.1.0" ;; esac
+V="${V#v}"; case "$V" in ""|*[!0-9A-Za-z.+-]*) V="0.4.3" ;; esac
 M=installed; F="${AGY_HUD_FORCE_REBUILD:-}"
 if [ "${AGY_HUD_DEV_MODE:-}" = 1 ]; then M=git
 elif [ "${AGY_HUD_INSTALL_MODE:-}" != 1 ] && [ -e "$R/.git" ]; then
@@ -68,7 +68,7 @@ swap() {
     TS="$D/.antigravity-hud.tmp.$$"; TF="$TS"
     if cp "$src" "$TS" 2>/dev/null && chmod 755 "$TS" 2>/dev/null && "$TS" --version >/dev/null 2>&1 && mv -f "$TS" "$S" 2>/dev/null; then
       TF=""; rm -f "$CB" "$PB" "$CD"/antigravity-hud-v*-"$OS"-"$ARCH" "$CD"/.prev-antigravity-hud* 2>/dev/null
-      [ -f "$R/plugin.json" ] && rm -rf "$R/.git" "$R/.github" "$R/.gitignore" "$R/cmd" "$R/internal" "$R/docs" "$R/ARCHITECTURE.md" "$R/README.md" "$R/go.mod" "$R/go.sum" 2>/dev/null
+      [ -f "$R/plugin.json" ] && rm -rf "$R/.git" "$R/.github" "$R/.gitignore" "$R/cmd" "$R/internal" "$R/docs" "$R/AGENTS.md" "$R/ARCHITECTURE.md" "$R/README.md" "$R/go.mod" "$R/go.sum" 2>/dev/null
       cln; post_ok "$S" "${1:-}" "${2:-}"; [ "$BG" = 1 ] && bye 0; run "$S" ${1+"$@"}
     fi
     rm -f "$TS" 2>/dev/null; TF=""

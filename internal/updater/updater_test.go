@@ -18,7 +18,7 @@ func TestUpdaterCoreSecurityAndEndToEnd(t *testing.T) {
 		for k, f := range fs { h := &zip.FileHeader{Name: k, Method: zip.Deflate}; m := f.m; if m == 0 { m = 0o644 }; h.SetMode(m); w, _ := zw.CreateHeader(h); _, _ = w.Write(f.d) }
 		_ = zw.Close(); return b.Bytes()
 	}
-	ord := []string{"0.1.0", "0.1.1", "0.2.0-alpha", "0.2.0-alpha.1", "0.2.0-beta.2", "0.2.0-beta.11", "0.2.0", "1.0.0"}
+	ord := []string{"0.1.0", "0.1.1", "0.1.2", "0.2.0-alpha", "0.2.0-alpha.1", "0.2.0-beta.2", "0.2.0-beta.11", "0.2.0", "0.2.2", "0.2.3", "0.3.4", "1.0.0"}
 	for i := 0; i < len(ord)-1; i++ { if c, e := CompareVersionStrings("v"+ord[i], ord[i+1]); e != nil || c >= 0 { t.Fatalf("semver %s<%s: %d %v", ord[i], ord[i+1], c, e) } }
 	if c, e := CompareVersionStrings("1.2.3+a", "v1.2.3+b"); e != nil || c != 0 { t.Fatalf("build meta: %d %v", c, e) }
 	for _, bad := range []string{"", "v", "1.2", "01.2.3", "1.2.3-", "1.2.3+", "1.2.3-01"} { if _, e := ParseSemVer(bad); e == nil { t.Errorf("bad semver %q", bad) } }
