@@ -55,6 +55,11 @@ func TestConfigV066IconsLinesBarsAndQuota(t *testing.T) {
 	if SetKey(&c, "display.barHeight", "3") != nil || c.Display.BarHeight != 3 { t.Fatalf("barHeight=3") }
 	if SetKey(&c, "display.barHeight", "4") == nil { t.Fatal("expected barHeight=4 rejection") }
 	if SetKey(&c, "display.quotaDisplay", "bogus") == nil { t.Fatal("expected quotaDisplay=bogus rejection") }
+	if SetKey(&c, "display.toastStyle", "float") != nil || c.Display.ToastStyle != "bubble" { t.Fatalf("toastStyle alias float: %+v", c.Display) }
+	if SetKey(&c, "toastStyle", "line") != nil || c.Display.ToastStyle != "line" { t.Fatalf("toastStyle line: %+v", c.Display) }
+	if SetKey(&c, "display.toastStyle", "inline") != nil || c.Display.ToastStyle != "inline" { t.Fatalf("toastStyle inline: %+v", c.Display) }
+	if SetKey(&c, "display.toastStyle", "off") != nil || c.Display.ToastStyle != "off" { t.Fatalf("toastStyle off: %+v", c.Display) }
+	if SetKey(&c, "display.toastStyle", "bogus") == nil { t.Fatal("expected toastStyle=bogus rejection") }
 	if SetKey(&c, "lines", "{model_name} | {project} ;; {plan} {quota_bar}") != nil || len(c.Lines) != 2 { t.Fatalf("SetKey lines: %#v", c.Lines) }
 	if v, ok := GetKey(c, "icons.context"); !ok || v != "🔮" { t.Fatalf("GetKey icons.context: %q %v", v, ok) }
 	if v, ok := GetKey(c, "lines"); !ok || v == "" { t.Fatalf("GetKey lines: %q %v", v, ok) }

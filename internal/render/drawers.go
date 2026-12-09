@@ -15,7 +15,7 @@ func RenderDrawer(snap *core.HudSnapshot, drawer core.DrawerKind, targetWidth in
 	switch drawer { case core.DrawerQuota: db.dQuota(); case core.DrawerContext: db.dContext(); case core.DrawerMedia: db.dMedia(); case core.DrawerGit: db.dGit(); case core.DrawerAgents: db.dAgents(); case core.DrawerTools: db.dTools(); case core.DrawerCheckpoints: db.dCheckpoints(); case core.DrawerTheme: db.dTheme() }; return rc.materialize()
 }
 func (db *drawerCtx) appPadCell(dst []byte, s string, cols int) []byte { tr := truncTo(db.rc.sb3[:0], s, cols); dst = append(dst, tr...); if p := cols - visW(tr); p > 0 { dst = appRep(dst, repSpc, 1, p) }; return dst }
-func (db *drawerCtx) pushLine(b []byte) { rc := db.rc; if len(rc.lines) > 0 { rc.lineBuf = append(rc.lineBuf, '\n') }; s := int32(len(rc.lineBuf)); rc.lineBuf = append(rc.lineBuf, b...); rc.lines = append(rc.lines, lineRef{s, int32(len(rc.lineBuf))}) }
+func (db *drawerCtx) pushLine(b []byte) { rc := db.rc; if len(rc.lines) > 0 { rc.lineBuf = append(rc.lineBuf, '\n') }; s := int32(len(rc.lineBuf)); rc.lineBuf = append(rc.lineBuf, b...); rc.lines = append(rc.lines, lineRef{s: s, e: int32(len(rc.lineBuf))}) }
 func (db *drawerCtx) appBoxH(dst []byte, n int) []byte { if n <= 0 { return dst }; h := db.rc.sb2[:0]; if db.rc.ic.BoxH == "─" { h = appRep(h, repBoxH, 3, n) } else { h = appRep(h, repDsh, 1, n) }; return appSeqWrap(dst, db.rc.cp.dim, b2s(h)) }
 func (db *drawerCtx) emptyRow(msg string) { db.row(func(rc *renderCtx) { rc.dm(msg) }) }
 func (db *drawerCtx) footer() { ic := db.rc.ic; b := append(db.rc.sb1[:0], ic.BoxBL...); if inner := max(0, db.w-2); inner > 0 { if ic.BoxH == "─" { b = appRep(b, repBoxH, 3, inner) } else { b = appRep(b, repDsh, 1, inner) } }; out := appSeqWrap(db.rc.tmp[:0], db.rc.cp.dim, b2s(append(b, ic.BoxBR...))); if db.w < 2 { out = append(out[:0], width.Truncate(b2s(out), db.w, "")...) }; db.pushLine(out) }
@@ -35,7 +35,7 @@ func (db *drawerCtx) row(fn func(rc *renderCtx)) {
 	rc, ic := db.rc, db.rc.ic; rc.buf, rc.spans = rc.buf[:0], rc.spans[:0]; rc.begin(); fn(rc); lW, rW, inW := 2, 2, db.w-4; if inW < 6 { lW, rW, inW = 0, 0, db.w }
 	y, vis, raw := len(rc.lines), rc.segW, rc.buf; spLim := vis; if vis > inW { tr := width.Truncate(b2s(raw), inW, "…"); vis = width.VisibleWidth(tr); spLim = max(0, vis-1); raw = append(rc.tmp[:0], tr...) }
 	rc.addClamped(rc.spans, lW, y, spLim, db.w-rW); if len(rc.lines) > 0 { rc.lineBuf = append(rc.lineBuf, '\n') }; s := len(rc.lineBuf); if lW > 0 { rc.lineBuf = appSeqWrap(rc.lineBuf, rc.cp.dim, ic.BoxV+" ") }; rc.lineBuf = append(rc.lineBuf, raw...); if pad := inW - vis; pad > 0 { rc.lineBuf = appRep(rc.lineBuf, repSpc, 1, pad) }; if rW > 0 { rc.lineBuf = appSeqWrap(rc.lineBuf, rc.cp.dim, " "+ic.BoxV) }
-	if lW == 0 && width.VisibleWidth(b2s(rc.lineBuf[s:])) > db.w { tr := width.Truncate(b2s(rc.lineBuf[s:]), db.w, "…"); rc.lineBuf = append(rc.lineBuf[:s], tr...) }; rc.lines = append(rc.lines, lineRef{int32(s), int32(len(rc.lineBuf))})
+	if lW == 0 && width.VisibleWidth(b2s(rc.lineBuf[s:])) > db.w { tr := width.Truncate(b2s(rc.lineBuf[s:]), db.w, "…"); rc.lineBuf = append(rc.lineBuf[:s], tr...) }; rc.lines = append(rc.lines, lineRef{s: int32(s), e: int32(len(rc.lineBuf))})
 }
 func (db *drawerCtx) dQuota() {
 	rc, cat := db.rc, db.cat; analyzeQuotaInto(&rc.qa, &rc.qwBuf, &rc.qgBuf, &rc.qcBuf, &rc.lkBuf, rc.snap.Status, rc.now); t0 := len(rc.meta); rc.meta = rc.qa.appendSummary(rc.meta)

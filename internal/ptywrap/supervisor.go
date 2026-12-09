@@ -1,7 +1,7 @@
 package ptywrap
 
 import (
-	"bytes"; "context"; "errors"; "fmt"; "io"; "net/url"; "os"; "os/exec"; "path/filepath"; "runtime"; "strconv"; "strings"; "sync"; "sync/atomic"; "time"
+	"bytes"; "context"; "encoding/json"; "errors"; "fmt"; "io"; "net/url"; "os"; "os/exec"; "path/filepath"; "runtime"; "strconv"; "strings"; "sync"; "sync/atomic"; "time"
 	"github.com/redpeak5421/antigravity-hud/internal/actions"; "github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/term"
 )
 
@@ -19,14 +19,15 @@ type (
 		StageFilePaste           func(convID, path string) (*core.StagedMediaItem, error)
 		ConsumeStagedForSubmit   func(convID string) ([]string, error)
 		CopySelection            func(text string) error
-		SubmitPasteSettle, SubmitPasteTimeout, ScrollSuspendTTL, HoverQuietGuard, BinaryWatchInterval time.Duration; SkipRawMode, SkipDSR bool; Rows, Cols uint16; LiveBinaryPath string
+		SubmitPasteSettle, SubmitPasteTimeout, ScrollSuspendTTL, HoverQuietGuard, BinaryWatchInterval, ToastExpireDelay, BubbleHoldDuration, BubbleFadeStep time.Duration; SkipRawMode, SkipDSR bool; Rows, Cols uint16; LiveBinaryPath string
 	}
 	binFingerprint struct { path string; size, modNano int64; valid bool }
 	supervisor struct {
 		opts Options; wrapID string; realStdin io.Reader; realStdout io.Writer; master *os.File; tracker *OutputTracker; actionDeps actions.ActionDeps; loopCtx context.Context; startBin binFingerprint
 		outMu, mu, nudgeMu sync.Mutex; stdoutClosed, frameSawErase, frameInSync, mouseSuspended, childExited, modalActive, nudgePending, nudgeDirty, swallowPasteRelease bool
-		frameBuf, writeBuf, modalBuf []byte; frameStartedAt, lastChildOutputAt time.Time; frameTimer, scrollResumeTimer *time.Timer
-		frameTimerGen, scrollResumeGen uint64; hoveredID string; hoveredRelY, hoveredTopRow, childPID int; rows, cols, xpixel, ypixel uint16
+		frameBuf, writeBuf, modalBuf []byte; frameStartedAt, lastChildOutputAt time.Time; frameTimer, scrollResumeTimer, toastTimer, bubbleTimer *time.Timer
+		frameTimerGen, scrollResumeGen, toastTimerGen, bubbleGen uint64; hoveredID string; hoveredRelY, hoveredTopRow, childPID int; rows, cols, xpixel, ypixel uint16
+		bubbleMsg, bubbleIcon string; bubbleStep, bubbleRow1, bubbleCol1, bubbleW, bubbleH, bubbleHudTop, bubbleHudLC int; bubbleLight, bubbleASCII bool
 		selActive, selMoved bool; selR1, selC1, selR2, selC2, paintedMinR, paintedMaxR, lastClickRow, lastClickCol int; lastClickAt time.Time
 		modalInCh, reinjectCh chan []byte; ptyOutSeq atomic.Uint64; ptyOutNotify chan struct{}; modalWG, nudgeWG sync.WaitGroup
 	}
@@ -58,7 +59,7 @@ func Run(ctx context.Context, opts Options) (int, error) {
 	watchDone, watchInt := make(chan struct{}), opts.BinaryWatchInterval; if watchInt <= 0 { watchInt = time.Second }
 	go func() { defer close(watchDone); tk := time.NewTicker(watchInt); defer tk.Stop(); last := s.startBin; for { select { case <-loopCtx.Done(): return; case <-tk.C: if cur := s.liveBin(); cur.valid && cur != last { last = cur; if !s.isModalOrExited() { s.nudgePTYRefresh() } } } } }()
 	s.writeRealStdout([]byte(SeqEnableClickMouse))
-	defer func() { s.modalWG.Wait(); s.outMu.Lock(); s.stopScrollTimerLocked(); s.mouseSuspended = false; s.tracker.SetMouseSuspended(false); s.hoveredID = ""; if !s.stdoutClosed { s.flushFrameLocked(true); if s.tracker.InSyncOutput() { _, _ = s.realStdout.Write(seqSyncEndB) }; _, _ = s.realStdout.Write([]byte(SeqDisableClickMouse)); s.stdoutClosed = true } else { s.stopFrameTimerLocked() }; s.outMu.Unlock() }()
+	defer func() { s.modalWG.Wait(); s.outMu.Lock(); s.stopScrollTimerLocked(); s.stopToastTimerLocked(); s.stopBubbleTimerLocked(); s.mouseSuspended = false; s.tracker.SetMouseSuspended(false); s.hoveredID = ""; if !s.stdoutClosed { s.flushFrameLocked(true); if s.tracker.InSyncOutput() { _, _ = s.realStdout.Write(seqSyncEndB) }; _, _ = s.realStdout.Write([]byte(SeqDisableClickMouse)); s.stdoutClosed = true } else { s.stopFrameTimerLocked() }; s.outMu.Unlock() }()
 	if len(preBytes) > 0 { _, _ = master.Write(preBytes) }
 	ptyDone, waitCh := make(chan struct{}), make(chan error, 1)
 	go func() { defer close(ptyDone); defer s.flushPendingFrame(); var buf [ptyReadBufSize]byte; for { n, rerr := master.Read(buf[:]); if n > 0 { s.handlePTYOutput(buf[:n]) }; if rerr != nil { return } } }()
@@ -81,7 +82,7 @@ func (s *supervisor) handlePTYOutput(chunk []byte) {
 	if s.mouseSuspended && !s.tracker.MouseSuspended() { s.mouseSuspended = false; s.stopScrollTimerLocked() }; if len(cleaned) == 0 { return }; now, wasSync := time.Now(), s.frameInSync || prevSync
 	if inSync { if !wasSync && len(s.frameBuf) > 0 { s.flushFrameLocked(true) }; if len(s.frameBuf) == 0 { s.frameStartedAt = now }; s.frameBuf = append(s.frameBuf, cleaned...); if sawErase { s.frameSawErase = true }; s.frameInSync = true; if el := now.Sub(s.frameStartedAt); len(s.frameBuf) >= frameMaxBytes || el >= frameSyncSafetyCap { s.flushFrameLocked(false) } else if !wasSync || s.frameTimer == nil { s.schedFrameLocked(frameSyncSafetyCap - el) }; return }
 	if wasSync { s.frameBuf = append(s.frameBuf, cleaned...); if sawErase { s.frameSawErase = true }; s.frameInSync = false; s.flushFrameLocked(false); return }
-	if !sawErase && len(chunk) < 1024 && len(s.frameBuf) == 0 { _, _ = s.realStdout.Write(cleaned); return }
+	if !sawErase && len(chunk) < 1024 && len(s.frameBuf) == 0 { _, _ = s.realStdout.Write(cleaned); if s.bubbleMsg != "" { s.paintBubbleLocked() }; return }
 	if len(s.frameBuf) == 0 { s.frameStartedAt = now }; s.frameBuf = append(s.frameBuf, cleaned...); if sawErase { s.frameSawErase = true }
 	if age := now.Sub(s.frameStartedAt); len(s.frameBuf) >= frameMaxBytes || age >= frameMaxAge { s.flushFrameLocked(true) } else { s.schedFrameLocked(min(frameCoalesceWindow, frameMaxAge-age)) }
 }
@@ -92,13 +93,37 @@ func (s *supervisor) flushFrameLocked(allowWrap bool) {
 	s.stopFrameTimerLocked(); if len(s.frameBuf) == 0 { s.frameSawErase, s.frameInSync, s.frameStartedAt = false, false, time.Time{}; return }
 	if !s.stdoutClosed { if allowWrap && s.frameSawErase && !s.frameInSync && !bytes.Contains(s.frameBuf, seqSyncBeginB) && !bytes.Contains(s.frameBuf, seqSyncEndB) && syncOutputAllowed() { s.writeBuf = append(append(append(s.writeBuf[:0], SeqSyncBegin...), s.frameBuf...), SeqSyncEnd...); _, _ = s.realStdout.Write(s.writeBuf) } else { _, _ = s.realStdout.Write(s.frameBuf) } }
 	s.frameBuf = s.frameBuf[:0]; if cap(s.frameBuf) > frameMaxBytes*2 { s.frameBuf = nil }; if cap(s.writeBuf) > frameMaxBytes*2 { s.writeBuf = nil }; s.frameSawErase, s.frameInSync, s.frameStartedAt = false, false, time.Time{}
+	if s.bubbleMsg != "" { s.paintBubbleLocked() }
 }
 func syncOutputAllowed() bool                { return !strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") && os.Getenv("NO_COLOR") == "" }
-func (s *supervisor) handleResize()          { rows, cols, xp, yp, ok := queryCurrentTTYSize(s.realStdout, s.realStdin); if !ok { return }; s.mu.Lock(); s.rows, s.cols, s.xpixel, s.ypixel = rows, cols, xp, yp; exited := s.childExited; s.mu.Unlock(); s.outMu.Lock(); s.hoveredID, s.paintedMinR, s.paintedMaxR = "", 0, 0; s.outMu.Unlock(); s.tracker.SetTermSize(int(rows), int(cols)); if !exited { _ = setPTYSize(s.master.Fd(), rows, cols, xp, yp) } }
+func (s *supervisor) handleResize()          { rows, cols, xp, yp, ok := queryCurrentTTYSize(s.realStdout, s.realStdin); if !ok { return }; s.mu.Lock(); s.rows, s.cols, s.xpixel, s.ypixel = rows, cols, xp, yp; exited := s.childExited; s.mu.Unlock(); s.outMu.Lock(); s.hoveredID, s.paintedMinR, s.paintedMaxR = "", 0, 0; if s.bubbleMsg != "" || s.bubbleW > 0 { s.clearBubbleLocked() }; s.outMu.Unlock(); s.tracker.SetTermSize(int(rows), int(cols)); if !exited { _ = setPTYSize(s.master.Fd(), rows, cols, xp, yp) } }
 func (s *supervisor) isModalActive() bool    { s.mu.Lock(); defer s.mu.Unlock(); return s.modalActive }
 func (s *supervisor) isModalOrExited() bool  { s.mu.Lock(); defer s.mu.Unlock(); return s.modalActive || s.childExited }
 func (s *supervisor) forwardToModalIfActive(ch []byte) bool { s.mu.Lock(); if !s.modalActive || s.modalInCh == nil { s.mu.Unlock(); return false }; dst := s.modalInCh; s.mu.Unlock(); select { case dst <- cloneBytes(ch): default: }; return true }
 func (s *supervisor) stopScrollTimerLocked() { s.scrollResumeGen++; if s.scrollResumeTimer != nil { s.scrollResumeTimer.Stop(); s.scrollResumeTimer = nil } }
+func (s *supervisor) stopToastTimerLocked()  { s.toastTimerGen++; if s.toastTimer != nil { s.toastTimer.Stop(); s.toastTimer = nil } }
+func (s *supervisor) scheduleToastExpiryRefresh() {
+	cid := s.resolveCurrentSessionID("")
+	delay, forceExp := s.opts.ToastExpireDelay, s.opts.ToastExpireDelay > 0
+	if delay <= 0 {
+		var ui core.SessionUIState
+		if core.ReadJSONSafe(core.SessionStatePath(cid), &ui) != nil || strings.TrimSpace(ui.ToastMessage) == "" { return }
+		if ui.ToastExpiresAt != nil { delay = max(60*time.Millisecond, time.Until(*ui.ToastExpiresAt)+120*time.Millisecond) } else { delay = actions.DefaultToastTTL + 120*time.Millisecond }
+	}
+	s.outMu.Lock(); defer s.outMu.Unlock()
+	if s.stdoutClosed || s.isModalOrExited() { return }
+	s.stopToastTimerLocked(); gen := s.toastTimerGen
+	s.toastTimer = time.AfterFunc(delay, func() {
+		s.outMu.Lock()
+		if gen != s.toastTimerGen || s.stdoutClosed || s.isModalOrExited() { s.outMu.Unlock(); return }
+		s.toastTimer = nil
+		s.outMu.Unlock()
+		now := time.Now().UTC()
+		if forceExp { now = now.Add(actions.DefaultToastTTL + time.Second) }
+		_ = actions.ExpireToastIfDue(s.resolveCurrentSessionID(cid), now)
+		s.nudgePTYRefresh()
+	})
+}
 
 func (s *supervisor) handleActions(acts []InputAction, router *InputRouter, stopEsc func()) {
 	for i, a := range acts {
@@ -115,7 +140,7 @@ func (s *supervisor) handleActions(acts []InputAction, router *InputRouter, stop
 func (s *supervisor) handleMouseEvent(ev MouseEvent, router *InputRouter, stopEsc func()) {
 	hm := s.loadHitmap(); _, topRow, _ := s.tracker.HudAnchor(); s.mu.Lock(); tRows := int(s.rows); s.mu.Unlock()
 	inHud, hit, resTop := hitTestWithScreenRow(hm, topRow, tRows, s.tracker, ev.Col, ev.Row)
-	if ev.Button&64 != 0 { s.cancelSelection(); if s.tracker.AltScreen() || s.tracker.AgyMouseActive() { if len(ev.Raw) > 0 { _, _ = s.master.Write(ev.Raw) } } else { s.suspendMouseForNativeScroll(hm) }; return }
+	if ev.Button&64 != 0 { s.cancelSelection(); s.dismissBubbleOverlay(); if s.tracker.AltScreen() || s.tracker.AgyMouseActive() { if len(ev.Raw) > 0 { _, _ = s.master.Write(ev.Raw) } } else { s.suspendMouseForNativeScroll(hm) }; return }
 	if ev.Button&32 != 0 {
 		if s.selActive && ev.Button&3 == 0 {
 			if ev.Row != s.selR1 || ev.Col != s.selC1 { s.selMoved = true }
@@ -143,6 +168,7 @@ func (s *supervisor) handleMouseEvent(ev MouseEvent, router *InputRouter, stopEs
 		return
 	}
 	s.cancelSelection()
+	if s.hitBubble(ev.Col, ev.Row) { s.dismissBubbleOverlay(); return }
 	if inHud && hit != nil {
 		uri := hit.ActionURI; if ev.Button&3 == 2 && strings.TrimSpace(hit.RightURI) != "" { uri = hit.RightURI }
 		if uri = strings.TrimSpace(uri); uri != "" {
@@ -219,7 +245,32 @@ func (s *supervisor) handleHoverMotion(hm *core.PtyHitmap, inHud bool, hit *core
 func (s *supervisor) liveBin() binFingerprint     { return resolveLiveBin(s.opts.LiveBinaryPath, s.actionDeps.BinPath, s.startBin.path) }
 func (s *supervisor) upgradedBin() (string, bool) { cur := s.liveBin(); if !cur.valid { return "", false }; return cur.path, !s.startBin.valid || cur != s.startBin }
 func (s *supervisor) isBinaryUpgraded() bool      { _, up := s.upgradedBin(); return up }
-func (s *supervisor) dispatchAction(uri string)   { if lb, up := s.upgradedBin(); up { ctx, cancel := context.WithTimeout(s.loopCtx, 3*time.Second); cmd := exec.CommandContext(ctx, lb, "action", uri); cmd.Env, cmd.Stdout, cmd.Stderr = append(cleanEnv(os.Environ()), "AGY_HUD_DISABLE_SIGWINCH=1", "AGY_HUD_WRAP_ID="+s.wrapID), io.Discard, io.Discard; err := cmd.Run(); cancel(); if err == nil { s.nudgePTYRefresh(); return } }; _, _ = actions.NewDispatcher(s.actionDeps).Dispatch(uri); s.nudgePTYRefresh() }
+func (s *supervisor) dispatchAction(uri string) {
+	show, style, light, ascii, icon := s.effectiveToastMode()
+	var res actions.Result
+	ran := false
+	if lb, up := s.upgradedBin(); up {
+		ctx, cancel := context.WithTimeout(s.loopCtx, 3*time.Second)
+		cmd := exec.CommandContext(ctx, lb, "action", uri, "--json")
+		cmd.Env, cmd.Stderr = append(cleanEnv(os.Environ()), "AGY_HUD_DISABLE_SIGWINCH=1", "AGY_HUD_WRAP_ID="+s.wrapID), io.Discard
+		out, err := cmd.Output()
+		cancel()
+		if err == nil {
+			ran = true
+			_ = json.Unmarshal(bytes.TrimSpace(out), &res)
+		}
+	}
+	if !ran {
+		res, _ = actions.NewDispatcher(s.actionDeps).Dispatch(uri)
+	}
+	if show && style == "bubble" {
+		if !res.NoHUDRedraw { s.nudgePTYRefresh() }
+		if strings.TrimSpace(res.Toast) != "" { s.showToastBubble(res.Toast, light, ascii, icon) }
+		return
+	}
+	s.nudgePTYRefresh()
+	if show && strings.TrimSpace(res.Toast) != "" { s.scheduleToastExpiryRefresh() }
+}
 func (s *supervisor) execLiveModal(ctx context.Context, lb string, args []string, in io.Reader, out io.Writer) error { s.mu.Lock(); cols, rows := int(s.cols), int(s.rows); s.mu.Unlock(); if cols <= 0 { cols = 120 }; if rows <= 0 { rows = 24 }; cmd := exec.CommandContext(ctx, lb, args...); cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, io.Discard; cmd.Env = append(cleanEnv(os.Environ()), "AGY_HUD_MODAL_CHILD=1", "AGY_HUD_DISABLE_SIGWINCH=1", "AGY_HUD_WRAP_ID="+s.wrapID, "COLUMNS="+strconv.Itoa(cols), "LINES="+strconv.Itoa(rows)); return cmd.Run() }
 func (s *supervisor) openModal(sid string, tab int) {
 	var fb func(context.Context, io.Reader, io.Writer) error; if s.opts.RunDashboardModalWithTab != nil { fb = func(ctx context.Context, in io.Reader, out io.Writer) error { return s.opts.RunDashboardModalWithTab(ctx, sid, tab, in, out) } } else if s.opts.RunDashboardModal != nil { fb = func(ctx context.Context, in io.Reader, out io.Writer) error { return s.opts.RunDashboardModal(ctx, sid, in, out) } }
@@ -229,7 +280,7 @@ func (s *supervisor) openModal(sid string, tab int) {
 func (s *supervisor) openMediaViewerModal(sid, tid string) { var fb func(context.Context, io.Reader, io.Writer) error; if s.opts.RunMediaViewerModal != nil { fb = func(ctx context.Context, in io.Reader, out io.Writer) error { return s.opts.RunMediaViewerModal(ctx, sid, tid, in, out) } }; if fb == nil && !s.isBinaryUpgraded() { s.openModal(sid, 3); return }; s.openModalWithRunner([]string{"media", "view", "--session", sid, "--item", tid}, fb) }
 func (s *supervisor) openModalWithRunner(liveArgs []string, runFn func(context.Context, io.Reader, io.Writer) error) {
 	if runFn == nil && len(liveArgs) == 0 { return }; s.outMu.Lock(); s.mu.Lock(); if s.modalActive || s.childExited { s.mu.Unlock(); s.outMu.Unlock(); return }
-	inCh := make(chan []byte, 64); s.modalActive, s.modalInCh, s.modalBuf = true, inCh, s.modalBuf[:0]; s.mu.Unlock(); s.stopScrollTimerLocked(); s.mouseSuspended = false; s.tracker.SetMouseSuspended(false); s.hoveredID, s.paintedMinR, s.paintedMaxR = "", 0, 0
+	inCh := make(chan []byte, 64); s.modalActive, s.modalInCh, s.modalBuf = true, inCh, s.modalBuf[:0]; s.mu.Unlock(); s.stopScrollTimerLocked(); s.stopToastTimerLocked(); s.stopBubbleTimerLocked(); s.bubbleMsg, s.bubbleW, s.bubbleH = "", 0, 0; s.mouseSuspended = false; s.tracker.SetMouseSuspended(false); s.hoveredID, s.paintedMinR, s.paintedMaxR = "", 0, 0
 	if !s.stdoutClosed { s.flushFrameLocked(true); if s.tracker.InSyncOutput() { _, _ = s.realStdout.Write(seqSyncEndB) } } else { s.stopFrameTimerLocked() }; s.outMu.Unlock()
 	var inR io.ReadCloser; var inW io.WriteCloser; if pr, pw, perr := os.Pipe(); perr == nil { inR, inW = pr, pw } else { inR, inW = io.Pipe() }
 	closed, pumpDone := make(chan struct{}), make(chan []byte, 1)
@@ -245,7 +296,7 @@ func (s *supervisor) openModalWithRunner(liveArgs []string, runFn func(context.C
 		s.outMu.Unlock(); requeue := func(b []byte) { if len(b) > 0 && !exited { select { case s.reinjectCh <- b: default: } } }
 		if b, ok := <-pumpDone; ok { requeue(b) }; for { select { case b := <-inCh: requeue(b); default: goto drained } }
 	drained:
-		if !exited { s.nudgePTYRefresh() }
+		if !exited { s.nudgePTYRefresh(); s.scheduleToastExpiryRefresh() }
 	}()
 }
 func (s *supervisor) nudgePTYRefresh() {

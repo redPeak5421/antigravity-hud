@@ -16,19 +16,19 @@ type IconSet struct {
 const win5h, winDay, winWk int64 = 18000, 86400, 604800
 const repBoxH, repDsh, repSpc, hexDig = "────────────────────────────────────────────────────────────────", "----------------------------------------------------------------", "                                                                ", "0123456789ABCDEF"
 const ( cModel = iota; cEffort; cProject; cGitBr; cGitDirty; cGitAdd; cGitDel; cOK; cWarn; cCompSoon; cCrit; cMuted; cAccent; cToolRun; cToolDone; cToolErr; cAgent; cMedia; cStash; cNone )
-const ( uDrQuota = iota; uDrCtx; uDrMedia; uDrGit; uDrAgents; uDrTools; uDrChk; uDrTheme; uDrClose; uPresetNext; uThemeNext; uDashOpen; uDashStudio; uStageClr; uClipClr; uClipOpt; uClipPrev; uCount )
+const ( uDrQuota = iota; uDrCtx; uDrMedia; uDrGit; uDrAgents; uDrTools; uDrChk; uDrTheme; uDrClose; uPresetNext; uThemeNext; uDashOpen; uDashStudio; uStageClr; uClipClr; uClipOpt; uClipPrev; uToastClear; uCount )
 const ( elModel int32 = iota; elProject; elGit; elContext; elQuota; elSpeed; elEnv; elTools; elAgents; elTodos; elMedia; elStash; elPorts; elControls )
 const (
 	lPillModel = iota; lPillConfirm; lPillProject; lPillGit; lChkUndo; lPillCtx; lPillQuota; lPillSpeed; lPillTools; lPillAgents; lPillTodos; lPillClip; lClipPrev; lClipOpt; lClipClr; lPillShot; lStageShot; lStageMore; lStageClr; lStashPop; lCtrlPreset; lCtrlTheme; lCtrlDash
 	lTipConfirm; lTipSpeed; lTipToolsAct; lTipToolsDone; lTipAgents; lTipTodos; lTipClip; lTipClipPrev; lTipClipOpt; lTipClipClr; lTipShot; lTipStageMore; lTipStageClr; lTipPreset; lTipDash
 	lDrClose; lDrQuotaCopy; lDrCtxCopy; lDrStageClr; lDrClipPrev; lDrClipOpt; lDrClipClr; lDrGitCopy; lDrAgentsDash; lDrThemeStudio
-	lStageItem1; lStageItem2; lStageItem3; lStageItem4; lStageItem5; lStageItem6; lStageItem7; lStageItem8; lStageItem9; lStagePrev1; lStagePrev2; lStagePrev3; lStagePrev4; lStagePrev5; lStagePrev6; lStagePrev7; lStagePrev8; lStagePrev9; lDrTab0; lDrTab1; lDrTab2; lDrTab3; lDrTab4; lDrTab5; lDrTab6; lDrTab7
+	lStageItem1; lStageItem2; lStageItem3; lStageItem4; lStageItem5; lStageItem6; lStageItem7; lStageItem8; lStageItem9; lStagePrev1; lStagePrev2; lStagePrev3; lStagePrev4; lStagePrev5; lStagePrev6; lStagePrev7; lStagePrev8; lStagePrev9; lDrTab0; lDrTab1; lDrTab2; lDrTab3; lDrTab4; lDrTab5; lDrTab6; lDrTab7; lPillToast; lTipToast
 )
 
 type cachedPal struct { p theme.Palette; seq [cNone + 1]string; dim string }
 type convURIs struct { escC string; u [uCount]string }
 type strRef struct{ s, e int32 }
-type lineRef struct{ s, e int32 }
+type lineRef struct{ s, e, w int32; barCont bool }
 type spanRef struct { relX, w int32; id, act, right, tip strRef }
 type barRef struct { relX, w, metaS, metaE int32; id, act, right, tip strRef }
 type placedBar struct { absX, w, metaS, metaE int32; id, act, right, tip strRef }
@@ -42,12 +42,12 @@ var (
 		{"*", "dir:", "git:", "wt:", "Ctx", "Qta", "spd:", "$", "t:", "[sbx]", "*", "+", "x", "@", "@", ">", "+", "img:", "clip:", "shot:", "chk:", "stash:", "port:", "*", "Thm", "Dash", "!", "!", "v", "x", "v", "^", "v", "~", "+safe", "-fast", "+", "+", "+", "+", "-", "|"},
 	}
 	boxEdges, smoothSub, brailleLv, asciiSpk = [3][4]string{{"┌─ ", " ─┐", "┌ ", "┐"}, {"╭─ ", " ─╮", "╭ ", "╮"}, {"+- ", " -+", "+ ", "+"}}, [9]string{" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"}, [8]string{"⣀", "⣄", "⣤", "⣦", "⣶", "⣷", "⣿", "⣿"}, [8]byte{'.', '_', '-', '=', '+', '*', '#', '#'}
-	uriPaths = [uCount]string{"drawer/toggle/quota", "drawer/toggle/context", "drawer/toggle/media", "drawer/toggle/git", "drawer/toggle/agents", "drawer/toggle/tools", "drawer/toggle/checkpoints", "drawer/toggle/theme", "drawer/close", "preset/next", "theme/next", "dashboard/open", "dashboard/open/studio", "stage/clear", "clip/clear", "clip/optimize", "media/viewer/clipboard"}
+	uriPaths = [uCount]string{"drawer/toggle/quota", "drawer/toggle/context", "drawer/toggle/media", "drawer/toggle/git", "drawer/toggle/agents", "drawer/toggle/tools", "drawer/toggle/checkpoints", "drawer/toggle/theme", "drawer/close", "preset/next", "theme/next", "dashboard/open", "dashboard/open/studio", "stage/clear", "clip/clear", "clip/optimize", "media/viewer/clipboard", "toast/clear"}
 	litTab = [...]string{
 		"pill.model", "pill.confirm", "pill.project", "pill.git", "checkpoint.undo", "pill.context", "pill.quota", "pill.speed", "pill.tools", "pill.agents", "pill.todos", "pill.clipboard", "clip.preview", "clip.optimize", "clip.clear", "pill.screenshot", "stage.screenshot", "stage.more", "stage.clear", "stash.pop", "ctrl.preset", "ctrl.theme", "ctrl.dashboard",
 		"Awaiting user tool confirmation", "Token velocity & session cost", "Active tool execution", "Recent completed tools", "Toggle Subagents & Swarm Roster", "Toggle Steps Checklist", "Clipboard image guard", "Preview clipboard image", "Downscale/compress clipboard image <=1280px", "Clear clipboard image", "Stage recent screenshot", "Show all staged attachments", "Clear all unpinned staged media", "Cycle HUD preset (compact -> standard -> full)", "Open interactive HUD Dashboard",
 		"drawer.close", "drawer.quota.copy", "drawer.ctx.copy", "drawer.stage.clear", "drawer.clip.preview", "drawer.clip.optimize", "drawer.clip.clear", "drawer.git.copy", "drawer.agents.dash", "drawer.theme.studio",
-		"stage.item.1", "stage.item.2", "stage.item.3", "stage.item.4", "stage.item.5", "stage.item.6", "stage.item.7", "stage.item.8", "stage.item.9", "stage.preview.1", "stage.preview.2", "stage.preview.3", "stage.preview.4", "stage.preview.5", "stage.preview.6", "stage.preview.7", "stage.preview.8", "stage.preview.9", "drawer.tab.quota", "drawer.tab.context", "drawer.tab.media", "drawer.tab.git", "drawer.tab.agents", "drawer.tab.tools", "drawer.tab.checkpoints", "drawer.tab.theme",
+		"stage.item.1", "stage.item.2", "stage.item.3", "stage.item.4", "stage.item.5", "stage.item.6", "stage.item.7", "stage.item.8", "stage.item.9", "stage.preview.1", "stage.preview.2", "stage.preview.3", "stage.preview.4", "stage.preview.5", "stage.preview.6", "stage.preview.7", "stage.preview.8", "stage.preview.9", "drawer.tab.quota", "drawer.tab.context", "drawer.tab.media", "drawer.tab.git", "drawer.tab.agents", "drawer.tab.tools", "drawer.tab.checkpoints", "drawer.tab.theme", "pill.toast", "Click to dismiss status",
 	}
 	escTab [256]uint8; decTab [256]string; palCache [8][4]cachedPal; catCache [8]i18n.Catalog; tabLbls, tabTips [8][8]string; allLangs []i18n.LanguageInfo; lastURIs atomic.Pointer[convURIs]
 	ctxPool = sync.Pool{New: func() any { return &renderCtx{buf: make([]byte, 0, 2048), lineBuf: make([]byte, 0, 3072), meta: make([]byte, 0, 1536), tmp: make([]byte, 0, 1024), spans: make([]spanRef, 0, 32), bars: make([]barRef, 0, 8), placedBars: make([]placedBar, 0, 8), segs: make([]segment, 0, 20), rects: make([]rectRef, 0, 32), lines: make([]lineRef, 0, 12)} }}
@@ -196,14 +196,15 @@ type renderCtx struct {
 	snap *core.HudSnapshot; cfg *core.Config; cfgBuf core.Config; cp *cachedPal; cpBuf cachedPal; ic *IconSet; icBuf IconSet; cu *convURIs
 	preset core.Preset; stage, eff, icIdx int; escC, hov string; oscOK bool; now time.Time
 	buf, lineBuf, meta, tmp []byte; spans []spanRef; bars []barRef; placedBars []placedBar; segs []segment; rects []rectRef; lines []lineRef
-	rows [3][16]segment; seg0, sp0, bar0, segW int; sb1, sb2 [512]byte; sb3, lkBuf [256]byte; qa QuotaAnalysis; qwBuf [4]QuotaWindow; qgBuf [2]QuotaGroup; qcBuf int64; qaReady bool
+	rows [3][16]segment; seg0, sp0, bar0, segW int; sb1, sb2 [512]byte; sb3, lkBuf [256]byte; qa QuotaAnalysis; qwBuf [4]QuotaWindow; qgBuf [2]QuotaGroup; qcBuf int64; qaReady, patchedLines bool
 }
 
 func (rc *renderCtx) refView(r strRef) string { if r.s >= 0 && r.e > r.s { return b2s(rc.meta[r.s:r.e]) }; if r.e == -1 { return rc.cu.u[-r.s-1] }; if r.e == -2 { return litTab[-r.s-1] }; return "" }
 func (rc *renderCtx) initConfig(snap *core.HudSnapshot) {
 	c := &snap.Config; empty := c.Preset == "" && len(c.ElementOrder) == 0 && len(c.Lines) == 0 && !c.Display.ShowModel && c.Theme == ""
 	qdOK := c.Display.QuotaDisplay == "summary" || c.Display.QuotaDisplay == "bar" || c.Display.QuotaDisplay == "bar-only" || c.Display.QuotaDisplay == "bar-percent" || c.Display.QuotaDisplay == "percent"
-	valid := !empty && (c.Preset == core.PresetZen || c.Preset == core.PresetCompact || c.Preset == core.PresetStandard || c.Preset == core.PresetFull) && (c.LineLayout == core.LineLayoutExpanded || c.LineLayout == core.LineLayoutCompact) && (c.LineWrap == core.LineWrapFold || c.LineWrap == core.LineWrapShed || c.LineWrap == core.LineWrapHybrid) && (c.IconMode == core.IconModeUnicode || c.IconMode == core.IconModeNerdFont || c.IconMode == core.IconModeASCII) && core.IsValidBarStyle(c.Display.BarStyle) && (c.Display.QuotaBarStyle == "" || core.IsValidBarStyle(c.Display.QuotaBarStyle)) && qdOK && (c.Display.ModelFormat == "full" || c.Display.ModelFormat == "compact" || c.Display.ModelFormat == "short") && (c.Display.ContextValue == "percent" || c.Display.ContextValue == "tokens" || c.Display.ContextValue == "remaining" || c.Display.ContextValue == "both") && c.Separator != "" && c.PathLevels >= 0 && c.PathLevels <= 6 && c.Display.BarWidth >= 0 && c.Display.BarWidth <= 40 && c.Display.BarHeight >= 1 && c.Display.BarHeight <= 3 && c.Display.QuotaBarWidth >= 1 && c.Display.QuotaBarWidth <= 40 && themeIdx(c.Theme) >= 0 && langIdx(c.Language) >= 0 && len(c.ElementOrder) > 0 && c.Thresholds.ContextWarning > 0 && c.Thresholds.ContextWarning <= c.Thresholds.ContextCompactSoon && c.Thresholds.ContextCompactSoon <= c.Thresholds.ContextCritical && c.Thresholds.ContextCritical <= 100 && c.Thresholds.QuotaLowCritical > 0 && c.Thresholds.QuotaLowCritical <= c.Thresholds.QuotaLowWarning && c.Thresholds.QuotaLowWarning < 100 && c.Thresholds.CostMinUSD >= 0
+	tsOK := c.Display.ToastStyle == "" || c.Display.ToastStyle == "bubble" || c.Display.ToastStyle == "line" || c.Display.ToastStyle == "inline" || c.Display.ToastStyle == "off"
+	valid := !empty && (c.Preset == core.PresetZen || c.Preset == core.PresetCompact || c.Preset == core.PresetStandard || c.Preset == core.PresetFull) && (c.LineLayout == core.LineLayoutExpanded || c.LineLayout == core.LineLayoutCompact) && (c.LineWrap == core.LineWrapFold || c.LineWrap == core.LineWrapShed || c.LineWrap == core.LineWrapHybrid) && (c.IconMode == core.IconModeUnicode || c.IconMode == core.IconModeNerdFont || c.IconMode == core.IconModeASCII) && core.IsValidBarStyle(c.Display.BarStyle) && (c.Display.QuotaBarStyle == "" || core.IsValidBarStyle(c.Display.QuotaBarStyle)) && qdOK && tsOK && (c.Display.ModelFormat == "full" || c.Display.ModelFormat == "compact" || c.Display.ModelFormat == "short") && (c.Display.ContextValue == "percent" || c.Display.ContextValue == "tokens" || c.Display.ContextValue == "remaining" || c.Display.ContextValue == "both") && c.Separator != "" && c.PathLevels >= 0 && c.PathLevels <= 6 && c.Display.BarWidth >= 0 && c.Display.BarWidth <= 40 && c.Display.BarHeight >= 1 && c.Display.BarHeight <= 3 && c.Display.QuotaBarWidth >= 1 && c.Display.QuotaBarWidth <= 40 && themeIdx(c.Theme) >= 0 && langIdx(c.Language) >= 0 && len(c.ElementOrder) > 0 && c.Thresholds.ContextWarning > 0 && c.Thresholds.ContextWarning <= c.Thresholds.ContextCompactSoon && c.Thresholds.ContextCompactSoon <= c.Thresholds.ContextCritical && c.Thresholds.ContextCritical <= 100 && c.Thresholds.QuotaLowCritical > 0 && c.Thresholds.QuotaLowCritical <= c.Thresholds.QuotaLowWarning && c.Thresholds.QuotaLowWarning < 100 && c.Thresholds.CostMinUSD >= 0
 	if valid && strings.TrimSpace(string(snap.UI.ActivePreset)) == "" && strings.TrimSpace(snap.UI.ActiveTheme) == "" && !((c.OSC8Actions || c.OSC8Links) && (snap.UI.DockActive || os.Getenv("AGY_HUD_DOCK_ACTIVE") == "1" || os.Getenv("AGY_HUD_PTY_ACTIVE") == "1")) { rc.cfg = c; return }
 	if empty { rc.cfgBuf = core.DefaultConfig() } else { rc.cfgBuf = config.Validate(*c) }; if p := strings.TrimSpace(string(snap.UI.ActivePreset)); p != "" { rc.cfgBuf = core.ApplyPreset(rc.cfgBuf, core.NormalizePreset(p)) }; if t := strings.TrimSpace(snap.UI.ActiveTheme); t != "" { rc.cfgBuf.Theme = theme.NormalizeThemeName(t) }; if (rc.cfgBuf.OSC8Actions || rc.cfgBuf.OSC8Links) && (snap.UI.DockActive || os.Getenv("AGY_HUD_DOCK_ACTIVE") == "1" || os.Getenv("AGY_HUD_PTY_ACTIVE") == "1") { rc.cfgBuf.OSC8Actions, rc.cfgBuf.OSC8Links = false, false }; rc.cfg = &rc.cfgBuf
 }
@@ -216,7 +217,7 @@ func acquireCtx(snap *core.HudSnapshot, effW int) *renderCtx {
 	rc.icIdx = iconIdx(rc.cfg.IconMode); if rc.cfg.Icons == (core.IconsConfig{}) { rc.ic = &iconSets[rc.icIdx] } else { rc.icBuf = iconSets[rc.icIdx]; applyIconOverrides(&rc.icBuf, &rc.cfg.Icons); rc.ic = &rc.icBuf }
 	cid := strings.TrimSpace(snap.ConversationID); if cid == "" && snap.Status != nil { cid = snap.Status.EffectiveSessionID() }; if cid == "" { cid = strings.TrimSpace(snap.SessionID) }
 	now := snap.GeneratedAt; if now.IsZero() { now = time.Now() }; rc.preset, rc.stage, rc.eff, rc.escC = rc.cfg.Preset, pick(effW >= 120, 0, pick(effW >= 85, 1, pick(effW >= 55, 2, 3))), effW, escFast(cid)
-	rc.cu, rc.hov, rc.oscOK, rc.now, rc.qaReady = getConvURIs(rc.escC), strings.TrimSpace(snap.UI.HoveredID), (rc.cfg.OSC8Actions || rc.cfg.OSC8Links) && theme.SupportsOSC8(), now, false
+	rc.cu, rc.hov, rc.oscOK, rc.now, rc.qaReady, rc.patchedLines = getConvURIs(rc.escC), strings.TrimSpace(snap.UI.HoveredID), (rc.cfg.OSC8Actions || rc.cfg.OSC8Links) && theme.SupportsOSC8(), now, false, false
 	rc.buf, rc.lineBuf, rc.meta, rc.tmp, rc.spans, rc.bars, rc.placedBars, rc.segs, rc.rects, rc.lines = rc.buf[:0], rc.lineBuf[:0], rc.meta[:0], rc.tmp[:0], rc.spans[:0], rc.bars[:0], rc.placedBars[:0], rc.segs[:0], rc.rects[:0], rc.lines[:0]; return rc
 }
 func (rc *renderCtx) release()                             { rc.snap, rc.cfg, rc.cp, rc.ic, rc.cu, rc.qa.Groups = nil, nil, nil, nil, nil, nil; ctxPool.Put(rc) }
@@ -254,7 +255,89 @@ func (rc *renderCtx) materialize() core.RenderOutput {
 	for i := range rc.rects { rr := &rc.rects[i]; pack(&rr.id); pack(&rr.act); pack(&rr.right); pack(&rr.tip) }
 	blob := string(rc.lineBuf); lines := make([]string, len(rc.lines)); for i, lr := range rc.lines { lines[i] = blob[lr.s:lr.e] }; var rects []core.Rect
 	if len(rc.rects) > 0 { rects = make([]core.Rect, len(rc.rects)); sl := func(r strRef) string { if r.s >= 0 && r.e > r.s { return blob[r.s:r.e] }; if r.e == -1 { return rc.cu.u[-r.s-1] }; if r.e == -2 { return litTab[-r.s-1] }; return "" }; for i, rr := range rc.rects { rects[i] = core.Rect{X: int(rr.x), Y: int(rr.y), W: int(rr.w), H: 1, ID: sl(rr.id), ActionURI: sl(rr.act), RightURI: sl(rr.right), Tooltip: sl(rr.tip)} } }
-	return core.RenderOutput{Lines: lines, Text: blob[:tLen], Rects: rects, Width: rc.eff}
+	outText := blob[:tLen]; if rc.patchedLines { outText = strings.Join(lines, "\n") }
+	return core.RenderOutput{Lines: lines, Text: outText, Rects: rects, Width: rc.eff}
+}
+func linesHasToastVar(lines []string) bool {
+	for _, ln := range lines {
+		if strings.Contains(strings.ToLower(ln), "{toast}") { return true }
+	}
+	return false
+}
+func (rc *renderCtx) formatToastStyled(msg string, maxMsgW int) (string, int) {
+	ic := rc.ic.ToolDone
+	disp := truncTo(rc.sb3[:0], msg, maxMsgW)
+	b := rc.sb1[:0]
+	if ic != "" { b = append(append(b, ic...), ' ') }
+	b = append(b, disp...)
+	lbl := b2s(b)
+	tw := visW(lbl)
+	if tw <= 0 { return "", 0 }
+	var styled string
+	if rc.cp.p.UsePillTint {
+		styled = rc.cp.p.Pill(rc.cp.specOf(cOK), lbl, false)
+	} else {
+		styled = string(appSeqWrap(rc.tmp[:0], rc.cp.seq[cOK], lbl))
+	}
+	if rc.hov == "pill.toast" && rc.cp.p.Tier != theme.TierNone { styled = term.UnderlineCellSpan(styled, 0, tw) }
+	if rc.oscOK { styled = theme.WrapOSC8("pill.toast", rc.refView(uRef(uToastClear)), styled, *rc.cfg) }
+	return styled, tw
+}
+func (rc *renderCtx) renderToast(sepB []byte, sepW int) {
+	if !rc.cfg.Display.ShowToast || len(rc.lines) == 0 { return }
+	style := rc.cfg.Display.ToastStyle
+	if style == "" { style = "bubble" }
+	if style == "off" { return }
+	msg := strings.TrimSpace(rc.snap.UI.ToastMessage)
+	if msg == "" || (rc.snap.UI.ToastExpiresAt != nil && !rc.snap.UI.ToastExpiresAt.After(rc.now)) { return }
+	if style == "bubble" && os.Getenv("AGY_HUD_PTY_ACTIVE") == "1" { return }
+	if style == "inline" { rc.appendTrailingToast(msg, sepB, sepW); return }
+	rc.appendStandaloneToastLine(msg)
+}
+func (rc *renderCtx) appendStandaloneToastLine(msg string) {
+	icW := 0; if rc.ic.ToolDone != "" { icW = visW(rc.ic.ToolDone) + 1 }
+	maxMsgW := min(48, rc.eff-icW)
+	if maxMsgW < 4 { return }
+	styled, tw := rc.formatToastStyled(msg, maxMsgW)
+	if tw <= 0 || tw > rc.eff { return }
+	if len(rc.lines) > 0 { rc.lineBuf = append(rc.lineBuf, '\n') }
+	s := int32(len(rc.lineBuf))
+	rc.lineBuf = append(rc.lineBuf, styled...)
+	lineIdx := len(rc.lines)
+	rc.lines = append(rc.lines, lineRef{s, int32(len(rc.lineBuf)), int32(tw), false})
+	rc.rects = append(rc.rects, rectRef{0, int32(lineIdx), int32(tw), lRef(lPillToast), uRef(uToastClear), strRef{}, lRef(lTipToast)})
+}
+func (rc *renderCtx) appendTrailingToast(msg string, sepB []byte, sepW int) {
+	icW := 0; if rc.ic.ToolDone != "" { icW = visW(rc.ic.ToolDone) + 1 }
+	for idx := len(rc.lines) - 1; idx >= 0; idx-- {
+		lr := rc.lines[idx]
+		if lr.barCont { continue }
+		lw := int(lr.w)
+		needSep := lw > 0
+		rem := rc.eff - lw
+		if needSep { rem -= sepW }
+		maxMsgW := min(26, rem-icW)
+		if maxMsgW < 6 { continue }
+		styled, tw := rc.formatToastStyled(msg, maxMsgW)
+		toastX := lw
+		if needSep { toastX += sepW }
+		if tw <= 0 || toastX+tw > rc.eff { continue }
+		if idx == len(rc.lines)-1 {
+			if needSep { rc.lineBuf = append(rc.lineBuf, sepB...) }
+			rc.lineBuf = append(rc.lineBuf, styled...)
+			rc.lines[idx].e = int32(len(rc.lineBuf))
+			rc.lines[idx].w = int32(toastX + tw)
+		} else {
+			ns := int32(len(rc.lineBuf))
+			rc.lineBuf = append(rc.lineBuf, rc.lineBuf[lr.s:lr.e]...)
+			if needSep { rc.lineBuf = append(rc.lineBuf, sepB...) }
+			rc.lineBuf = append(rc.lineBuf, styled...)
+			rc.lines[idx] = lineRef{ns, int32(len(rc.lineBuf)), int32(toastX + tw), false}
+			rc.patchedLines = true
+		}
+		rc.rects = append(rc.rects, rectRef{int32(toastX), int32(idx), int32(tw), lRef(lPillToast), uRef(uToastClear), strRef{}, lRef(lTipToast)})
+		return
+	}
 }
 func (rc *renderCtx) rowFor(el int32) int32 { if rc.cfg.LineLayout == core.LineLayoutCompact || rc.preset == core.PresetZen || rc.preset == core.PresetCompact { return pick(el == elMedia, int32(1), 0) }; if rc.preset == core.PresetFull { switch el { case elModel, elProject, elGit, elEnv, elControls: return 0; case elContext, elSpeed, elQuota: return 1 }; return 2 }; switch el { case elModel, elProject, elGit, elContext: return 0; case elMedia: return 2 }; return 1 }
 
@@ -265,12 +348,14 @@ func Render(snap *core.HudSnapshot) core.RenderOutput {
 	if len(rc.cfg.Lines) > 0 {
 		rc.renderCustomLines(sepB, sepW)
 		if len(rc.lines) == 0 { fb := width.Truncate(rc.cp.p.FG(rc.cp.p.Model, strings.TrimSpace(rc.ic.Model+" Antigravity HUD")), effW, "…"); return core.RenderOutput{Lines: []string{fb}, Text: fb, Width: effW} }
+		if !linesHasToastVar(rc.cfg.Lines) { rc.renderToast(sepB, sepW) }
 		return rc.materialize()
 	}
 	rc.buildAll()
 	if len(rc.segs) == 0 { fb := width.Truncate(rc.cp.p.FG(rc.cp.p.Model, strings.TrimSpace(rc.ic.Model+" Antigravity HUD")), effW, "…"); return core.RenderOutput{Lines: []string{fb}, Text: fb, Width: effW} }
 	var rLen [3]int; for i := range rc.segs { r := max(0, min(2, int(rc.segs[i].row))); if rLen[r] < 16 { rc.rows[r][rLen[r]] = rc.segs[i]; rLen[r]++ } }
 	for rIdx := range 3 { if rLen[rIdx] == 0 { continue }; lock := rc.cfg.LineWrap != core.LineWrapFold && (((rc.cfg.LineLayout == core.LineLayoutCompact || rc.preset == core.PresetZen || rc.preset == core.PresetCompact) && rIdx == 0 && effW >= 55) || (rc.preset == core.PresetStandard && rc.cfg.LineLayout == core.LineLayoutExpanded && rIdx <= 1 && effW >= 70)); rc.layoutRow(rc.rows[rIdx][:rLen[rIdx]], sepB, sepW, lock) }
+	rc.renderToast(sepB, sepW)
 	return rc.materialize()
 }
 func rowW(segs []segment, sepW int) int { if len(segs) == 0 { return 0 }; w := (len(segs) - 1) * sepW; for i := range segs { w += int(segs[i].w) }; return w }
@@ -288,8 +373,9 @@ func (rc *renderCtx) layoutRow(segs []segment, sepB []byte, sepW int, lock bool)
 	}
 	startL := func() { if len(rc.lines) > 0 { rc.lineBuf = append(rc.lineBuf, '\n') }; l0 = len(rc.lineBuf); rc.placedBars = rc.placedBars[:0] }
 	flush := func() {
-		if curX > rc.eff { tr := width.Truncate(b2s(rc.lineBuf[l0:]), rc.eff, "…"); rc.lineBuf = append(rc.lineBuf[:l0], tr...) }
-		rc.lines = append(rc.lines, lineRef{int32(l0), int32(len(rc.lineBuf))}); curX = 0
+		lw := curX
+		if curX > rc.eff { tr := width.Truncate(b2s(rc.lineBuf[l0:]), rc.eff, "…"); rc.lineBuf = append(rc.lineBuf[:l0], tr...); lw = width.VisibleWidth(tr) }
+		rc.lines = append(rc.lines, lineRef{int32(l0), int32(len(rc.lineBuf)), int32(lw), false}); curX = 0
 		if rc.cfg.Display.BarHeight > 1 && len(rc.placedBars) > 0 {
 			for h := 1; h < rc.cfg.Display.BarHeight; h++ {
 				rc.lineBuf = append(rc.lineBuf, '\n'); cl0, cy, cx := len(rc.lineBuf), len(rc.lines), 0
@@ -301,7 +387,7 @@ func (rc *renderCtx) layoutRow(segs []segment, sepB []byte, sepW int, lock bool)
 					if pb.id.nonEmpty() && (pb.act.nonEmpty() || pb.right.nonEmpty()) { rc.rects = append(rc.rects, rectRef{pb.absX, int32(cy), pb.w, pb.id, pb.act, pb.right, pb.tip}) }
 					cx = ax + pw
 				}
-				rc.lines = append(rc.lines, lineRef{int32(cl0), int32(len(rc.lineBuf))})
+				rc.lines = append(rc.lines, lineRef{int32(cl0), int32(len(rc.lineBuf)), int32(cx), true})
 			}
 			rc.placedBars = rc.placedBars[:0]
 		}
@@ -474,7 +560,7 @@ func (rc *renderCtx) wMedia() {
 func (rc *renderCtx) wStash() { if !rc.cfg.Display.ShowStash || len(rc.snap.Stashes) == 0 { return }; lt := rc.snap.Stashes[0]; rc.begin(); if len(rc.snap.Stashes) > 1 && rc.stage <= 1 { s := append(strconv.AppendInt(rc.sb1[:0], int64(len(rc.snap.Stashes)), 10), ' '); rc.buf = appSeqWrap(rc.buf, rc.cp.seq[cStash], b2s(s)); rc.segW += len(s) }; t0 := int32(len(rc.meta)); rc.meta = appQuote(append(rc.meta, "Pop stashed draft "...), truncTo(rc.sb3[:0], lt.Text, 24)); tip := strRef{t0, int32(len(rc.meta))}; rc.btn(lRef(lStashPop), pick(rc.cfg.IconMode == core.IconModeASCII, "Pop", rc.ic.Stash+" Pop"), cStash, rc.putActEsc("stash/pop/", lt.ID, false), rc.putActEsc("stash/rm/", lt.ID, false), tip); rc.endSeg(elStash, 2, rc.rowFor(elStash)) }
 func (rc *renderCtx) wPorts() { if !rc.cfg.Display.ShowPorts || len(rc.snap.Transcript.DaemonPorts) == 0 || rc.preset == core.PresetZen { return }; rc.begin(); for i := range min(3, len(rc.snap.Transcript.DaemonPorts)) { dp := rc.snap.Transcript.DaemonPorts[i]; if dp.Port <= 0 { continue }; rc.spIf(); ps := b2s(strconv.AppendInt(rc.sb2[:0], int64(dp.Port), 10)); u := dp.URL; if u == "" { u = b2s(append(append(rc.sb3[:0], "http://localhost:"...), ps...)) }; rc.pill(rc.put("port.", ps), b2s(append(append(append(rc.sb1[:0], pick(i == 0 && rc.ic.Port != "" && rc.stage <= 1, rc.ic.Port, "")...), ':'), ps...)), cOK, uRef(uDrTools), rc.putCopy(u), rc.put(u)) }; rc.endSeg(elPorts, 3, rc.rowFor(elPorts)) }
 func (rc *renderCtx) wControls() {
-	rc.begin(); if msg := strings.TrimSpace(rc.snap.UI.ToastMessage); msg != "" && (rc.snap.UI.ToastExpiresAt == nil || rc.snap.UI.ToastExpiresAt.After(rc.now)) { rc.fg(cOK, b2s(append(append(append(append(append(rc.sb1[:0], '['), rc.ic.ToolDone...), ' '), truncTo(rc.sb3[:0], msg, 20)...), ']'))) }
+	rc.begin()
 	if rc.cfg.Display.ShowPresetPill { rc.spIf(); pl := "Std"; switch rc.preset { case core.PresetZen: pl = "Zen"; case core.PresetCompact: pl = "Compact"; case core.PresetFull: pl = "Full" }; lbl := rc.ic.Preset; if rc.stage < 2 { lbl = b2s(append(append(append(append(append(rc.sb1[:0], rc.ic.Preset...), ' '), pl...), ' '), rc.ic.CaretDown...)) }; rc.btn(lRef(lCtrlPreset), lbl, cAccent, uRef(uPresetNext), uRef(uDrTheme), lRef(lTipPreset)) }
 	if (rc.cfg.Display.ShowThemePill || rc.preset == core.PresetFull || rc.snap.UI.DockActive) && rc.stage <= 1 { rc.spIf(); rc.btn(lRef(lCtrlTheme), rc.ic.Theme, cEffort, uRef(uThemeNext), uRef(uDrTheme), rc.put("Cycle color theme (", rc.cp.p.Name, ")")) }; if rc.stage <= 1 { rc.spIf(); rc.btn(lRef(lCtrlDash), rc.ic.Dashboard, cModel, uRef(uDashOpen), strRef{}, lRef(lTipDash)) }; rc.endSeg(elControls, 0, rc.rowFor(elControls))
 }

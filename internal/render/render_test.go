@@ -41,7 +41,7 @@ func TestGoldenParityAndInvariants(t *testing.T) {
 	rec("quota-ultra-gem-std-160", Render(mkU("gemini-4-neon", "Gemini 4 Neon", core.PresetStandard, 160)), 160, true); rec("quota-ultra-gem-full-160", Render(mkU("gemini-4-neon", "Gemini 4 Neon", core.PresetFull, 160)), 160, true); rec("quota-ultra-gem-med-100", Render(mkU("gemini-4-neon", "Gemini 4 Neon", core.PresetStandard, 100)), 100, true); rec("quota-ultra-gem-narrow-72", Render(mkU("gemini-4-neon", "Gemini 4 Neon", core.PresetStandard, 72)), 72, true); rec("quota-ultra-claude-160", Render(mkU("claude-sonnet-5-5", "Claude Sonnet 5.5", core.PresetStandard, 160)), 160, true)
 	sH, exp := makeRichSnapshot(), now.Add(3*time.Second); sH.TerminalWidth, sH.Config = 160, core.PresetConfig(core.PresetFull); sH.Config.Display.ShowClipboard, sH.UI.HoveredID, sH.UI.ToastMessage, sH.UI.ToastExpiresAt = true, "clip.clear", "Copied!", &exp; rec("hover-toast", Render(sH), 160, true)
 	sC := makeRichSnapshot(); sC.TerminalWidth, sC.Config = 72, core.PresetConfig(core.PresetFull); sC.Status.Workspace.ProjectDir, sC.Status.Workspace.CurrentDir, sC.Git.Branch, sC.StagedMedia[0].Name = "/Users/dev/🚀量子引擎项目", "/Users/dev/🚀量子引擎项目/👩‍💻核心渲染器/子包", "feat/中文分支👨‍👩‍👧‍👦测试", "👨‍👩‍👧‍👦界面截图.png"; rec("cjk-72", Render(sC), 72, true)
-	chk("quota_misc", "cfcb7e0f22d1716f")
+	chk("quota_misc", "d2250aab3f67125f")
 	for _, k := range core.AllDrawerKinds { for _, w := range []int{120, 72, 35} { s := makeRichSnapshot(); s.Config = core.PresetConfig(core.PresetFull); s.Config.Display.ShowClipboard = true; rec(fmt.Sprintf("drawer=%s/w=%d", k, w), RenderDrawer(s, k, w), w, true) }; sZ := makeRichSnapshot(); sZ.Config = core.PresetConfig(core.PresetFull); sZ.Config.Language, sZ.Config.Display.ShowClipboard = "zh-CN", true; rec(fmt.Sprintf("drawer=%s/zh-CN", k), RenderDrawer(sZ, k, 100), 100, true) }
 	rec("drawer-quota-ultra-120", RenderDrawer(mkU("gemini-4-neon", "Gemini 4 Neon", core.PresetFull, 120), core.DrawerQuota, 120), 120, true)
 	sA := makeRichSnapshot(); sA.Config = core.PresetConfig(core.PresetFull); sA.Config.IconMode = core.IconModeASCII; rec("drawer-media-ascii-120", RenderDrawer(sA, core.DrawerMedia, 120), 120, true)
@@ -171,6 +171,87 @@ func TestV066BarsIconsQuotaVarsAndOpenDir(t *testing.T) {
 	if strings.Contains(l0, "│  │") || !strings.Contains(l0, "[Ultra]") || !strings.Contains(l0, "[XHigh]") || !strings.Contains(l1, "24%") || !strings.Contains(l1, "Gem 5h:85.8%") || !strings.Contains(l1, "[≡]") {
 		t.Fatalf("custom lines output unexpected:\nL0: %s\nL1: %s", l0, l1)
 	}
+}
+
+func TestV067ToastBubbleLineAndInlineModes(t *testing.T) {
+	t.Setenv("NO_COLOR", ""); t.Setenv("AGY_HUD_COLOR_TIER", "truecolor"); t.Setenv("COLORTERM", "truecolor"); t.Setenv("AGY_HUD_OSC8", "")
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	exp := now.Add(2 * time.Second)
+	for _, preset := range []core.Preset{core.PresetFull, core.PresetStandard} {
+		for _, msg := range []string{"Language: zh-CN", "Opened in Finder: tal-fin-agent"} {
+			baseSnap := makeRichSnapshot()
+			baseSnap.GeneratedAt, baseSnap.TerminalWidth, baseSnap.Config = now, 160, core.PresetConfig(preset)
+			baseSnap.Transcript.ActiveTools, baseSnap.Transcript.ToolCounts, baseSnap.Transcript.ToolErrors = nil, nil, nil
+			baseSnap.Transcript.UpdateSteps, baseSnap.Transcript.StepsTotal = nil, 0
+			baseSnap.Swarm = core.SwarmSummary{}
+			baseSnap.StagedMedia, baseSnap.Stashes, baseSnap.Transcript.DaemonPorts = nil, nil, nil
+			t.Setenv("AGY_HUD_PTY_ACTIVE", "")
+			baseOut := Render(baseSnap)
+
+			// 1. Default toastStyle="bubble" inside wrap (AGY_HUD_PTY_ACTIVE=1): 100% untouched statusline (ptywrap draws floating fade-out bubble!)
+			t.Setenv("AGY_HUD_PTY_ACTIVE", "1")
+			bubSnap := *baseSnap
+			bubSnap.UI.ToastMessage, bubSnap.UI.ToastExpiresAt = msg, &exp
+			bubOut := Render(&bubSnap)
+			if bubOut.Text != baseOut.Text || len(bubOut.Lines) != len(baseOut.Lines) {
+				t.Fatalf("[%s %q] bubble inside wrap must leave inline HUD identical", preset, msg)
+			}
+
+			// 2. toastStyle="line": dedicated standalone bottom line, zero change to any existing row/widget
+			t.Setenv("AGY_HUD_PTY_ACTIVE", "")
+			lineSnap := bubSnap
+			lineSnap.Config.Display.ToastStyle = "line"
+			lineOut := Render(&lineSnap)
+			if len(lineOut.Lines) != len(baseOut.Lines)+1 {
+				t.Fatalf("[%s %q] line toast expected %d lines, got %d", preset, msg, len(baseOut.Lines)+1, len(lineOut.Lines))
+			}
+			for i := range baseOut.Lines {
+				if lineOut.Lines[i] != baseOut.Lines[i] { t.Fatalf("[%s %q] line toast mutated row %d", preset, msg, i) }
+			}
+			if !strings.Contains(width.StripANSI(lineOut.Lines[len(lineOut.Lines)-1]), "✓ ") {
+				t.Fatalf("[%s %q] standalone toast line missing checkmark: %q", preset, msg, width.StripANSI(lineOut.Lines[len(lineOut.Lines)-1]))
+			}
+
+			// 3. toastStyle="inline": trailing end of row, zero line count change and zero widget shift
+			inSnap := bubSnap
+			inSnap.Config.Display.ToastStyle = "inline"
+			inOut := Render(&inSnap)
+			if len(inOut.Lines) != len(baseOut.Lines) {
+				t.Fatalf("[%s %q] inline toast changed line count: got %d, want %d", preset, msg, len(inOut.Lines), len(baseOut.Lines))
+			}
+			baseRects := map[string]core.Rect{}
+			for _, r := range baseOut.Rects { baseRects[r.ID] = r }
+			var toastRect *core.Rect
+			for _, r := range inOut.Rects {
+				if r.ID == "pill.toast" { cp := r; toastRect = &cp; continue }
+				br, ok := baseRects[r.ID]
+				if !ok || br.X != r.X || br.Y != r.Y || br.W != r.W {
+					t.Fatalf("[%s %q] inline toast shifted widget %q: before=%+v after=%+v", preset, msg, r.ID, br, r)
+				}
+			}
+			if toastRect == nil || !strings.HasPrefix(toastRect.ActionURI, "agy-hud://toast/clear") {
+				t.Fatalf("[%s %q] missing clickable pill.toast rect: %+v", preset, msg, toastRect)
+			}
+
+			// 4. Display.ShowToast=false and ToastStyle="off" suppress toast completely
+			for _, suppress := range []func(*core.Config){
+				func(c *core.Config) { c.Display.ShowToast = false },
+				func(c *core.Config) { c.Display.ToastStyle = "off" },
+			} {
+				offSnap := lineSnap
+				suppress(&offSnap.Config)
+				if offOut := Render(&offSnap); offOut.Text != baseOut.Text {
+					t.Fatalf("[%s %q] suppressed toast leaked: %s", preset, msg, width.StripANSI(offOut.Text))
+				}
+			}
+		}
+	}
+	// Narrow terminal in inline mode must omit toast rather than wrapping
+	t.Setenv("AGY_HUD_PTY_ACTIVE", "")
+	narBase := makeRichSnapshot(); narBase.GeneratedAt, narBase.TerminalWidth, narBase.Config = now, 42, core.PresetConfig(core.PresetCompact)
+	narBase.Config.Display.ToastStyle = "inline"
+	narToast := *narBase; narToast.UI.ToastMessage, narToast.UI.ToastExpiresAt = "Opened in Finder: project", &exp
+	if len(Render(&narToast).Lines) != len(Render(narBase).Lines) { t.Fatal("narrow inline toast caused extra row wrap") }
 }
 
 func BenchmarkRenderStandard(b *testing.B) { b.Setenv("NO_COLOR", ""); b.Setenv("AGY_HUD_COLOR_TIER", "truecolor"); s := makeRichSnapshot(); s.TerminalWidth, s.Config = 120, core.PresetConfig(core.PresetStandard); b.ReportAllocs(); b.ResetTimer(); for range b.N { _ = Render(s) } }

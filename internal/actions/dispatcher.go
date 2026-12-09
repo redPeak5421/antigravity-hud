@@ -5,7 +5,7 @@ import (
 	"github.com/redpeak5421/antigravity-hud/internal/config"; "github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/term"
 )
 
-const DefaultToastTTL, extSchemes = 3 * time.Second, ",cursor,vscode,vscode-insiders,zed,idea,jetbrains,file,http,https,"
+const DefaultToastTTL, extSchemes = 2 * time.Second, ",cursor,vscode,vscode-insiders,zed,idea,jetbrains,file,http,https,"
 
 type ActionDeps struct {
 	Now                                                                                   func() time.Time
@@ -34,6 +34,7 @@ type Result struct {
 	DrawerChanged  bool            `json:"drawer_changed,omitempty"`
 	OpenDrawer     core.DrawerKind `json:"open_drawer,omitempty"`
 	RefocusNeeded  bool            `json:"refocus_needed,omitempty"`
+	NoHUDRedraw    bool            `json:"no_hud_redraw,omitempty"`
 }
 type Dispatcher struct{ Deps ActionDeps }
 
@@ -53,7 +54,7 @@ func inCSV(csv, k string) bool                                { return k != "" &
 func normDrawer(raw string) core.DrawerKind                   { c := strings.ToLower(strings.TrimSpace(raw)); if dk, ok := drawerMap[c]; ok { return dk }; if dk := core.DrawerKind(c); dk.IsValid() { return dk }; return core.DrawerContext }
 func ResolveSessionID(explicit string) string { if s := firstNE(explicit, os.Getenv("AGY_HUD_SESSION")); s != "" { return core.SanitizeID(s) }; if wid := strings.TrimSpace(os.Getenv("AGY_HUD_WRAP_ID")); wid != "" { if p, ok := core.ReadJSONOptional(core.WrapSessionPointerPath(wid), core.LatestSessionPointer{}); ok { for _, id := range [2]string{p.ConversationID, p.SessionID} { if t := strings.TrimSpace(id); t != "" { if c := core.SanitizeID(t); !core.IsEphemeralSessionID(c) { return c } } } }; return "pending-" + core.SanitizeID(wid) }; if p, ok := core.ReadJSONOptional(core.LatestSessionPointerPath(), core.LatestSessionPointer{}); ok { if id := firstNE(p.ConversationID, p.SessionID); id != "" { return core.SanitizeID(id) } }; return "default" }
 func resolveProjectDir(cid string) string { var snap core.HudSnapshot; if core.ReadJSONSafe(core.SnapshotCachePath(cid), &snap) == nil { if snap.Status != nil && snap.Status.EffectiveProjectDir() != "" { return snap.Status.EffectiveProjectDir() }; if snap.Git.RepoRoot != "" { return snap.Git.RepoRoot } }; if wid := strings.TrimSpace(os.Getenv("AGY_HUD_WRAP_ID")); wid != "" { if p, ok := core.ReadJSONOptional(core.WrapSessionPointerPath(wid), core.LatestSessionPointer{}); ok && strings.TrimSpace(p.ProjectDir) != "" { return p.ProjectDir } } else if !core.IsEphemeralSessionID(cid) { if p, ok := core.ReadJSONOptional(core.LatestSessionPointerPath(), core.LatestSessionPointer{}); ok && strings.TrimSpace(p.ProjectDir) != "" { return p.ProjectDir } }; cwd, _ := os.Getwd(); return cwd }
-func (d *Dispatcher) Dispatch(rawURI string) (Result, error) { rawURI = strings.TrimSpace(rawURI); if rawURI == "" { return Result{}, fmt.Errorf("actions: empty URI") }; u, err := url.Parse(rawURI); if err != nil { return Result{URI: rawURI}, fmt.Errorf("actions: invalid URI %q: %w", rawURI, err) }; sc := strings.ToLower(strings.TrimSpace(u.Scheme)); if sc == core.ActionScheme { return d.dispatchHUD(rawURI, u) }; if inCSV(extSchemes, sc) { if err := d.openExternal(rawURI); err != nil { return Result{URI: rawURI}, err }; return Result{URI: rawURI, Handled: true}, nil }; return Result{URI: rawURI}, fmt.Errorf("actions: unsupported URI scheme %q", sc) }
+func (d *Dispatcher) Dispatch(rawURI string) (Result, error) { rawURI = strings.TrimSpace(rawURI); if rawURI == "" { return Result{}, fmt.Errorf("actions: empty URI") }; u, err := url.Parse(rawURI); if err != nil { return Result{URI: rawURI}, fmt.Errorf("actions: invalid URI %q: %w", rawURI, err) }; sc := strings.ToLower(strings.TrimSpace(u.Scheme)); if sc == core.ActionScheme { return d.dispatchHUD(rawURI, u) }; if inCSV(extSchemes, sc) { if err := d.openExternal(rawURI); err != nil { return Result{URI: rawURI}, err }; return Result{URI: rawURI, Handled: true, NoHUDRedraw: true}, nil }; return Result{URI: rawURI}, fmt.Errorf("actions: unsupported URI scheme %q", sc) }
 func (d *Dispatcher) dispatchHUD(rawURI string, u *url.URL) (Result, error) {
 	q := u.Query(); cid := ResolveSessionID(firstNE(q.Get("s"), q.Get("session")))
 	route := strings.Trim(u.Host+u.Path, "/"); var parts []string; for _, p := range strings.Split(route, "/") { if p != "" { parts = append(parts, p) } }
@@ -120,13 +121,17 @@ func (d *Dispatcher) dispatchHUD(rawURI string, u *url.URL) (Result, error) {
 		if d.Deps.OpenDashboard != nil { opened = d.Deps.OpenDashboard(cid) == nil } else { ctl := d.Deps.PaneCtl; if ctl == nil { ctl = term.DefaultPaneController() }; if ctl.Detect().Kind != term.MuxNone { args := []string{"dashboard", "--session", cid}; if te.t > 0 { args = append(args, "--tab", strconv.Itoa(te.t)) }; opened = ctl.OpenPopup(d.Deps.BinPath, args...) == nil } }
 		if opened { res.RefocusNeeded = false; return d.doneToast(&res, cid, "Opened HUD Dashboard", nil) }
 		if err := d.mutateUI(cid, func(ui *core.SessionUIState, _ *core.HudSnapshot) { prev, next, toast := normDrawer(string(ui.OpenDrawer)), core.DrawerNone, "Closed Inspector"; if te.d != "" { if prev != te.d { next, toast = te.d, "Opened Inspector"; if te.d == core.DrawerMedia { toast = "Opened Media Inspector" } else if te.d == core.DrawerQuota { toast = "Opened Usage Inspector" } } } else if prev == core.DrawerNone { next, toast = core.DrawerQuota, "Opened Usage Inspector" }; ui.OpenDrawer, res.OpenDrawer, res.DrawerChanged, res.Toast = next, next, prev != next, toast; d.setToast(ui, toast) }); err != nil { return res, err }; res.Handled = true; return res, nil
-	case "copy": txt := q.Get("text"); if err := d.copyText(txt); err != nil { return res, err }; pv := strings.TrimSpace(txt); if len(pv) > 28 { pv = pv[:25] + "..." }; msg := "Copied to clipboard"; if pv != "" { msg = "Copied: " + pv }; return d.doneToast(&res, cid, msg, nil)
+	case "copy": txt := q.Get("text"); if err := d.copyText(txt); err != nil { return res, err }; pv := strings.TrimSpace(txt); if len(pv) > 28 { pv = pv[:25] + "..." }; msg := "Copied to clipboard"; if pv != "" { msg = "Copied: " + pv }; res.NoHUDRedraw = true; return d.doneToast(&res, cid, msg, nil)
 	case "open-dir", "opendir", "folder", "project":
 		if parts[0] == "project" && len(sub) > 0 && sub[0] != "open" { return res, fmt.Errorf("actions: unknown project action %q", sub[0]) }
 		dir, err := d.openDirectory(firstNE(q.Get("path"), q.Get("dir")), cid); if err != nil { return res, err }
-		res.RefocusNeeded = false; base := filepath.Base(dir); if base == "" || base == "." || base == string(filepath.Separator) { base = dir }
+		res.RefocusNeeded, res.NoHUDRedraw = false, true; base := filepath.Base(dir); if base == "" || base == "." || base == string(filepath.Separator) { base = dir }
 		lbl := "Opened folder: " + base; if runtime.GOOS == "darwin" { lbl = "Opened in Finder: " + base } else if runtime.GOOS == "windows" || os.Getenv("WSL_DISTRO_NAME") != "" || os.Getenv("WSL_INTEROP") != "" { lbl = "Opened in Explorer: " + base }
 		return d.doneToast(&res, cid, lbl, nil)
+	case "toast":
+		if len(sub) > 0 && sub[0] != "clear" && sub[0] != "dismiss" && sub[0] != "close" { return res, fmt.Errorf("actions: unknown toast action %q", sub[0]) }
+		if err := d.mutateUI(cid, func(ui *core.SessionUIState, _ *core.HudSnapshot) { ui.ToastMessage, ui.ToastExpiresAt = "", nil }); err != nil { return res, err }
+		res.Handled = true; return res, nil
 	default: return res, fmt.Errorf("actions: unknown agy-hud route %q", route)
 	}
 }
@@ -135,6 +140,22 @@ func (d *Dispatcher) copyText(t string) error { if d.Deps.CopyText != nil { retu
 func (d *Dispatcher) setToast(ui *core.SessionUIState, msg string) { exp := d.now().Add(DefaultToastTTL); ui.ToastMessage, ui.ToastExpiresAt = msg, &exp }
 func (d *Dispatcher) mutateUI(cid string, fn func(*core.SessionUIState, *core.HudSnapshot)) error { sp, cp := core.SessionStatePath(cid), core.SnapshotCachePath(cid); ui, _ := core.ReadJSONOptional(sp, core.SessionUIState{}); ui.ConversationID = cid; if w := strings.TrimSpace(os.Getenv("AGY_HUD_WRAP_ID")); w != "" && ui.WrapID == "" { ui.WrapID = w }; var snap core.HudSnapshot; var spPtr *core.HudSnapshot; if core.ReadJSONSafe(cp, &snap) == nil { spPtr = &snap }; fn(&ui, spPtr); ui.UpdatedAt = d.now(); if err := core.WriteJSONAtomic(sp, ui); err != nil { return err }; if spPtr != nil { spPtr.UI = ui; _ = core.WriteJSONCompactAtomic(cp, spPtr) }; if !d.Deps.DisableSIGWINCH { notifyHostPID(ui.HostPID); if ui.DockPID > 1 && ui.DockPID != ui.HostPID { notifyHostPID(ui.DockPID) } }; return nil }
 func NotifyActiveSessions() int { return notifyActiveExcept() }
+func ExpireToastIfDue(cid string, now time.Time) bool {
+	if cid = strings.TrimSpace(cid); cid == "" { return false }
+	sp, cp := core.SessionStatePath(cid), core.SnapshotCachePath(cid)
+	var ui core.SessionUIState
+	if core.ReadJSONSafe(sp, &ui) != nil { return false }
+	if strings.TrimSpace(ui.ToastMessage) == "" { return false }
+	if ui.ToastExpiresAt != nil && ui.ToastExpiresAt.After(now) { return false }
+	ui.ToastMessage, ui.ToastExpiresAt, ui.UpdatedAt = "", nil, now.UTC()
+	_ = core.WriteJSONAtomic(sp, ui)
+	var snap core.HudSnapshot
+	if core.ReadJSONSafe(cp, &snap) == nil && strings.TrimSpace(snap.UI.ToastMessage) != "" {
+		snap.UI.ToastMessage, snap.UI.ToastExpiresAt = "", nil
+		_ = core.WriteJSONCompactAtomic(cp, &snap)
+	}
+	return true
+}
 func notifyActiveExcept(skip ...int) int {
 	if os.Getenv("AGY_HUD_DISABLE_SIGWINCH") == "1" { return 0 }
 	dir := core.SessionStateDir(); ents, err := os.ReadDir(dir); if err != nil { return 0 }

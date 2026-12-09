@@ -570,9 +570,11 @@ func (rc *renderCtx) emitVarInline(name string) bool {
 		if len(rc.snap.StagedMedia) > 1 { rc.sp(); rc.btn(lRef(lStageClr), rc.ic.CloseX+"All", cCrit, uRef(uStageClr), strRef{}, lRef(lTipStageClr)) }
 		return true
 	case "toast":
+		if !rc.cfg.Display.ShowToast { return false }
 		msg := strings.TrimSpace(rc.snap.UI.ToastMessage)
 		if msg == "" || (rc.snap.UI.ToastExpiresAt != nil && !rc.snap.UI.ToastExpiresAt.After(rc.now)) { return false }
-		rc.fg(cOK, "["+strings.TrimSpace(rc.ic.ToolDone+" "+truncTo(rc.sb3[:0], msg, 20))+"]")
+		lbl := strings.TrimSpace(rc.ic.ToolDone + " " + truncTo(rc.sb3[:0], msg, 24))
+		rc.pill(lRef(lPillToast), lbl, cOK, uRef(uToastClear), strRef{}, lRef(lTipToast))
 		return true
 	case "preset":
 		pl := "Std"; switch rc.preset { case core.PresetZen: pl = "Zen"; case core.PresetCompact: pl = "Compact"; case core.PresetFull: pl = "Full" }

@@ -8,7 +8,7 @@ type loadSnap struct { proj string; env [11]string; watches []watchFD; cfg core.
 var (
 	cfgType, displayType, colorsType, iconsType = reflect.TypeOf(core.Config{}), reflect.TypeOf(core.DisplayConfig{}), reflect.TypeOf(core.ColorsConfig{}), reflect.TypeOf(core.IconsConfig{})
 	listMeta                                    []fieldMeta; byNorm, setAlias = map[string]*fieldMeta{}, map[string]*fieldMeta{}; validElements = map[string]struct{}{}
-	enumAllowed                                 = map[string][]string{"linelayout": {"expanded", "compact"}, "linewrap": {"fold", "shed", "hybrid"}, "iconmode": {"unicode", "nerdfont", "ascii"}, "display.modelformat": {"full", "compact", "short"}, "display.barstyle": {"smooth", "block", "shaded", "shade", "parallelogram", "slant", "pill", "capsule", "pipe", "vertical", "segmented", "segment", "diamond", "dot", "dots", "star", "spark", "thin", "slim", "braille", "ascii"}, "display.quotabarstyle": {"", "inherit", "default", "smooth", "block", "shaded", "shade", "parallelogram", "slant", "pill", "capsule", "pipe", "vertical", "segmented", "segment", "diamond", "dot", "dots", "star", "spark", "thin", "slim", "braille", "ascii"}, "display.quotadisplay": {"summary", "bar", "bar-only", "bar-percent", "percent", "text", "default"}, "display.contextvalue": {"percent", "tokens", "remaining", "both"}}
+	enumAllowed                                 = map[string][]string{"linelayout": {"expanded", "compact"}, "linewrap": {"fold", "shed", "hybrid"}, "iconmode": {"unicode", "nerdfont", "ascii"}, "display.modelformat": {"full", "compact", "short"}, "display.barstyle": {"smooth", "block", "shaded", "shade", "parallelogram", "slant", "pill", "capsule", "pipe", "vertical", "segmented", "segment", "diamond", "dot", "dots", "star", "spark", "thin", "slim", "braille", "ascii"}, "display.quotabarstyle": {"", "inherit", "default", "smooth", "block", "shaded", "shade", "parallelogram", "slant", "pill", "capsule", "pipe", "vertical", "segmented", "segment", "diamond", "dot", "dots", "star", "spark", "thin", "slim", "braille", "ascii"}, "display.quotadisplay": {"summary", "bar", "bar-only", "bar-percent", "percent", "text", "default"}, "display.toaststyle": {"bubble", "line", "inline", "off"}, "display.contextvalue": {"percent", "tokens", "remaining", "both"}}
 	intBounds                                   = map[string][2]int{"git.timeoutms": {20, 5000}, "git.cachettlseconds": {0, 300}, "display.barwidth": {0, 40}, "display.barheight": {1, 3}, "display.quotabarwidth": {1, 40}, "checkpoints.maxcheckpoints": {1, 500}}
 	cacheMu                                     sync.RWMutex; cachedLoad *loadSnap
 )
@@ -56,6 +56,15 @@ func parseLinesString(s string) []string {
 		if ln != "" { out = append(out, ln); if len(out) >= 8 { break } }
 	}
 	return out
+}
+func normalizeToastStyle(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "default", "bubble", "float", "floating", "popup", "popover": return "bubble", true
+	case "line", "row", "bottom": return "line", true
+	case "inline", "tail": return "inline", true
+	case "off", "none", "false", "disabled": return "off", true
+	}
+	return "", false
 }
 func normalizeQuotaDisplay(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -134,6 +143,7 @@ func Validate(cfg core.Config) core.Config {
 	if bs, ok := core.NormalizeBarStyle(string(cfg.Display.BarStyle)); ok { cfg.Display.BarStyle = bs } else { cfg.Display.BarStyle = def.Display.BarStyle }
 	if qs := strings.ToLower(strings.TrimSpace(string(cfg.Display.QuotaBarStyle))); qs == "" || qs == "inherit" || qs == "default" { cfg.Display.QuotaBarStyle = "" } else if bs, ok := core.NormalizeBarStyle(qs); ok { cfg.Display.QuotaBarStyle = bs } else { cfg.Display.QuotaBarStyle = "" }
 	if qd, ok := normalizeQuotaDisplay(cfg.Display.QuotaDisplay); ok { cfg.Display.QuotaDisplay = qd } else { cfg.Display.QuotaDisplay = "summary" }
+	if ts, ok := normalizeToastStyle(cfg.Display.ToastStyle); ok { cfg.Display.ToastStyle = ts } else { cfg.Display.ToastStyle = "bubble" }
 	if !slices.Contains(enumAllowed["display.modelformat"], cfg.Display.ModelFormat) { cfg.Display.ModelFormat = def.Display.ModelFormat }; if !slices.Contains(enumAllowed["display.contextvalue"], cfg.Display.ContextValue) { cfg.Display.ContextValue = def.Display.ContextValue }
 	if cfg.PreferredEditor == "code" { cfg.PreferredEditor = "vscode" } else if !slices.Contains([]string{"auto", "cursor", "vscode", "zed", "idea", "file"}, cfg.PreferredEditor) { cfg.PreferredEditor = def.PreferredEditor }
 	nt := strings.ToLower(strings.TrimSpace(cfg.Theme)); if nt == "" || nt == "default" || !slices.Contains(core.BuiltInThemes, nt) { nt = "antigravity" }; cfg.Theme = nt
@@ -194,6 +204,7 @@ func SetKey(cfg *core.Config, key, val string) error {
 		if lv := strings.ToLower(v); lv == "" || lv == "inherit" || lv == "default" || lv == "reset" { cfg.Display.QuotaBarStyle = ""; return nil }
 		bs, ok := core.NormalizeBarStyle(v); if !ok { return fmt.Errorf("config: invalid %s %q", m.key, val) }; cfg.Display.QuotaBarStyle = bs; return nil
 	case "display.quotadisplay": qd, ok := normalizeQuotaDisplay(v); if !ok { return fmt.Errorf("config: invalid %s %q", m.key, val) }; cfg.Display.QuotaDisplay = qd; return nil
+	case "display.toaststyle": ts, ok := normalizeToastStyle(v); if !ok { return fmt.Errorf("config: invalid %s %q", m.key, val) }; cfg.Display.ToastStyle = ts; return nil
 	}
 	if strings.HasPrefix(m.norm, "colors.") { *(*string)(p) = v; return nil }
 	if strings.HasPrefix(m.norm, "icons.") { *(*string)(p) = sanitizeIconVal(val); return nil }

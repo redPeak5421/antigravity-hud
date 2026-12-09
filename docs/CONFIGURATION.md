@@ -1,7 +1,7 @@
 # Antigravity HUD Configuration Reference / 配置参考手册
 
-> **Complete Bilingual Reference (`English` & `简体中文`) for 100% of `antigravity-hud` configuration keys (135 fields), free-layout `{variable}` templates, custom emojis/icons (`icons`), 13 progress bar styles with width/height customization, usage bar modes, 4-layer merge precedence, presets, 8-language secondary menus, themes, thresholds, colors, and CLI commands.**  
-> **完整双语配置手册：涵盖 `antigravity-hud` 全部 135 个配置字段、自由组合 `{变量}` 模板布局（`lines`）、自定义 Emoji/图标（`icons`）、13 种进度条样式与宽高定制、配额进度条模式、四层配置合并优先级、预设、8 语言二级菜单、纯前景色主题、告警阈值、色彩令牌与 CLI 配置命令。**
+> **Complete Bilingual Reference (`English` & `简体中文`) for 100% of `antigravity-hud` configuration keys (137 fields), free-layout `{variable}` templates, custom emojis/icons (`icons`), 13 progress bar styles with width/height customization, usage bar modes, 4-layer merge precedence, presets, 8-language secondary menus, themes, thresholds, colors, and CLI commands.**  
+> **完整双语配置手册：涵盖 `antigravity-hud` 全部 137 个配置字段、自由组合 `{变量}` 模板布局（`lines`）、自定义 Emoji/图标（`icons`）、13 种进度条样式与宽高定制、配额进度条模式、四层配置合并优先级、预设、8 语言二级菜单、纯前景色主题、告警阈值、色彩令牌与 CLI 配置命令。**
 
 ---
 
@@ -15,7 +15,7 @@
    - [Element Identifiers (`elementOrder`) / 元素顺序标识](#element-identifiers-elementorder--元素顺序标识)
 3. [Free Layout Composition & `{variable}` Reference (`lines`) / 全元素变量与自由组合布局](#3-free-layout-composition--variable-reference-lines--全元素变量与自由组合布局)
 4. [Git Settings (`git` / `gitStatus`, 10 Fields) / Git 遥测配置](#4-git-settings-git--gitstatus-10-fields--git-遥测配置)
-5. [Display Settings (`display`, 43 Fields) / 显示、进度条与配额配置](#5-display-settings-display-43-fields--显示进度条与配额配置)
+5. [Display Settings (`display`, 45 Fields) / 显示、进度条与配额配置](#5-display-settings-display-45-fields--显示进度条与配额配置)
    - [All 13 Progress Bar Styles (`barStyle` / `quotaBarStyle`) / 全部 13 种进度条样式](#all-13-progress-bar-styles-barstyle--quotabarstyle--全部-13-种进度条样式)
    - [Quota / Usage Bar Display Modes (`quotaDisplay`) / 用量配额进度条展示模式](#quota--usage-bar-display-modes-quotadisplay--用量配额进度条展示模式)
 6. [Thresholds (`thresholds`, 9 Fields) / 语义告警阈值](#6-thresholds-thresholds-9-fields--语义告警阈值)
@@ -97,7 +97,7 @@ All 13 scalar/slice top-level keys (plus the 6 nested object sections documented
 | `osc8Actions` | `bool` | `false` | Enables `agy-hud://` OSC 8 action hyperlinks on inline pills. Disabled by default because pure-Go PTY `wrap` and `dock` handle bare single-click mouse events directly with zero OS popups.<br>是否开启 `agy-hud://` OSC 8 动作链接（默认关闭，纯 Go PTY `wrap` 与 `dock` 直接处理鼠标原生单击）。 |
 | `preferredEditor` | `string` | `"auto"` | `"auto"` \| `"cursor"` \| `"vscode"` \| `"zed"` \| `"idea"` \| `"file"` *(alias: `"code"` → `"vscode"`)*<br>Target URI scheme used when opening code files via `osc8Links` or IDE actions.<br>打开代码文件时的默认编辑器协议方案。 |
 | `git` *(alias `gitStatus`)* | `object` | *see §4* | 10 passive git repository telemetry settings.<br>10 项 Git 仓库遥测配置（兼容旧版 `gitStatus` 别名）。 |
-| `display` | `object` | *see §5* | 43 per-widget visibility, progress bar style/size, and quota bar formatting settings.<br>43 项组件显示、进度条样式/宽高与配额格式开关。 |
+| `display` | `object` | *see §5* | 45 per-widget visibility, progress bar style/size, floating toast bubble, and quota bar formatting settings.<br>45 项组件显示、进度条样式/宽高、悬浮气泡提示与配额格式开关。 |
 | `thresholds` | `object` | *see §6* | 9 percentage, byte, and USD semantic alert thresholds.<br>9 项上下文、配额、媒体体积与费用告警阈值。 |
 | `checkpoints` | `object` | *see §7* | 3 Git Shadow Checkpoint (`/undo`) retention and backup limits.<br>3 项 Git 影子检查点（`/undo`）配置。 |
 | `colors` | `object` | `{}` *(see §8)* | 24 per-token color overrides layered on top of `theme`.<br>24 项可覆盖当前主题的自定义色彩令牌。 |
@@ -291,9 +291,9 @@ All 10 fields under `"git"` (legacy alias `"gitStatus"` also accepted for `claud
 
 ---
 
-## 5. Display Settings (`display`, 43 Fields) / 显示、进度条与配额配置
+## 5. Display Settings (`display`, 45 Fields) / 显示、进度条与配额配置
 
-All 43 fields under `"display"` (`antigravity-hud config set` accepts both `display.<key>` and shorthand `<key>`, e.g. `display.barStyle` or `barStyle`):
+All 45 fields under `"display"` (`antigravity-hud config set` accepts both `display.<key>` and shorthand `<key>`, e.g. `display.barStyle` or `barStyle`):
 
 | JSON Key / 配置键 | Type / 类型 | Default / 默认值 | Valid Values & Description (English / 简体中文) |
 | :--- | :--- | :--- | :--- |
@@ -340,6 +340,8 @@ All 43 fields under `"display"` (`antigravity-hud config set` accepts both `disp
 | `display.showPorts` | `bool` | `true` | Show listening localhost dev-server ports (`🌐 :5173`).<br>显示本地监听开发端口。 |
 | `display.showPresetPill` | `bool` | `true` | Show clickable `[◈ Std ▾]` preset cycler pill (left-click cycles `compact` → `standard` → `full`; right-click opens Theme/Language drawer).<br>显示可点击预设切换按钮 `[◈ Std ▾]`。 |
 | `display.showThemePill` | `bool` | `false` | Show dedicated clickable `[🎨]` theme cycler pill (auto-shown in `full` preset and `dock` mode).<br>显示独立 `[🎨]` 主题切换按钮。 |
+| `display.showToast` | `bool` | `true` | Enable transient action confirmation feedback (`✓ Language: zh-CN`, `✓ Opened in Finder: ...`). Set `false` to disable all action status toasts.<br>开启操作完成后的短暂状态反馈提示；设为 `false` 可彻底关闭状态提示。 |
+| `display.toastStyle` | `string` | `"bubble"` | `"bubble"` *(default, aliases `float`/`popup`)* \| `"line"` *(aliases `row`/`bottom`)* \| `"inline"` \| `"off"`<br>• `"bubble"`: Renders a **floating rounded popover bubble with smooth TrueColor fade-out** in the top-right viewport inside `wrap` (zero HUD layout shift, zero extra line wraps, zero `SIGWINCH` on fade-out, click or scroll to dismiss; falls back to `"line"` outside `wrap`).<br>• `"line"`: Renders a dedicated standalone line at the very bottom of the HUD, auto-cleared after 2s.<br>• `"inline"`: Appends to the unused right-hand tail of the bottom row without shifting widgets.<br>• `"off"`: Disables action status toasts.<br>状态提示样式：`"bubble"`（默认，`wrap` 内右上角悬浮圆角气泡并平滑淡出，完全不挤占 HUD 布局且消失时不触发重排；非 `wrap` 自动回退 `"line"`）、`"line"`（末尾独立一行定时清除）、`"inline"`（末行尾随空闲列）、`"off"`（关闭）。 |
 
 ### All 13 Progress Bar Styles (`barStyle` / `quotaBarStyle`) / 全部 13 种进度条样式
 
@@ -551,7 +553,7 @@ antigravity-hud preset [zen|compact|standard|full|next|list]
 antigravity-hud theme [antigravity|grok-neon|catppuccin|tokyo-night|nord|gruvbox|zen-mono|light|next|list]
 ```
 
-### Complete Copy-Pasteable `config.json` (All 135 Default Fields) / 完整全字段默认配置模板
+### Complete Copy-Pasteable `config.json` (All 137 Default Fields) / 完整全字段默认配置模板
 
 Every single field in `internal/core/core.go` shown with its exact built-in default value (100% valid JSON ready to copy-paste):
 
@@ -640,7 +642,9 @@ Every single field in `internal/core/core.go` shown with its exact built-in defa
     "showStash": true,
     "showPorts": true,
     "showPresetPill": true,
-    "showThemePill": false
+    "showThemePill": false,
+    "showToast": true,
+    "toastStyle": "bubble"
   },
   "thresholds": {
     "contextWarning": 60,

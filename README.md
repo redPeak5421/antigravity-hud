@@ -133,7 +133,7 @@ Bundled slash skills inside `agy`:
 
 ## Configuration
 
-All **135 configuration fields**, **45+ layout `{variables}`**, **33 customizable emojis (`icons.*`)**, **13 progress bar styles**, environment variables, and a complete copy-pasteable `config.json` template are documented in **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
+All **137 configuration fields**, **45+ layout `{variables}`**, **33 customizable emojis (`icons.*`)**, **13 progress bar styles**, environment variables, and a complete copy-pasteable `config.json` template are documented in **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
 
 Settings deep-merge partial JSON across four layers (lowest to highest):
 1. Built-in defaults (`core.DefaultConfig()`)
@@ -147,7 +147,7 @@ Settings deep-merge partial JSON across four layers (lowest to highest):
 | :--- | :---: | :--- | :--- |
 | **Top-level (`Config`)** | 13 | `preset` (`compact`/`standard`/`full`/`zen`), `theme` (8 built-in pure-foreground themes), `language` (8 secondary-menu languages), `lineLayout`, `lineWrap`, `elementOrder`, `lines` (`{variable}` layout templates), `separator`, `pathLevels` (`0..6`), `iconMode`, `osc8Links`, `osc8Actions`, `preferredEditor` | [§2 Top-Level](docs/CONFIGURATION.md#2-top-level-settings-config-13-fields--顶层配置项) |
 | **Free Layout (`lines`)** | 45+ vars | Compose any line with composite (`{model}`, `{project}`, `{git}`, `{context}`, `{quota}`, `{speed}`, `{tools}`, `{agents}`, `{media}`, `{controls}`, ...) & atomic variables (`{model_name}`, `{effort}`, `{git_branch}`, `{context_bar}`, `{plan}`, `{quota_bar}`, `{quota_gem}`, `{cost}`, `{duration}`, ...). Empty clauses auto-collapse cleanly. | [§3 Variables](docs/CONFIGURATION.md#3-free-layout-composition--variable-reference-lines--全元素变量与自由组合布局) |
-| **Display (`display`)** | 43 | All widget visibility switches (`showPlanTier`, `quotaBarEnabled`, `showClipboard`, ...), **13 progress bar styles** (`barStyle`: `smooth`, `block`, `shaded`, `parallelogram`, `pill`, `pipe`, `segmented`, `diamond`, `dot`, `star`, `thin`, `braille`, `ascii`), bar size (`barWidth`: `0..40`, `barHeight`: `1..3`), and **usage/quota bar modes** (`quotaDisplay`: `summary`, `bar`, `bar-only`, `bar-percent`, `percent`; `quotaBarWidth`: `1..40`; `quotaBarStyle`) | [§5 Display & Bars](docs/CONFIGURATION.md#5-display-settings-display-43-fields--显示进度条与配额配置) |
+| **Display (`display`)** | 45 | All widget visibility switches (`showPlanTier`, `quotaBarEnabled`, `showToast`, `toastStyle`: `bubble`/`line`/`inline`/`off`, `showClipboard`, ...), **13 progress bar styles** (`barStyle`: `smooth`, `block`, `shaded`, `parallelogram`, `pill`, `pipe`, `segmented`, `diamond`, `dot`, `star`, `thin`, `braille`, `ascii`), bar size (`barWidth`: `0..40`, `barHeight`: `1..3`), and **usage/quota bar modes** (`quotaDisplay`: `summary`, `bar`, `bar-only`, `bar-percent`, `percent`; `quotaBarWidth`: `1..40`; `quotaBarStyle`) | [§5 Display & Bars](docs/CONFIGURATION.md#5-display-settings-display-45-fields--显示进度条与配额配置) |
 | **Custom Emojis (`icons`)** | 33 | Customize or hide (`"none"`) any emoji/icon (`icons.context` / `brain`, `icons.quota` / `battery`, `icons.project` / `folder`, `icons.model`, `icons.git`, `icons.speed`, `icons.swarm`, `icons.checkpoint`, ...) | [§9 Icons](docs/CONFIGURATION.md#9-custom-emojis--icons-icons-33-fields--自定义-emoji-与图标) |
 | **Git (`git`)** | 10 | `enabled`, `showDirty`, `showAheadBehind`, `showFileStats`, `showStash`, `showWorktree`, `showCheckpoints`, `useIcon`, `timeoutMs`, `cacheTtlSeconds` | [§4 Git](docs/CONFIGURATION.md#4-git-settings-git--gitstatus-10-fields--git-遥测配置) |
 | **Thresholds & Checkpoints** | 9 + 3 | `contextWarning`/`contextCompactSoon`/`contextCritical`, `quotaLowWarning`/`quotaLowCritical`, `mediaLargeBytes`, `costMinUsd`; `autoCheckpoint`, `maxCheckpoints`, `maxUntrackedFileBytes` | [§6 & §7](docs/CONFIGURATION.md#6-thresholds-thresholds-9-fields--语义告警阈值) |
@@ -249,13 +249,13 @@ antigravity-hud update --main               # 直接更新到 main 分支最新�
 
 ### 配置说明与明细
 
-全部 **135 项配置字段**、**45+ 自由布局 `{变量}`**、**33 项自定义 Emoji（`icons.*`）**、**13 种进度条样式**、环境变量与完整 `config.json` 模板均详见双语手册 **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**：
+全部 **137 项配置字段**、**45+ 自由布局 `{变量}`**、**33 项自定义 Emoji（`icons.*`）**、**13 种进度条样式**、环境变量与完整 `config.json` 模板均详见双语手册 **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**：
 
 | 配置模块 | 字段数 | 核心可配置项 | 详细文档 |
 | :--- | :---: | :--- | :--- |
 | **顶层配置** | 13 | `preset`（4 种预设）、`theme`（8 套纯前景色主题）、`language`（8 种二级菜单语言）、`lineLayout`、`lineWrap`、`elementOrder`、`lines`（`{变量}` 自由多行模板）、`separator`、`pathLevels`（`0..6`）、`iconMode`、`osc8Links`/`osc8Actions`、`preferredEditor` | [§2 顶层配置](docs/CONFIGURATION.md#2-top-level-settings-config-13-fields--顶层配置项) |
 | **自由布局变量 (`lines`)** | 45+ 变量 | 自由组合 `{model}`、`{project}`、`{git}`、`{context}`、`{quota}` 等 14 个组合模块，以及 `{model_name}`、`{effort}`、`{git_branch}`、`{context_bar}`、`{plan}`、`{quota_bar}`、`{quota_gem}`、`{cost}`、`{duration}` 等 31 个原子变量，空子句与空行自动折叠 | [§3 全元素变量](docs/CONFIGURATION.md#3-free-layout-composition--variable-reference-lines--全元素变量与自由组合布局) |
-| **显示与进度条 (`display`)** | 43 | 全部组件开关（`showPlanTier`、`quotaBarEnabled`、`showClipboard` 等）、**13 种进度条样式**（`barStyle`：`smooth` / `block` / `shaded` / `parallelogram` / `pill` / `pipe` / `segmented` / `diamond` / `dot` / `star` / `thin` / `braille` / `ascii`）、宽高定制（`barWidth` `0..40`、`barHeight` `1..3`）、**用量配额进度条模式**（`quotaDisplay`：`summary` / `bar` / `bar-only` / `bar-percent` / `percent`、`quotaBarWidth`、`quotaBarStyle`） | [§5 显示与进度条](docs/CONFIGURATION.md#5-display-settings-display-43-fields--显示进度条与配额配置) |
+| **显示与进度条 (`display`)** | 45 | 全部组件开关（`showPlanTier`、`quotaBarEnabled`、`showToast`、`toastStyle` 悬浮气泡/独立末行、`showClipboard` 等）、**13 种进度条样式**（`barStyle`：`smooth` / `block` / `shaded` / `parallelogram` / `pill` / `pipe` / `segmented` / `diamond` / `dot` / `star` / `thin` / `braille` / `ascii`）、宽高定制（`barWidth` `0..40`、`barHeight` `1..3`）、**用量配额进度条模式**（`quotaDisplay`：`summary` / `bar` / `bar-only` / `bar-percent` / `percent`、`quotaBarWidth`、`quotaBarStyle`） | [§5 显示与进度条](docs/CONFIGURATION.md#5-display-settings-display-45-fields--显示进度条与配额配置) |
 | **自定义 Emoji (`icons`)** | 33 | 自定义或隐藏（`"none"`）全部图标与 Emoji，例如 `icons.context`（别名 `brain`）、`icons.quota`（别名 `battery`）、`icons.project`（别名 `folder`）、`icons.model`、`icons.git` 等 | [§9 自定义图标](docs/CONFIGURATION.md#9-custom-emojis--icons-icons-33-fields--自定义-emoji-与图标) |
 | **Git / 阈值 / 检查点 / 色彩** | 10 + 9 + 3 + 24 | `git.*`、`thresholds.*`、`checkpoints.*` 与 `colors.*`（支持 `#RRGGBB`、256 色与 ANSI-16 名称） | [§4–§8 详解](docs/CONFIGURATION.md#4-git-settings-git--gitstatus-10-fields--git-遥测配置) |
 

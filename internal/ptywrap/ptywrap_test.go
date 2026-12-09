@@ -2,7 +2,7 @@ package ptywrap
 
 import (
 	"bytes"; "context"; "fmt"; "io"; "os"; "os/signal"; "path/filepath"; "runtime"; "strings"; "sync"; "sync/atomic"; "syscall"; "testing"; "time"
-	"github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/term"
+	"github.com/redpeak5421/antigravity-hud/internal/actions"; "github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/term"
 )
 
 func TestPTYChildHelper(t *testing.T) {
@@ -176,6 +176,86 @@ func TestLivePTYMouseDragSelectionAndDoubleClickCopy(t *testing.T) {
 	time.Sleep(40 * time.Millisecond)
 	cpMu.Lock(); nCopied := len(copied); cpMu.Unlock()
 	if nCopied != 2 { t.Fatalf("HUD pill click should not copy, copied=%#v", copied) }
+
+	_, _ = io.WriteString(inW, "EXIT\n"); _ = inW.Close()
+	select { case e := <-done: if e != nil { t.Fatalf("Run err: %v", e) }; case <-time.After(5 * time.Second): t.Fatal("Run hang") }
+}
+
+func TestLivePTYIdleToastAutoExpiryRefresh(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" { t.Skip("PTY unsupported") }
+	tmp := t.TempDir(); t.Setenv("PLUGIN_DATA", tmp); t.Setenv("ANTIGRAVITY_APP_DATA_DIR", tmp); t.Setenv("TERM", "xterm-256color"); t.Setenv("NO_COLOR", "")
+	// Explicit "line" toastStyle uses post-TTL SIGWINCH to auto-clear the standalone bottom toast line
+	_ = os.WriteFile(filepath.Join(tmp, "config.json"), []byte(`{"display":{"toastStyle":"line"}}`), 0o600)
+	hm := core.PtyHitmap{SessionID: "conv-live", WrapID: "w-toast", LineCount: 1, PlainLines: []string{"✦ Gemini │ [◈ Std ▾] │ [≡]"}, StyledLines: []string{"\x1b[38;2;56;189;248m✦ Gemini\x1b[0m │ [◈ Std ▾] │ [≡]"}, Rects: []core.Rect{{X: 11, Y: 0, W: 9, H: 1, ID: "pill.preset", ActionURI: "agy-hud://lang/set/zh-CN?s=conv-live"}}}
+	_ = core.WriteJSONCompactAtomic(core.PtyHitmapPath("w-toast"), hm)
+	_ = core.WriteJSONCompactAtomic(core.WrapSessionPointerPath("w-toast"), core.LatestSessionPointer{ConversationID: "conv-live", SessionID: "conv-live", UpdatedAt: time.Now().UTC()})
+	inR, inW := io.Pipe(); var outMu sync.Mutex; var outBuf bytes.Buffer
+	outW := &syncBufWriter{mu: &outMu, buf: &outBuf}
+	waitCnt := func(sub string, want int) {
+		t.Helper(); for dl := time.Now().Add(4 * time.Second); time.Now().Before(dl); time.Sleep(10 * time.Millisecond) {
+			outMu.Lock(); n := strings.Count(outBuf.String(), sub); outMu.Unlock()
+			if n >= want { return }
+		}
+		outMu.Lock(); s := outBuf.String(); outMu.Unlock(); t.Fatalf("timeout waiting %dx %q in %q", want, sub, s)
+	}
+	exe, err := os.Executable(); if err != nil { t.Fatal(err) }
+	t.Setenv("AGY_PTYWRAP_HELPER", "1")
+	done := make(chan error, 1)
+	go func() {
+		_, e := Run(context.Background(), Options{
+			AgyBin: exe, Args: []string{"-test.run=^TestPTYChildHelper$"}, WrapID: "w-toast", Stdin: inR, Stdout: outW, Stderr: io.Discard,
+			SkipRawMode: true, SkipDSR: true, Rows: 24, Cols: 100, ToastExpireDelay: 60 * time.Millisecond,
+		}); done <- e
+	}()
+	waitCnt("READY", 1)
+	// Click language action pill -> 1st SIGWINCH renders toast line, 2nd SIGWINCH auto-fires after ToastExpireDelay while idle and clears toast on disk
+	_, _ = io.WriteString(inW, "\x1b[<0;14;10M\x1b[<0;14;10m")
+	waitCnt("SIGWINCH", 2)
+	if ui, ok := core.ReadJSONOptional(core.SessionStatePath("conv-live"), core.SessionUIState{}); !ok || ui.ToastMessage != "" || ui.ToastExpiresAt != nil {
+		t.Fatalf("expected toast auto-cleared on disk after idle expiry, got: %+v", ui)
+	}
+	_, _ = io.WriteString(inW, "EXIT\n"); _ = inW.Close()
+	select { case e := <-done: if e != nil { t.Fatalf("Run err: %v", e) }; case <-time.After(5 * time.Second): t.Fatal("Run hang") }
+}
+
+func TestLivePTYFloatingBubbleFadeOutZeroSigwinch(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" { t.Skip("PTY unsupported") }
+	tmp := t.TempDir(); t.Setenv("PLUGIN_DATA", tmp); t.Setenv("ANTIGRAVITY_APP_DATA_DIR", tmp); t.Setenv("TERM", "xterm-256color"); t.Setenv("COLORTERM", "truecolor"); t.Setenv("AGY_HUD_COLOR_TIER", "truecolor"); t.Setenv("NO_COLOR", "")
+	hm := core.PtyHitmap{SessionID: "conv-live", WrapID: "w-bub", LineCount: 1, PlainLines: []string{"✦ Gemini │ [◈ Std ▾] │ [≡]"}, StyledLines: []string{"\x1b[38;2;56;189;248m✦ Gemini\x1b[0m │ [◈ Std ▾] │ [≡]"}, Rects: []core.Rect{{X: 11, Y: 0, W: 9, H: 1, ID: "pill.copy", ActionURI: "agy-hud://copy?text=hello&s=conv-live"}}}
+	_ = core.WriteJSONCompactAtomic(core.PtyHitmapPath("w-bub"), hm)
+	_ = core.WriteJSONCompactAtomic(core.WrapSessionPointerPath("w-bub"), core.LatestSessionPointer{ConversationID: "conv-live", SessionID: "conv-live", UpdatedAt: time.Now().UTC()})
+	inR, inW := io.Pipe(); var outMu sync.Mutex; var outBuf bytes.Buffer
+	outW := &syncBufWriter{mu: &outMu, buf: &outBuf}
+	waitOut := func(sub string) {
+		t.Helper(); for dl := time.Now().Add(4 * time.Second); time.Now().Before(dl); time.Sleep(10 * time.Millisecond) {
+			outMu.Lock(); ok := strings.Contains(outBuf.String(), sub); outMu.Unlock()
+			if ok { return }
+		}
+		outMu.Lock(); s := outBuf.String(); outMu.Unlock(); t.Fatalf("timeout waiting for %q in %q", sub, s)
+	}
+	exe, err := os.Executable(); if err != nil { t.Fatal(err) }
+	t.Setenv("AGY_PTYWRAP_HELPER", "1")
+	done := make(chan error, 1)
+	go func() {
+		_, e := Run(context.Background(), Options{
+			AgyBin: exe, Args: []string{"-test.run=^TestPTYChildHelper$"}, WrapID: "w-bub", Stdin: inR, Stdout: outW, Stderr: io.Discard,
+			SkipRawMode: true, SkipDSR: true, Rows: 24, Cols: 100, BubbleHoldDuration: 45 * time.Millisecond, BubbleFadeStep: 15 * time.Millisecond,
+			ActionDeps: actions.ActionDeps{CopyText: func(string) error { return nil }},
+		}); done <- e
+	}()
+	waitOut("READY")
+	// Click copy pill -> default toastStyle="bubble" pops floating 3-row rounded bubble, fades out smoothly, and sends ZERO SIGWINCH!
+	_, _ = io.WriteString(inW, "\x1b[<0;14;10M\x1b[<0;14;10m")
+	waitOut("Copied: hello")
+	waitOut("╭")
+	waitOut("╰")
+	// Wait for hold (45ms) + 5 fade steps (75ms) + clear
+	time.Sleep(200 * time.Millisecond)
+	outMu.Lock(); raw := outBuf.String(); outMu.Unlock()
+	if strings.Contains(raw, "SIGWINCH") { t.Fatalf("floating bubble copy action must NOT send SIGWINCH, got output: %q", raw) }
+	// Verify smooth fade-out emitted multiple distinct TrueColor steps + final blank erase
+	if strings.Count(raw, "Copied: hello") < 5 { t.Fatalf("expected multi-step fade-out frames (>=5), got %d", strings.Count(raw, "Copied: hello")) }
+	if !strings.Contains(raw, "\x1b[1;") || !strings.Contains(raw, "                ") { t.Fatalf("expected top-right floating bubble erase sequence in stdout") }
 
 	_, _ = io.WriteString(inW, "EXIT\n"); _ = inW.Close()
 	select { case e := <-done: if e != nil { t.Fatalf("Run err: %v", e) }; case <-time.After(5 * time.Second): t.Fatal("Run hang") }

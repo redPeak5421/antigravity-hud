@@ -167,9 +167,25 @@ func runPresetOrTheme(isPreset bool, args []string, stdout, stderr io.Writer) in
 	if arg == "list" || arg == "ls" { mk := func(v string) string { if v == cur { return "* " }; return "  " }; if isPreset { ps := []core.Preset{core.PresetZen, core.PresetCompact, core.PresetStandard, core.PresetFull}; if js { return encJSON(stdout, ps) }; for _, p := range ps { _, _ = fmt.Fprintf(stdout, "%s%s\n", mk(string(p)), p) }; return 0 }; if js { return encJSON(stdout, core.BuiltInThemes) }; for _, t := range core.BuiltInThemes { _, _ = fmt.Fprintf(stdout, "%s%s\n", mk(t), t) }; return 0 }
 	mut := loadMutableUserConfig(); tgt := ""; if arg == "next" { if isPreset { tgt = string(core.NextPreset(core.Preset(cur))) } else { tgt = core.NextTheme(cur) } } else { if err := config.SetKey(&mut, kind, arg); err != nil { return failCmd(stderr, kind, err) }; if isPreset { tgt = string(mut.Preset) } else { tgt = mut.Theme } }
 	if isPreset { mut = core.ApplyPreset(mut, core.Preset(tgt)) } else { mut.Theme = tgt }; if err := config.SaveUserConfig(mut); err != nil { return failCmd(stderr, kind, err) }
-	_, _ = actions.Dispatch(fmt.Sprintf("agy-hud://%s/set/%s?s=%s", kind, tgt, url.QueryEscape(cid)), buildActionDeps(nil)); installer.NotifyActiveSessions(); if js { return encJSON(stdout, map[string]string{kind: tgt}) }; _, _ = fmt.Fprintf(stdout, "%s: %s\n", strings.ToUpper(kind[:1])+kind[1:], tgt); return 0
+	_, _ = actions.Dispatch(fmt.Sprintf("agy-hud://%s/set/%s?s=%s", kind, tgt, url.QueryEscape(cid)), buildActionDeps(nil)); installer.NotifyActiveSessions(); maybeSpawnToastExpiry(cid); if js { return encJSON(stdout, map[string]string{kind: tgt}) }; _, _ = fmt.Fprintf(stdout, "%s: %s\n", strings.ToUpper(kind[:1])+kind[1:], tgt); return 0
 }
-func runAction(args []string, stdout, stderr io.Writer) int { _, _, js, rest := extractFlags(args); if len(rest) == 0 { return failCmd(stderr, "action", errors.New("missing URI")) }; var tty io.Writer; if f, ok := stdout.(*os.File); ok && term.IsTerminal(int(f.Fd())) { tty = f }; res, err := actions.NewDispatcher(buildActionDeps(tty)).Dispatch(rest[0]); if err != nil { return failCmd(stderr, "action", err) }; if js { return encJSON(stdout, res) }; if res.Toast != "" { _, _ = fmt.Fprintln(stdout, res.Toast) } else { _, _ = fmt.Fprintf(stdout, "Executed %s\n", res.URI) }; return 0 }
+func runAction(args []string, stdout, stderr io.Writer) int {
+	if len(args) >= 2 && args[0] == "--expire-toast" {
+		time.Sleep(actions.DefaultToastTTL + 150*time.Millisecond)
+		if actions.ExpireToastIfDue(actions.ResolveSessionID(args[1]), time.Now().UTC()) { actions.NotifyActiveSessions() }
+		return 0
+	}
+	_, _, js, rest := extractFlags(args); if len(rest) == 0 { return failCmd(stderr, "action", errors.New("missing URI")) }
+	var tty io.Writer; if f, ok := stdout.(*os.File); ok && term.IsTerminal(int(f.Fd())) { tty = f }
+	res, err := actions.NewDispatcher(buildActionDeps(tty)).Dispatch(rest[0]); if err != nil { return failCmd(stderr, "action", err) }
+	if res.Toast != "" { maybeSpawnToastExpiry(res.SessionID) }
+	if js { return encJSON(stdout, res) }; if res.Toast != "" { _, _ = fmt.Fprintln(stdout, res.Toast) } else { _, _ = fmt.Fprintf(stdout, "Executed %s\n", res.URI) }; return 0
+}
+func maybeSpawnToastExpiry(cid string) {
+	if cid = strings.TrimSpace(cid); cid == "" || os.Getenv("AGY_HUD_DISABLE_SIGWINCH") == "1" || os.Getenv("AGY_HUD_WRAP_ID") != "" { return }
+	exe, err := os.Executable(); if err != nil || strings.TrimSpace(exe) == "" || isTestExecutable(exe) { return }
+	if c := exec.Command(exe, "action", "--expire-toast", cid); c.Start() == nil && c.Process != nil { _ = c.Process.Release() }
+}
 func loadRichSnapshotForUI(cid string, w int) (*core.HudSnapshot, error) {
 	var sn core.HudSnapshot; if core.ReadJSONSafe(core.SnapshotCachePath(cid), &sn) != nil { sn = core.HudSnapshot{GeneratedAt: time.Now().UTC(), ConversationID: cid, SessionID: cid} }
 	pd := sn.Git.RepoRoot; if sn.Status != nil && sn.Status.EffectiveProjectDir() != "" { pd = sn.Status.EffectiveProjectDir() }; sn.Config = config.Load(pd)

@@ -76,3 +76,19 @@ func TestOpenDirectoryAction(t *testing.T) {
 		if _, err := d.Dispatch(bad); err == nil { t.Fatalf("expected error for %s", bad) }
 	}
 }
+
+func TestToastClearAndExpireIfDue(t *testing.T) {
+	tmp, now, cid := t.TempDir(), time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC), "conv-toast"
+	for _, kv := range [][2]string{{"AGY_HUD_DATA_DIR", tmp}, {"PLUGIN_DATA", tmp}, {"ANTIGRAVITY_APP_DATA_DIR", tmp}, {"AGY_HUD_DISABLE_SIGWINCH", "1"}} { t.Setenv(kv[0], kv[1]) }
+	d := NewDispatcher(ActionDeps{Now: func() time.Time { return now }, DisableSIGWINCH: true, CopyText: func(string) error { return nil }})
+	if _, err := d.Dispatch("agy-hud://copy?text=hello&s=" + cid); err != nil { t.Fatal(err) }
+	// Not expired yet at now + 1s
+	if ExpireToastIfDue(cid, now.Add(time.Second)) { t.Fatal("should not expire before DefaultToastTTL") }
+	// Explicit click-to-dismiss via agy-hud://toast/clear
+	if r, err := d.Dispatch("agy-hud://toast/clear?s=" + cid); err != nil || !r.Handled { t.Fatalf("toast/clear: %+v %v", r, err) }
+	if ui, ok := core.ReadJSONOptional(core.SessionStatePath(cid), core.SessionUIState{}); !ok || ui.ToastMessage != "" || ui.ToastExpiresAt != nil { t.Fatalf("toast not cleared: %+v", ui) }
+	// Re-trigger and expire after DefaultToastTTL
+	if _, err := d.Dispatch("agy-hud://copy?text=world&s=" + cid); err != nil { t.Fatal(err) }
+	if !ExpireToastIfDue(cid, now.Add(DefaultToastTTL+time.Millisecond)) { t.Fatal("expected ExpireToastIfDue to clear expired toast") }
+	if ui, ok := core.ReadJSONOptional(core.SessionStatePath(cid), core.SessionUIState{}); !ok || ui.ToastMessage != "" || ui.ToastExpiresAt != nil { t.Fatalf("toast not expired: %+v", ui) }
+}
