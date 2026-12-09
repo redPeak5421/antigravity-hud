@@ -24,7 +24,7 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	for _, d := range []string{filepath.Join(plug, "bin"), filepath.Join(plug, ".git"), filepath.Join(plug, ".github"), filepath.Join(plug, "cmd"), filepath.Join(plug, "internal"), filepath.Join(plug, "docs"), filepath.Join(plug, "skills", "hud"), filepath.Join(plug, "assets"), filepath.Join(data, "bin"), rel} { _ = os.MkdirAll(d, 0o755) }
 	for p, d := range map[string][]byte{
 		filepath.Join(plug, "bin", "antigravity-hud"): rawL, filepath.Join(plug, "plugin.json"): []byte(`{"name":"antigravity-hud","version":"0.1.0"}`),
-		filepath.Join(plug, "hooks.json"): []byte(`{"antigravity-hud":{}}`), filepath.Join(plug, "LICENSE"): []byte("MIT"), filepath.Join(plug, "skills", "hud", "SKILL.md"): []byte("---\nname: hud\n---\n"), filepath.Join(plug, "assets", "logo.svg"): []byte("<svg/>"),
+		filepath.Join(plug, "hooks.json"): []byte(`{"antigravity-hud":{}}`), filepath.Join(plug, "mcp_config.json"): []byte(`{"mcpServers":{"hud":{"command":"/bin/sh"}}}`), filepath.Join(plug, "LICENSE"): []byte("MIT"), filepath.Join(plug, "skills", "hud", "SKILL.md"): []byte("---\nname: hud\n---\n"), filepath.Join(plug, "assets", "logo.svg"): []byte("<svg/>"),
 		filepath.Join(plug, "AGENTS.md"): []byte("bloat"), filepath.Join(plug, "ARCHITECTURE.md"): []byte("bloat"), filepath.Join(plug, "README.md"): []byte("bloat"), filepath.Join(plug, "go.mod"): []byte("module x\n"), filepath.Join(plug, "go.sum"): []byte(""), filepath.Join(plug, ".gitignore"): []byte(""),
 		filepath.Join(data, "bin", fmt.Sprintf("antigravity-hud-v0.0.9-%s-%s", runtime.GOOS, runtime.GOARCH)): []byte("stale"),
 	} { perm := os.FileMode(0o644); if strings.HasSuffix(p, "bin/antigravity-hud") { perm = 0o755 }; _ = os.WriteFile(p, d, perm) }
@@ -34,7 +34,7 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	if out, err := runL(filepath.Join(plug, "bin", "antigravity-hud"), env, "--version"); err != nil || !strings.Contains(out, "FAKE_HUD:--version") { t.Fatalf("hydrate: %v %s", err, out) }
 	if dup, _ := filepath.Glob(filepath.Join(data, "bin", "antigravity-hud-v*")); len(dup) != 0 { t.Fatalf("expected zero DataDir duplicates, got %v", dup) }
 	for _, gone := range []string{".git", ".github", ".gitignore", "cmd", "internal", "docs", "AGENTS.md", "ARCHITECTURE.md", "README.md", "go.mod", "go.sum"} { if _, e := os.Stat(filepath.Join(plug, gone)); e == nil { t.Errorf("bloat not pruned: %s", gone) } }
-	for _, keep := range []string{"plugin.json", "hooks.json", "LICENSE", "bin/antigravity-hud", "skills/hud/SKILL.md", "assets/logo.svg"} { if _, e := os.Stat(filepath.Join(plug, keep)); e != nil { t.Errorf("runtime file missing: %s", keep) } }
+	for _, keep := range []string{"plugin.json", "hooks.json", "mcp_config.json", "LICENSE", "bin/antigravity-hud", "skills/hud/SKILL.md", "assets/logo.svg"} { if _, e := os.Stat(filepath.Join(plug, keep)); e != nil { t.Errorf("runtime file missing: %s", keep) } }
 
 	// 2. Bad SHA-256 -> rejects archive & falls back to go build; read-only bin/ falls back to DataDir/bin; active lock exits 0 on passive render & stale lock is evicted.
 	tmp2 := t.TempDir(); p2 := filepath.Join(tmp2, ".gemini", "config", "plugins", "antigravity-hud"); d2 := filepath.Join(tmp2, "data"); r2 := filepath.Join(tmp2, "rel")
@@ -68,4 +68,15 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	for dl := time.Now().Add(4 * time.Second); time.Now().Before(dl); time.Sleep(25 * time.Millisecond) { if isRegularFile(autoProof) && !isRegularFile(filepath.Join(d3, "bin", ".prev-antigravity-hud")) { break } }
 	if dup, _ := os.ReadDir(filepath.Join(d3, "bin")); !isRegularFile(autoProof) || len(dup) != 0 || func() bool { _, e := os.Stat(filepath.Join(p3, "docs")); return e == nil }() { t.Fatalf("BG swap hygiene failed: proof=%v dup=%d", isRegularFile(autoProof), len(dup)) }
 	if out, err := runL(filepath.Join(p3, "bin", "antigravity-hud"), env3, "render"); err != nil || !strings.Contains(out, "NEW_V020:render") { t.Fatalf("post-swap render: %v %q", err, out) }
+
+	// 5. Cold passive render (PREV=""): detaches BG hydration immediately so short statusLine timeout never kills it; passive non-SessionStart hook emits valid JSON {}.
+	tmp4 := t.TempDir(); cfg4 := filepath.Join(tmp4, ".gemini", "config"); p4, d4, r4 := filepath.Join(cfg4, "plugins", "antigravity-hud"), filepath.Join(cfg4, "plugin_data", "antigravity-hud"), filepath.Join(tmp4, "rel")
+	for _, d := range []string{filepath.Join(p4, "bin"), filepath.Join(p4, ".git"), filepath.Join(d4, "bin"), r4} { _ = os.MkdirAll(d, 0o755) }
+	_ = os.WriteFile(filepath.Join(p4, "bin", "antigravity-hud"), rawL, 0o755); _ = os.WriteFile(filepath.Join(p4, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.4.4"}`), 0o644)
+	tb4, sum4 := mkTar([]byte("#!/bin/sh\nif [ \"${1:-}\" = install ] && [ \"${2:-}\" = --auto-silent ]; then exit 0; fi\necho \"COLD_V044:$*\"\n")); arc4 := fmt.Sprintf("antigravity-hud_0.4.4_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	_ = os.WriteFile(filepath.Join(r4, arc4), tb4, 0o644); _ = os.WriteFile(filepath.Join(r4, "checksums.txt"), []byte(sum4+"  "+arc4+"\n"), 0o644)
+	env4 := map[string]string{"HOME": tmp4, "AGY_GEMINI_CONFIG_DIR": cfg4, "AGY_HUD_DATA_DIR": d4, "PLUGIN_DATA": d4, "AGY_HUD_RELEASE_BASE_URL": "file://" + r4}
+	if out, err := runL(filepath.Join(p4, "bin", "antigravity-hud"), env4, "hook", "pre-invocation"); err != nil || strings.TrimSpace(out) != "{}" { t.Fatalf("cold passive hook: %v %q", err, out) }
+	for dl := time.Now().Add(4 * time.Second); time.Now().Before(dl); time.Sleep(25 * time.Millisecond) { if !isBootstrapLauncher(filepath.Join(p4, "bin", "antigravity-hud")) { break } }
+	if out, err := runL(filepath.Join(p4, "bin", "antigravity-hud"), env4, "render"); err != nil || !strings.Contains(out, "COLD_V044:render") { t.Fatalf("post-cold-hydrate render: %v %q", err, out) }
 }

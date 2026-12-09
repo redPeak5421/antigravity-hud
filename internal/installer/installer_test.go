@@ -54,6 +54,10 @@ func TestZeroTouchAutoInstallSymlinkMarkerAndDynamicShell(t *testing.T) {
 	if _, chg, _ := ManagePathSymlink("", true); chg { t.Fatal("removed file") }; if raw, _ := os.ReadFile(nonHud); string(raw) != "keep-me" { t.Fatal("file altered") }; _ = os.Remove(nonHud)
 	if chg, err := EnsureInstalled(); err != nil || !chg { t.Fatalf("first EnsureInstalled: %v %v", chg, err) }
 	if chg, err := EnsureInstalled(); err != nil || chg { t.Fatalf("in-proc fast path: %v %v", chg, err) }; autoInstallCache.Store(nil); if chg, err := EnsureInstalled(); err != nil || chg { t.Fatalf("stamp fast path: %v %v", chg, err) }
+	origVer := core.Version; core.Version = "9.9.9-upgrade"; t.Cleanup(func() { core.Version = origVer }); autoInstallCache.Store(nil)
+	if _, err := EnsureInstalled(); err != nil { t.Fatalf("upgrade stamp refresh: %v", err) }
+	if rawS, _ := os.ReadFile(AutoInstallStampPath()); !strings.Contains(string(rawS), "9.9.9-upgrade") { t.Fatalf("stamp not refreshed for version upgrade: %s", rawS) }
+	core.Version = origVer; autoInstallCache.Store(nil)
 	if raw, _ := os.ReadFile(core.SettingsJSONPath()); !strings.Contains(string(raw), plugBin) || !isRegularFile(core.PrimaryUserConfigPath()) { t.Fatalf("settings/config: %s", raw) }
 	if runtime.GOOS != "windows" { if tgt, e := os.Readlink(nonHud); e != nil || tgt != plugBin { t.Fatalf("symlink: %q %v", tgt, e) } }
 	if zraw, _ := os.ReadFile(filepath.Join(home, ".zshrc")); !strings.Contains(string(zraw), "_hud_bin") || !strings.Contains(string(zraw), "uninstalled.marker") || !strings.Contains(string(zraw), "_AGY_HUD_ORIG_FN") || strings.Contains(string(zraw), plugBin) { t.Fatalf("zshrc not dynamic: %s", zraw) }

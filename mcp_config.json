@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "hud": {
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "exec \"$1\" mcp",
+        "_",
+        "${PLUGIN_ROOT}/bin/antigravity-hud"
+      ]
+    }
+  }
+}

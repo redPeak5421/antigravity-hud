@@ -39,8 +39,9 @@ func runWithIO(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	case "doctor", "diag": return runDoctor(sa, stdout, stderr)
 	case "setup-links", "links": return runSetupLinks(sa, stdout, stderr)
 	case "bench", "benchmark": return runBench(ctx, sa, stdout, stderr)
+	case "mcp": return runMCP(ctx, stdin, stdout)
 	case "version", "--version", "-v": _, _ = fmt.Fprintf(stdout, "%s %s\n", core.PluginName, core.Version); return 0
-	case "help", "--help", "-h": _, _ = fmt.Fprintf(stdout, "%s v%s — Mouse-Interactive HUD for Antigravity CLI\nUsage: antigravity-hud [render|statusline|wrap|dock|dashboard|media|undo|stash|config|preset|theme|action|install|update|uninstall|setup-links|doctor|hook|bench|version]\n", core.PluginName, core.Version); return 0
+	case "help", "--help", "-h": _, _ = fmt.Fprintf(stdout, "%s v%s — Mouse-Interactive HUD for Antigravity CLI\nUsage: antigravity-hud [render|statusline|wrap|dock|dashboard|media|undo|stash|config|preset|theme|action|install|update|uninstall|setup-links|doctor|hook|mcp|bench|version]\n", core.PluginName, core.Version); return 0
 	default: _, _ = fmt.Fprintf(stderr, "antigravity-hud: unknown subcommand %q (run 'antigravity-hud help')\n", first); return 1
 	}
 }

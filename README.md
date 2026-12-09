@@ -6,7 +6,7 @@
 
 Statusline HUD, PTY mouse wrapper, in-terminal image viewer, and turn checkpoint tool for Google Antigravity CLI (`agy`).
 
-[![Go 1.27 Stdlib](https://img.shields.io/badge/Go_1.27-0_External_Deps-00ADD8?style=flat-square&logo=go)](#install)
+[![Go 1.25+ Stdlib](https://img.shields.io/badge/Go_1.25+-0_External_Deps-00ADD8?style=flat-square&logo=go)](#install)
 [![Render Latency](https://img.shields.io/badge/Render_p99-%3C_3ms-10B981?style=flat-square)](#architecture)
 [![License](https://img.shields.io/badge/License-MIT-64748B?style=flat-square)](LICENSE)
 
@@ -16,7 +16,7 @@ Statusline HUD, PTY mouse wrapper, in-terminal image viewer, and turn checkpoint
 
 ---
 
-`antigravity-hud` reads `agy`'s `statusLine` JSON along with local `transcript.jsonl`, `/swarm`, and git state to render a terminal HUD in under 3 ms. It uses only the Go 1.27 standard library, makes zero network calls during normal operation, and always exits `0` in `render` and `hook` paths so `agy`'s statusline circuit breaker stays inactive.
+`antigravity-hud` reads `agy`'s `statusLine` JSON along with local `transcript.jsonl`, `/swarm`, and git state to render a terminal HUD in under 3 ms. It uses only the Go 1.25+ standard library, makes zero network calls during normal operation, and always exits `0` in `render` and `hook` paths so `agy`'s statusline circuit breaker stays inactive.
 
 When launched through its pure-Go PTY wrapper (`antigravity-hud wrap`, wired as an `agy()` shell function), you get mouse interaction without `tmux` or OSC 8 link popups:
 
@@ -61,9 +61,9 @@ agy plugin install https://github.com/redpeak5421/antigravity-hud
 
 To pin a specific tag or branch, append `/tree/<ref>` (for example `.../antigravity-hud/tree/v0.1.0`). Re-running `agy plugin install` upgrades the installed plugin in place.
 
-What happens automatically on the first session/hook (`SessionStart` / `PreInvocation` / `render`):
-- `bin/antigravity-hud` is a portable POSIX launcher for macOS (`arm64`, `amd64`) and Linux (`amd64`, `arm64`). It downloads the prebuilt release tarball, verifies its SHA-256 against `checksums.txt` (falling back to a local `go build` if offline and Go 1.27+ is available), replaces itself in place with the native binary, and prunes non-runtime repo files (leaving `0 B` duplicate/repo bloat while keeping `plugin.json`, `hooks.json`, `bin/antigravity-hud`, `skills/`, `assets/`, and `LICENSE`). Windows `amd64`/`arm64` `.zip` builds are on GitHub Releases; see [ARCHITECTURE.md](ARCHITECTURE.md) for details.
-- `installer.EnsureInstalled()` automatically wires `statusLine` in `~/.gemini/antigravity-cli/settings.json` (`0600`, preserving existing keys and backing up any previous command for `uninstall --restore`), creates default `config.json`, symlinks `antigravity-hud` into `~/.local/bin` (or an active user-writable `$PATH` directory so bare `antigravity-hud` works immediately with zero `export PATH` or `source ~/.zshrc`), and installs a dynamic path-free `agy()` PTY wrapper in `~/.zshrc`.
+What happens automatically when you launch `agy` after `agy plugin install` (zero manual `install` required):
+- `mcp_config.json` launches a zero-tool, zero-token-overhead stdio bootstrapper (`antigravity-hud mcp`) immediately at `agy` startup (before your first prompt). Along with `SessionStart` / `render`, it triggers `bin/antigravity-hud` to download the SHA-256-verified prebuilt release binary (falling back to local `go build` if Go 1.25+ is present, or the latest verified GitHub Release), replace itself atomically in place, and prune non-runtime repo files (keeping only `plugin.json`, `hooks.json`, `mcp_config.json`, `bin/antigravity-hud`, `skills/`, `assets/`, and `LICENSE`). Windows `amd64`/`arm64` `.zip` builds are on GitHub Releases; see [ARCHITECTURE.md](ARCHITECTURE.md) for details.
+- `installer.EnsureInstalled()` (version-stamped so future `agy plugin install` upgrades automatically sync too) wires `statusLine` in `~/.gemini/antigravity-cli/settings.json` (`0600`, preserving existing keys and backing up any previous command for `uninstall --restore`), creates default `config.json`, symlinks `antigravity-hud` into `~/.local/bin` (or an active user-writable `$PATH` directory), installs the dynamic path-free `agy()` PTY wrapper in `~/.zshrc`, registers OS handlers asynchronously, and broadcasts `SIGWINCH`. On the very first launch before `settings.json` ever had `statusLine`, `agy` loads `settings.json` at process startup — if the HUD bar isn't already visible in that initial session, run `/statusline on` or reopen `agy` once (all subsequent launches and upgrades activate immediately).
 - Explicit `antigravity-hud uninstall` (optional `--restore`) removes the managed symlink and writes `uninstalled.marker` so auto-install stays off until you either run `antigravity-hud install` manually or re-run `agy plugin install ...`.
 - `antigravity-hud install [--stack] [--shell-hook=false]` remains available for custom flags (such as rendering below `agy`'s default bar or disabling the PTY wrapper) or manual repair, and `antigravity-hud doctor` runs zero-network diagnostics.
 
@@ -74,7 +74,7 @@ Alternative installs from source:
 git clone https://github.com/redpeak5421/antigravity-hud.git
 agy plugin install ./antigravity-hud
 
-# Standalone Go binary (Go 1.27+, installs into $GOPATH/bin)
+# Standalone Go binary (Go 1.25+, installs into $GOPATH/bin)
 go install github.com/redpeak5421/antigravity-hud/cmd/antigravity-hud@latest
 antigravity-hud install
 ```
@@ -171,6 +171,7 @@ antigravity-hud uninstall [--restore]                 Remove statusLine, PATH sy
 antigravity-hud setup-links                           Generate tmux, WezTerm, and OS agy-hud:// handlers
 antigravity-hud doctor                                Run CLI, settings, binary, and cached-update checks
 antigravity-hud hook <event>                          Lifecycle hook handler for hooks.json
+antigravity-hud mcp                                   Zero-tool stdio auto-bootstrap MCP server for mcp_config.json
 antigravity-hud bench [--runs 50]                     Measure render latency
 antigravity-hud version                               Print version
 ```
@@ -183,7 +184,7 @@ Cold `render` latency runs around `1.8-2.7 ms` p99 on `darwin/arm64` (`< 0.05 ms
 
 ## 简体中文说明
 
-`antigravity-hud` 是 Google Antigravity CLI (`agy`) 的状态栏 HUD 与终端辅助工具，仅使用 Go 1.27 标准库编写，运行期不发起网络请求，`render` 延迟在 3 ms 以内。
+`antigravity-hud` 是 Google Antigravity CLI (`agy`) 的状态栏 HUD 与终端辅助工具，仅使用 Go 1.25+ 标准库编写，运行期不发起网络请求，`render` 延迟在 3 ms 以内。
 
 ### 主要功能
 
@@ -202,9 +203,9 @@ agy plugin install https://github.com/redpeak5421/antigravity-hud
 
 需要固定版本或分支时，在地址后追加 `/tree/v0.1.0` 即可；重复执行 `agy plugin install` 会原地更新。
 
-首次进入会话或触发 Hook（`SessionStart` / `PreInvocation` / `render`）时会自动完成全部初始化：
-- 仓库内的 `bin/antigravity-hud` 是可移植 POSIX 启动器（支持 macOS `arm64`/`amd64` 与 Linux `amd64`/`arm64`），会自动下载对应平台预编译包并按 `checksums.txt` 校验 SHA-256（离线且装有 Go 1.27+ 时回退本地 `go build`），原地替换为原生二进制并清理非运行期仓库文件（保持 `0 B` 重复副本与仓库膨胀）。
-- `installer.EnsureInstalled()` 自动在 `~/.gemini/antigravity-cli/settings.json` 中配置 `statusLine`（保留已有配置并备份原有命令）、生成默认 `config.json`、在 `~/.local/bin`（或当前可写 `$PATH` 目录）创建 `antigravity-hud` 软链接（无需手动 `export PATH` 或 `source ~/.zshrc` 即可直接执行 `antigravity-hud`），并在 `~/.zshrc` 写入无硬编码路径的动态 `agy()` 封装函数。
+执行 `agy plugin install` 后直接打开 `agy`，即自动完成全部安装与升级同步（全程无需手工执行 `install`）：
+- `mcp_config.json` 会在 `agy` 启动时（早于首条对话）自动拉起零工具、零上下文 Token 占用的 `antigravity-hud mcp` 自举进程，配合 `SessionStart` / `render` 触发 `bin/antigravity-hud` 下载并按 `checksums.txt` 校验 SHA-256 的预编译原生二进制（装有 Go 1.25+ 时可回退本地 `go build`，否则回退最新已验证 Release），原地替换自身并清理非运行期仓库文件（仅保留 `plugin.json`、`hooks.json`、`mcp_config.json`、`bin/antigravity-hud`、`skills/`、`assets/` 与 `LICENSE`）。
+- 带版本戳的 `installer.EnsureInstalled()` 会在首次安装及后续每次 `agy plugin install` 升级时自动同步 `~/.gemini/antigravity-cli/settings.json` 中的 `statusLine`（保留已有配置并备份原有命令）、生成默认 `config.json`、维护 `~/.local/bin` 软链接、更新 `~/.zshrc` 无硬编码路径动态 `agy()` 封装、后台异步注册 OS 协议处理器，并广播 `SIGWINCH`。若全新机器在首次启动 `agy` 时 `settings.json` 原先尚无 `statusLine` 而未在当次立即显示，运行一次 `/statusline on` 或重开一次 `agy` 即可，之后所有启动与插件更新均自动生效。
 - 显式运行 `antigravity-hud uninstall`（可选 `--restore`）会移除托管软链接并写入 `uninstalled.marker`，使自动安装保持关闭，直到手动运行 `antigravity-hud install` 或重新执行 `agy plugin install ...`。
 - 如需自定义参数或手动修复，仍可运行 `antigravity-hud install [--stack] [--shell-hook=false]`；使用 `antigravity-hud doctor` 进行零网络诊断。源码安装方式见上方 [Install](#install)。
 

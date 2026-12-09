@@ -71,6 +71,11 @@ jobs:
             has($name) and (.[$name] | type == "object")
           ' hooks.json >/dev/null
 
+          jq -e '
+            (.mcpServers | type == "object" and length > 0) and
+            (.mcpServers.hud.command | type == "string" and length > 0)
+          ' mcp_config.json >/dev/null
+
           test -x bin/antigravity-hud || { echo "bin/antigravity-hud is not executable" >&2; exit 1; }
           head -n 1 bin/antigravity-hud | grep -Eq '^#!(.*[/ ])?sh([[:space:]]|$)' || {
             echo "bin/antigravity-hud must be a portable POSIX sh launcher" >&2

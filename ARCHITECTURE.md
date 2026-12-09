@@ -3,7 +3,7 @@
 [English](#1-architectural-principles--runtime-invariants) · [简体中文](#简体中文架构说明)
 
 > **Target Platform:** Google Antigravity CLI (`agy` v1.5.23+) on macOS, Linux, and Windows  
-> **Toolchain:** Go `1.27` — **100% Pure Go Standard Library (Zero external dependencies in `go.mod`)**  
+> **Toolchain:** Go `1.25+` — **100% Pure Go Standard Library (Zero external dependencies in `go.mod`)**  
 > **Module Path:** `github.com/redpeak5421/antigravity-hud`  
 > **Binary Target:** `bin/antigravity-hud` (portable POSIX self-bootstrapping launcher in Git; atomically self-replaces with a native Mach-O/ELF binary in installed plugins for `< 3 ms` cold render latency and zero runtime network calls)
 
@@ -11,7 +11,7 @@
 
 ## 1. Architectural Principles & Runtime Invariants
 
-1. **Zero External Dependencies (`go 1.27` Stdlib Only):**
+1. **Zero External Dependencies (`go 1.25+` Stdlib Only):**
    - `go.mod` contains zero `require` directives. Everything—JSON/JSONL streaming, PNG/JPEG/GIF/WebP header parsing, pure-Go bilinear image scaling and PNG encoding, Kitty/iTerm2/24-bit `▀` image rendering, `/dev/ptmx` PTY allocation, raw `termios` ioctls, SGR/X10 mouse parsing, Kitty CSI-u / xterm `modifyOtherKeys` key decoding, and atomic file I/O—is implemented directly on the Go standard library.
 2. **100% Passive Runtime Telemetry (Zero Runtime Network Calls):**
    - `antigravity-hud` never issues outbound HTTP/API requests during runtime (`render`, `statusline`, `wrap`, `dashboard`, `dock`, `media`, `hook`, `doctor`). Telemetry is gathered strictly from `agy`'s `statusLine` stdin JSON, incremental `pread` tailing of local `transcript.jsonl` files, passive `/swarm` JSON/JSONL reads, and mtime-gated `git --no-optional-locks` queries. Outbound network access is strictly confined to explicit `antigravity-hud update` invocations and one-time SHA-256-verified GitHub Release hydration in `bin/antigravity-hud`; an AST test enforces zero `net/http` or `internal/updater` imports across `internal/render`, `internal/hooks`, `internal/telemetry`, and `cmd/antigravity-hud/cmd_render_hook.go`.
@@ -186,16 +186,17 @@ To support single-command zero-touch installation (`agy plugin install https://g
 - **Installed-Plugin Hydration & Non-Blocking Upgrades (`AGY_HUD_BG_HYDRATE=1`):**
   1. `hooks.json` grants `SessionStart` a `25s` timeout (other hooks stay `5s`) so first-run cold hydration and auto-wiring succeed even on slow networks.
   2. On passive invocations (`render`, `statusline`, `hook`, no args) during an upgrade over an existing native binary, `bin/antigravity-hud` immediately `exec`s the ready binary (`< 2 ms`, zero blank frames, zero hook timeout) while spawning detached background hydration (`AGY_HUD_BG_HYDRATE=1`).
-  3. Hydration downloads `antigravity-hud_<version>_<os>_<arch>.tar.gz` and `checksums.txt` from `${AGY_HUD_RELEASE_BASE_URL:-https://github.com/redpeak5421/antigravity-hud/releases/download/v<version>}` (supporting `file://` directly as well as `curl`/`wget`), verifies SHA-256 (`shasum`/`sha256sum`/`openssl`), extracts `antigravity-hud`, and validates `--version` (falling back to local `CGO_ENABLED=0 go build -buildvcs=false -trimpath` if offline and Go 1.27+ is present).
+  3. Hydration downloads `antigravity-hud_<version>_<os>_<arch>.tar.gz` and `checksums.txt` from `${AGY_HUD_RELEASE_BASE_URL:-https://github.com/redpeak5421/antigravity-hud/releases/download/v<version>}` (supporting `file://` directly as well as `curl`/`wget`), verifies SHA-256 (`shasum`/`sha256sum`/`openssl`), extracts `antigravity-hud`, and validates `--version` (falling back to local `CGO_ENABLED=0 go build -buildvcs=false -trimpath` if Go 1.25+ is present, or to the latest verified GitHub Release).
   4. On completion, hydration atomically swaps (`mv -f`) the native binary into `<PluginDir>/bin/antigravity-hud` (falling back to `<DataDir>/bin/` only when `<PluginDir>/bin` is read-only), deletes any temporary `.prev-*` or stale cached binaries under `<DataDir>/bin/`, prunes non-runtime repo bloat (`.git`, `.github`, `.gitignore`, `cmd`, `internal`, `docs`, `AGENTS.md`, `ARCHITECTURE.md`, `README.md`, `go.mod`, `go.sum`) for `0 B` steady-state bloat, and runs `antigravity-hud install --auto-silent` to sync wiring and broadcast `SIGWINCH`.
-- **Zero-Touch Auto-Install (`installer.EnsureInstalled()`):**
-  - Invoked automatically from `SessionStart` / `PreInvocation` / `render` only when running from `core.PluginInstallDir()` (or when `AGY_HUD_AUTO_INSTALL=1` is explicitly set, ensuring dev checkouts and `go test ./...` never touch real `~/.gemini`, `~/.zshrc`, or `~/.local/bin`).
-  - Fast-paths steady-state ticks via an in-process flag plus a stat stamp (`<SessionStateDir>/auto-install.stamp` vs `settings.json` mtime) for `< 1 µs` overhead.
-  - Atomically wires `statusLine` in `~/.gemini/antigravity-cli/settings.json` (`0600`, preserving existing keys and backing up any previous non-HUD command), creates default `config.json` if absent, maintains an atomic `antigravity-hud` symlink in `~/.local/bin` (or an active user-writable `$PATH` directory / `$AGY_HUD_BIN_LINK_DIR`, never overwriting an unrelated regular file), and installs a **dynamic path-free `agy()` function** in `~/.zshrc` that resolves plugin/data paths and `uninstalled.marker` at call time (zero `export PATH` or `source ~/.zshrc`).
+- **Zero-Touch Auto-Install & Startup MCP Bootstrap (`mcp_config.json` + `installer.EnsureInstalled()`):**
+  - `mcp_config.json` registers a zero-tool, zero-prompt-token stdio server (`antigravity-hud mcp`, returning `capabilities: {}` and `tools: []`) launched automatically by `agy` at startup (before the first user message), so both brand-new installs and `agy plugin install` upgrades hydrate and wire automatically with zero manual `install` step.
+  - Invoked automatically from `mcp` / `SessionStart` / `PreInvocation` / `render` only when running from `core.PluginInstallDir()` (or when `AGY_HUD_AUTO_INSTALL=1` is explicitly set, ensuring dev checkouts and `go test ./...` never touch real `~/.gemini`, `~/.zshrc`, or `~/.local/bin`).
+  - Fast-paths steady-state ticks via an in-process flag plus a version-stamped `v2` stat stamp (`<SessionStateDir>/auto-install.stamp` recording `core.Version` and `settings.json` mtime) for `< 1 µs` overhead while automatically re-syncing once on every version upgrade.
+  - Atomically wires `statusLine` in `~/.gemini/antigravity-cli/settings.json` (`0600`, preserving existing keys and backing up any previous non-HUD command), creates default `config.json` if absent, maintains an atomic `antigravity-hud` symlink in `~/.local/bin` (or an active user-writable `$PATH` directory / `$AGY_HUD_BIN_LINK_DIR`, never overwriting an unrelated regular file), installs a **dynamic path-free `agy()` function** in `~/.zshrc`, and spawns OS link handler registration (`setup-links --register`) asynchronously in the background so `render`/`SessionStart` never block on `clang` or `lsregister`.
   - Explicit `antigravity-hud uninstall` removes the managed PATH symlink and writes `<SessionStateDir>/uninstalled.marker` so auto-install stays off until you either run `antigravity-hud install` manually or re-run `agy plugin install ...` (updating `plugin.json` newer than `uninstalled.marker`). Manual `antigravity-hud install [--stack] [--shell-hook=false]` remains available for custom flags or repair.
 - **Developer Git-Checkout Mode:** Never overwrites tracked `bin/antigravity-hud` and never prunes repository files (preserving a clean `git status`); caches native builds in gitignored `bin/.antigravity-hud-<os>-<arch>` and rebuilds automatically when `cmd/`, `internal/`, `go.mod`, or `go.sum` are newer (or `AGY_HUD_FORCE_REBUILD=1`).
 - **Locking & Circuit-Breaker Safety:** Concurrent hydration is serialized with an atomic `mkdir` lock (reclaiming stale locks older than `60s`). Passive/hook invocations exit `0` quietly on lock contention or failure so `agy`'s 30-failure `statusLine` circuit breaker never trips; interactive commands wait up to `30s` and emit actionable diagnostics on `stderr`.
-- **Release Packaging (`.github/workflows/release.yml`):** Tagging `v*` cross-compiles all 6 `CGO_ENABLED=0` targets (`darwin`/`linux` `arm64`/`amd64` `GZIP=-9` `.tar.gz` + `windows` `amd64`/`arm64` `zip -9` `.zip`) with `-buildvcs=false -trimpath -ldflags="-s -w -X github.com/redpeak5421/antigravity-hud/internal/core.Version=${VERSION}"`, builds a lean runtime-only `antigravity-hud-plugin.zip` (`plugin.json`, `hooks.json`, `bin/antigravity-hud`, `skills`, `assets/logo.svg`, `LICENSE` — omitting `docs/` and `README.md`, compressed with `zip -9`), and publishes `checksums.txt`.
+- **Release Packaging (`.github/workflows/release.yml`):** Tagging `v*` cross-compiles all 6 `CGO_ENABLED=0` targets (`darwin`/`linux` `arm64`/`amd64` `GZIP=-9` `.tar.gz` + `windows` `amd64`/`arm64` `zip -9` `.zip`) with `-buildvcs=false -trimpath -ldflags="-s -w -X github.com/redpeak5421/antigravity-hud/internal/core.Version=${VERSION}"`, builds a lean runtime-only `antigravity-hud-plugin.zip` (`plugin.json`, `hooks.json`, `mcp_config.json`, `bin/antigravity-hud`, `skills`, `assets/logo.svg`, `LICENSE` — omitting `docs/` and `README.md`, compressed with `zip -9`), and publishes `checksums.txt`.
 
 ### 3.5 Zero-`net/http` GitHub Online Updater & Zero-Restart Hot-Apply (`internal/updater` + `internal/actions` + `internal/dock`)
 
@@ -276,13 +277,13 @@ Shared across `internal/render` (`Rect.ActionURI` / `Rect.RightURI`), `internal/
 ## 简体中文架构说明
 
 > **目标平台：** macOS、Linux 与 Windows 上的 Google Antigravity CLI（`agy` v1.5.23+）  
-> **工具链：** Go `1.27` —— **100% 纯 Go 标准库（`go.mod` 零外部依赖）**  
+> **工具链：** Go `1.25+` —— **100% 纯 Go 标准库（`go.mod` 零外部依赖）**  
 > **模块路径：** `github.com/redpeak5421/antigravity-hud`  
 > **二进制目标：** `bin/antigravity-hud`（Git 仓库内为可移植 POSIX 自举启动器；安装为插件后原地原子替换为原生 Mach-O/ELF 二进制，实现 `< 3 ms` 冷渲染延迟与零运行期网络调用）
 
 ### 1. 架构原则与运行期不变量
 
-1. **零外部依赖（仅使用 Go 1.27 标准库）：**
+1. **零外部依赖（仅使用 Go 1.25+ 标准库）：**
    - `go.mod` 不包含任何 `require` 外部依赖。JSON/JSONL 流式解析、PNG/JPEG/GIF/WebP 图像头解析、纯 Go 双线性缩放与 PNG 编码、Kitty / iTerm2 / 24 位半块字符 `▀` 图像渲染、`/dev/ptmx` PTY 分配、原始 `termios` ioctl、SGR/X10 鼠标解析、Kitty CSI-u / xterm `modifyOtherKeys` 按键解码以及原子文件读写均基于 Go 标准库实现。
 2. **100% 被动运行期遥测（零运行期网络请求）：**
    - `antigravity-hud` 在运行期（`render`、`statusline`、`wrap`、`dashboard`、`dock`、`media`、`hook`、`doctor`）绝不发起任何外网 HTTP/API 请求。所有遥测数据仅来自 `agy` 的 `statusLine` 标准输入 JSON、本地 `transcript.jsonl` 增量 `pread` 追踪、`/swarm` 本地 JSON/JSONL 读取以及带 mtime 缓存门控的 `git --no-optional-locks` 查询。出站网络仅限显式执行 `antigravity-hud update` 及 `bin/antigravity-hud` 首次经过 SHA-256 校验的 GitHub Release 水合；仓库内通过 AST 测试强制约束 `internal/render`、`internal/hooks`、`internal/telemetry` 与 `cmd/antigravity-hud/cmd_render_hook.go` 不得引入 `net/http` 或 `internal/updater`。
@@ -315,8 +316,8 @@ Shared across `internal/render` (`Rect.ActionURI` / `Rect.RightURI`), `internal/
   - 8 语言二级菜单（`en`、`zh-CN`、`zh-TW`、`ja`、`ko`、`ru`、`fr`、`de`）覆盖全部 8 个抽屉、4 标签控制中心与图片预览子窗，主状态栏保持紧凑英文与符号。
 - **单命令零接触安装与非阻塞后台水合（`bin/antigravity-hud` + `internal/installer`）：**
   - 自动区分已安装插件模式（`*/.gemini/config/plugins/*` 或无 `.git`）与开发者源码模式（源码模式不覆盖启动器、不清理仓库文件，缓存编译结果到 `bin/.antigravity-hud-<os>-<arch>`）。
-  - 覆盖升级时被动 `render`/`hook` 立即执行已有二进制（`< 2 ms`、零掉帧）并派生 `AGY_HUD_BG_HYDRATE=1` 后台水合；下载对应平台包并校验 `checksums.txt` SHA-256（离线且装有 Go 1.27+ 时回退本地编译），原子替换 `<PluginDir>/bin/antigravity-hud`，清理非运行期仓库文件（`.git`、`.github`、`.gitignore`、`cmd`、`internal`、`docs`、`AGENTS.md`、`ARCHITECTURE.md`、`README.md`、`go.mod`、`go.sum`）实现 `0 B` 膨胀，并执行 `antigravity-hud install --auto-silent`。
-  - `installer.EnsureInstalled()` 通过 `auto-install.stamp` 快速路径（`< 1 µs`）自动完成 `settings.json` `statusLine` 接入（`0600`、备份原有命令）、默认 `config.json` 初始化、`~/.local/bin`（或可写 `$PATH` 目录）软链接以及 `~/.zshrc` 无硬编码路径动态 `agy()` 函数；显式 `uninstall` 写入 `uninstalled.marker` 停止自动安装，直至手动 `install` 或重新 `agy plugin install`。
+  - 覆盖升级或首次冷启动时，被动 `render`/`statusline` 与短超时钩子不阻塞前台，立即派生脱离终端的 `AGY_HUD_BG_HYDRATE=1` 后台水合（完成后主动向父进程 `agy` 发送 `SIGWINCH` 立即重绘）；下载对应平台包并校验 `checksums.txt` SHA-256（装有 Go 1.25+ 时自动回退本地编译，否则回退最新已验证 Release），原子替换 `<PluginDir>/bin/antigravity-hud`，清理非运行期仓库文件（`.git`、`.github`、`.gitignore`、`cmd`、`internal`、`docs`、`AGENTS.md`、`ARCHITECTURE.md`、`README.md`、`go.mod`、`go.sum`）实现 `0 B` 膨胀，并执行 `antigravity-hud install --auto-silent`。
+  - `mcp_config.json` 在 `agy` 启动时即自动拉起零工具、零上下文 Token 占用的 `antigravity-hud mcp` 自举进程；`installer.EnsureInstalled()` 通过带版本号的 `v2` `auto-install.stamp` 快速路径（`< 1 µs`，版本升级时自动重跑一次）自动完成 `settings.json` `statusLine` 接入（`0600`、备份原有命令）、默认 `config.json` 初始化、`~/.local/bin` 软链接、`~/.zshrc` 动态 `agy()` 函数与后台异步 OS 链接处理器注册；显式 `uninstall` 写入 `uninstalled.marker` 停止自动安装，直至手动 `install` 或重新 `agy plugin install`。
 - **零 `net/http` 在线更新与免重启热生效（`internal/updater` + `internal/actions` + `internal/dock`）：**
   - 不引入 `net/http`、`crypto/tls`、`crypto/x509`，使用可注入 `Fetcher`（`curl -sS -K -` + `file://`），支持 GitHub Releases API、403/429 HTML 重定向回退与 `--main` 源码回退，校验 SHA-256 与 zip-slip/符号链接防护后原子切换 `<PluginInstallDir>` 并在失败时自动回滚。
   - 更新或修改配置后广播 `SIGWINCH`（`NotifyActiveSessions`）并清理过期快照缓存，配合 `wrap` 热委派与 `dock` `syscall.Exec` 原地重拉起，全程无需重启 `agy` 或 `source ~/.zshrc`。

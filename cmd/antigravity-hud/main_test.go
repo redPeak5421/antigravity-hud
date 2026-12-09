@@ -22,7 +22,10 @@ func TestCLIEndToEndFastPathAndZeroNetHTTP(t *testing.T) {
 	if _, e := os.Stat(core.SettingsJSONPath()); e == nil { t.Fatal("hermetic safety: hook/render must not auto-install") }
 	plugDir, linkDir := core.PluginInstallDir(), filepath.Join(home, "bin-links"); _ = os.MkdirAll(filepath.Join(plugDir, "bin"), 0o755); _ = os.WriteFile(filepath.Join(plugDir, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.1.0"}`), 0o644); _ = os.WriteFile(filepath.Join(plugDir, "bin", "antigravity-hud"), []byte("#!/bin/sh\necho ok\n"), 0o755)
 	t.Setenv("PLUGIN_ROOT", plugDir); t.Setenv("AGY_HUD_BIN_LINK_DIR", linkDir)
-	if c, o, e := runCLI(`{"conversationId":"s1"}`, "hook", "session-start"); c != 0 || !strings.HasPrefix(strings.TrimSpace(o), "{") || e != "" { t.Fatalf("auto-install hook: %d %q %q", c, o, e) }
+	if c, o, e := runCLI(`{"conversationId":"s1"}`, "hook", "session-start"); c != 0 || !strings.HasPrefix(strings.TrimSpace(o), "{") || !strings.Contains(o, "auto-installed") || e != "" { t.Fatalf("auto-install hook: %d %q %q", c, o, e) }
+	if c, o, e := runCLI(`{"conversationId":"s1"}`, "hook", "session-start"); c != 0 || strings.Contains(o, "auto-installed") || e != "" { t.Fatalf("second session-start should not repeat notice: %d %q %q", c, o, e) }
+	mcpIn := "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"unknown/x\"}\n"
+	if c, o, e := runCLI(mcpIn, "mcp"); c != 0 || e != "" || !strings.Contains(o, `"protocolVersion":"2025-03-26"`) || !strings.Contains(o, `"tools":[]`) || !strings.Contains(o, `-32601`) { t.Fatalf("mcp stdio: %d %q %q", c, o, e) }
 	_ = core.WriteJSONCompactAtomic(core.SnapshotCachePath("s1"), core.HudSnapshot{ConversationID: "s1"})
 	if raw, _ := os.ReadFile(core.SettingsJSONPath()); !strings.Contains(string(raw), "antigravity-hud") { t.Fatalf("settings not wired: %s", raw) }; if c, o, e := runCLI("", "install", "--auto-silent"); c != 0 || o != "" || e != "" { t.Fatalf("auto-silent: %d %q %q", c, o, e) }; if _, e := os.Stat(core.SnapshotCachePath("s1")); e == nil { t.Fatal("snapshot not invalidated") }; t.Setenv("PLUGIN_ROOT", "")
 

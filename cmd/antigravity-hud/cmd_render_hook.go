@@ -12,6 +12,7 @@ const clipboardCacheTTL, bgRefreshLockTTL = 3 * time.Second, 5 * time.Second
 func runRender(ctx context.Context, args []string, r io.Reader, w io.Writer) {
 	dockActive := os.Getenv("AGY_HUD_DOCK_ACTIVE") == "1"; defer func() { if recover() != nil && !dockActive { _, _ = fmt.Fprintln(w, "✦ Antigravity HUD") } }()
 	if installer.ShouldAutoInstall() { _, _ = installer.EnsureInstalled() }
+	_ = os.Remove(installer.FreshWiredMarkerPath())
 	var presetOv, themeOv string; var widthOv int
 	if len(args) > 0 { fs := flag.NewFlagSet("render", flag.ContinueOnError); fs.SetOutput(io.Discard); fs.StringVar(&presetOv, "preset", "", ""); fs.StringVar(&themeOv, "theme", "", ""); fs.IntVar(&widthOv, "width", 0, ""); _ = fs.Parse(args) }
 	status, parseErr := core.ParseStatusLineStdin(r); if status == nil { status = &core.StatusLineData{} }; cfg := config.Load(status.EffectiveProjectDir())
@@ -46,6 +47,11 @@ func runHook(ctx context.Context, args []string, r io.Reader, w io.Writer) {
 	if installer.ShouldAutoInstall() { _, _ = installer.EnsureInstalled() }
 	in, _ := core.ParseHookStdin(r); if in == nil { in = &core.HookInput{} }; cfg := config.Load(in.EffectiveProjectDir())
 	out := hooks.Dispatch(ctx, ev, in, hooks.HooksDeps{Config: &cfg, CreateCheckpoint: func(cid, pd, pr string) (*core.CheckpointEntry, error) { return checkpoint.Create(cid, pd, pr, cfg.Checkpoints) }, ConsumeStagedMedia: media.ConsumeForInvocation})
+	if n := strings.ReplaceAll(ev, "_", "-"); n == "session-start" || n == "sessionstart" {
+		if fp := installer.FreshWiredMarkerPath(); os.Remove(fp) == nil {
+			out.InjectSteps = append(out.InjectSteps, core.NewUserMarkdownHookOutput(fmt.Sprintf("> **✦ Antigravity HUD v%s auto-installed!** Run `/statusline on` or reopen `agy` once if the HUD bar isn't visible yet — all future launches and updates activate automatically.", core.Version), "").InjectSteps...)
+		}
+	}
 	if json.NewEncoder(w).Encode(out) != nil { writeSafeHookFallback(w, ev) }
 	if n := strings.ReplaceAll(ev, "_", "-"); (n == "session-start" || n == "sessionstart" || n == "post-invocation" || n == "postinvocation") && (cfg.Display.ShowClipboard || cfg.Display.ShowRecentScreenshots) {
 		if os.Getenv("AGY_HUD_MOCK_CLIPBOARD") != "" { if cfg.Display.ShowClipboard { _, _ = media.ProbeClipboard(false) } } else { maybeSpawnBgCacheRefresh() }

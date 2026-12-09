@@ -46,6 +46,7 @@ type LinksSetupReport struct {
 func PreviousStatusLineBackupPath() string { return filepath.Join(core.SessionStateDir(), "previous-statusline.json") }
 func UninstalledMarkerPath() string        { return filepath.Join(core.SessionStateDir(), "uninstalled.marker") }
 func AutoInstallStampPath() string         { return filepath.Join(core.SessionStateDir(), "auto-install.stamp") }
+func FreshWiredMarkerPath() string         { return filepath.Join(core.SessionStateDir(), "fresh-wired.marker") }
 func NotifyActiveSessions() int            { return updater.NotifyActiveSessions() }
 func IsUninstalled() bool                  { mi, err := os.Stat(UninstalledMarkerPath()); if err != nil { return false }; pi, pe := os.Stat(filepath.Join(core.PluginInstallDir(), "plugin.json")); return pe != nil || !pi.ModTime().After(mi.ModTime()) }
 func IsOSLinkHandlerInstalled() bool       { d := filepath.Join(core.DataDir(), "integrations"); if runtime.GOOS == "darwin" { return isExecutableFile(filepath.Join(d, "AntigravityHUDHandler.app", "Contents", "MacOS", "agy-hud-handler")) }; if runtime.GOOS == "linux" { return isRegularFile(filepath.Join(d, "antigravity-hud-handler.desktop")) }; return false }
@@ -67,8 +68,8 @@ func ManagePathSymlink(binPath string, remove bool) (string, bool, error) {
 	tmp := filepath.Join(dir, fmt.Sprintf(".%s.lnk.%d.%d", core.PluginName, os.Getpid(), time.Now().UnixNano())); if err := os.Symlink(tgt, tmp); err != nil { if runtime.GOOS == "windows" { return "", false, nil }; return "", false, err }
 	if err := os.Rename(tmp, lp); err != nil { _ = os.Remove(tmp); return "", false, err }; return lp, true, nil
 }
-func autoInstallKey() string { return core.PluginInstallDir() + "\x00" + core.SettingsJSONPath() + "\x00" + core.SessionStateDir() + "\x00" + core.HomeDir() + "\x00" + os.Getenv("AGY_HUD_BIN_LINK_DIR") + "\x00" + os.Getenv("AGY_HUD_SKIP_SHELL_RC") + "\x00" + os.Getenv("PATH") }
-func writeAutoInstallStamp(binPath, linkPath string) { sp, stampP := core.SettingsJSONPath(), AutoInstallStampPath(); var stM int64; if si, e := os.Stat(sp); e == nil { stM = si.ModTime().UnixNano() }; raw := "v1\n" + binPath + "\n" + strconv.FormatInt(stM, 10) + "\n" + linkPath + "\n" + os.Getenv("AGY_HUD_SKIP_SHELL_RC") + "\n" + os.Getenv("AGY_HUD_BIN_LINK_DIR") + "\n"; if core.WriteBytesAtomic(stampP, []byte(raw), 0o600) == nil { if mi, e := os.Stat(stampP); e == nil { autoInstallCache.Store(&autoInstallMemo{key: autoInstallKey(), stampMtime: mi.ModTime().UnixNano(), settingsMtime: stM}) } } }
+func autoInstallKey() string { return core.Version + "\x00" + core.PluginInstallDir() + "\x00" + core.SettingsJSONPath() + "\x00" + core.SessionStateDir() + "\x00" + core.HomeDir() + "\x00" + os.Getenv("AGY_HUD_BIN_LINK_DIR") + "\x00" + os.Getenv("AGY_HUD_SKIP_SHELL_RC") + "\x00" + os.Getenv("PATH") }
+func writeAutoInstallStamp(binPath, linkPath string) { sp, stampP := core.SettingsJSONPath(), AutoInstallStampPath(); var stM int64; if si, e := os.Stat(sp); e == nil { stM = si.ModTime().UnixNano() }; raw := "v2\n" + core.Version + "\n" + binPath + "\n" + strconv.FormatInt(stM, 10) + "\n" + linkPath + "\n" + os.Getenv("AGY_HUD_SKIP_SHELL_RC") + "\n" + os.Getenv("AGY_HUD_BIN_LINK_DIR") + "\n"; if core.WriteBytesAtomic(stampP, []byte(raw), 0o600) == nil { if mi, e := os.Stat(stampP); e == nil { autoInstallCache.Store(&autoInstallMemo{key: autoInstallKey(), stampMtime: mi.ModTime().UnixNano(), settingsMtime: stM}) } } }
 func EnsureInstalled() (bool, error) {
 	if v := strings.TrimSpace(os.Getenv("AGY_HUD_AUTO_INSTALL")); v == "0" || strings.EqualFold(v, "false") { return false, nil }
 	sp, stampP, key := core.SettingsJSONPath(), AutoInstallStampPath(), autoInstallKey(); var stM int64; if si, e := os.Stat(sp); e == nil { stM = si.ModTime().UnixNano() }
@@ -76,18 +77,27 @@ func EnsureInstalled() (bool, error) {
 	plugDir, markerP := core.PluginInstallDir(), UninstalledMarkerPath(); plugJSON := filepath.Join(plugDir, "plugin.json"); if mi, err := os.Stat(markerP); err == nil { if pi, pe := os.Stat(plugJSON); pe == nil && pi.ModTime().After(mi.ModTime()) { _ = os.Remove(markerP) } else { return false, nil } }
 	pb := filepath.Join(plugDir, "bin", binaryFilename()); binPath := ResolveBinaryPath(""); if isRegularFile(pb) || isRegularFile(plugJSON) || strings.TrimSpace(os.Getenv("PLUGIN_ROOT")) != "" { binPath = pb }
 	skipRC, linkEnv := os.Getenv("AGY_HUD_SKIP_SHELL_RC"), os.Getenv("AGY_HUD_BIN_LINK_DIR")
-	if stM != 0 { if mi, e := os.Stat(stampP); e == nil { if raw, re := os.ReadFile(stampP); re == nil { if ls := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n"); len(ls) == 6 && ls[0] == "v1" && ls[1] == binPath && ls[2] == strconv.FormatInt(stM, 10) && ls[4] == skipRC && ls[5] == linkEnv { if ls[3] == "" || func() bool { _, le := os.Lstat(ls[3]); return le == nil }() { autoInstallCache.Store(&autoInstallMemo{key: key, stampMtime: mi.ModTime().UnixNano(), settingsMtime: stM}); return false, nil } } } } }
+	if stM != 0 { if mi, e := os.Stat(stampP); e == nil { if raw, re := os.ReadFile(stampP); re == nil { if ls := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n"); len(ls) == 7 && ls[0] == "v2" && ls[1] == core.Version && ls[2] == binPath && ls[3] == strconv.FormatInt(stM, 10) && ls[5] == skipRC && ls[6] == linkEnv { if ls[4] == "" || func() bool { _, le := os.Lstat(ls[4]); return le == nil }() { autoInstallCache.Store(&autoInstallMemo{key: key, stampMtime: mi.ModTime().UnixNano(), settingsMtime: stM}); return false, nil } } } } }
 	for _, d := range []string{core.DataDir(), core.CacheDir(), core.SessionStateDir()} { if err := os.MkdirAll(d, 0o700); err != nil { return false, err } }
 	settings, existed, err := readJSONMapPreserveNumbers(sp); if err != nil { return false, err }; if !existed { settings = map[string]any{"$schema": defaultSettingsSchema} }
-	hudCmd, changed := formatRenderCommand(binPath), false; sl, _ := settings["statusLine"].(map[string]any); ec := ""; if sl != nil { ec, _ = sl["command"].(string); ec = strings.TrimSpace(ec) }
+	hudCmd, changed, freshWire := formatRenderCommand(binPath), false, false; sl, _ := settings["statusLine"].(map[string]any); ec := ""; if sl != nil { ec, _ = sl["command"].(string); ec = strings.TrimSpace(ec) }
 	if sl == nil || ec != hudCmd {
-		if sl != nil && isAntigravityHudCommand(ec) { sl["type"], sl["command"] = "command", hudCmd; if _, ok := sl["padding"]; !ok { sl["padding"] = 0 }; if _, ok := sl["enabled"]; !ok { sl["enabled"] = true }; if _, ok := sl["stack_with_default"]; !ok { sl["stack_with_default"] = false } } else { if sl != nil && ec != "" { cp := make(map[string]any, len(sl)); for k, v := range sl { cp[k] = v }; _ = core.WriteJSONAtomic(PreviousStatusLineBackupPath(), PreviousStatusLineBackup{SavedAt: time.Now().UTC(), Command: ec, StatusLine: cp}) }; settings["statusLine"] = map[string]any{"type": "command", "command": hudCmd, "padding": 0, "enabled": true, "stack_with_default": false} }
+		if sl != nil && isAntigravityHudCommand(ec) { sl["type"], sl["command"] = "command", hudCmd; if _, ok := sl["padding"]; !ok { sl["padding"] = 0 }; if _, ok := sl["enabled"]; !ok { sl["enabled"] = true }; if _, ok := sl["stack_with_default"]; !ok { sl["stack_with_default"] = false } } else { freshWire = true; if sl != nil && ec != "" { cp := make(map[string]any, len(sl)); for k, v := range sl { cp[k] = v }; _ = core.WriteJSONAtomic(PreviousStatusLineBackupPath(), PreviousStatusLineBackup{SavedAt: time.Now().UTC(), Command: ec, StatusLine: cp}) }; settings["statusLine"] = map[string]any{"type": "command", "command": hudCmd, "padding": 0, "enabled": true, "stack_with_default": false} }
 		if err := core.WriteJSONAtomic(sp, settings); err != nil { return false, err }; changed = true
+		if freshWire { _ = core.WriteBytesAtomic(FreshWiredMarkerPath(), []byte(core.Version+"\n"), 0o600) }
 	}
 	if cfgP := core.PrimaryUserConfigPath(); func() bool { _, se := os.Stat(cfgP); return errors.Is(se, os.ErrNotExist) }() { if err := core.WriteJSONAtomic(cfgP, core.DefaultConfig()); err != nil { return false, err }; changed = true }
 	lp, lchg, _ := ManagePathSymlink(binPath, false); if lchg { changed = true }; if skipRC != "1" { if zchg, err := manageZshHook(filepath.Join(core.HomeDir(), ".zshrc"), binPath, false); err == nil && zchg { changed = true } }
-	if os.Getenv("AGY_HUD_SKIP_OS_REGISTER") != "1" && (runtime.GOOS == "darwin" || runtime.GOOS == "linux") && !IsOSLinkHandlerInstalled() { if _, le := SetupOSLinksWithOptions(LinksSetupOptions{BinPath: binPath, RegisterWithOS: true}); le == nil { changed = true } }
-	writeAutoInstallStamp(binPath, lp); return changed, nil
+	writeAutoInstallStamp(binPath, lp)
+	if os.Getenv("AGY_HUD_SKIP_OS_REGISTER") != "1" && (runtime.GOOS == "darwin" || runtime.GOOS == "linux") && !IsOSLinkHandlerInstalled() {
+		if exe, err := os.Executable(); err == nil && isExecutableFile(exe) && !isBootstrapLauncher(exe) {
+			b := strings.ToLower(filepath.Base(exe))
+			if !strings.HasSuffix(b, ".test") && !strings.HasSuffix(b, ".test.exe") && !strings.Contains(filepath.ToSlash(exe), "/go-build") {
+				if c := exec.Command(exe, "setup-links", "--register", "--bin", binPath); c.Start() == nil && c.Process != nil { _ = c.Process.Release() }
+			}
+		}
+	}
+	return changed, nil
 }
 func syncAfterUpdate(binPath string) { if IsUninstalled() { return }; inst := isRegularFile(filepath.Join(core.PluginInstallDir(), "plugin.json")); if !inst { if st, ex, e := readJSONMapPreserveNumbers(core.SettingsJSONPath()); e == nil && ex { if sl, ok := st["statusLine"].(map[string]any); ok { if ec, _ := sl["command"].(string); isAntigravityHudCommand(ec) { inst = true } } } }; if !inst { return }; autoInstallCache.Store(nil); _ = os.Remove(AutoInstallStampPath()); _, _ = EnsureInstalled(); if strings.TrimSpace(binPath) != "" && !pathWithinDir(binPath, core.PluginInstallDir()) { _, _, _ = ManagePathSymlink(binPath, false) } }
 func binaryFilename() string { if runtime.GOOS == "windows" { return core.PluginName + ".exe" }; return core.PluginName }
@@ -147,7 +157,7 @@ func Install(opts InstallOptions) (*InstallReport, error) {
 }
 func Uninstall(restorePrevious bool) (*UninstallReport, error) {
 	sp := core.SettingsJSONPath(); rep := &UninstallReport{SettingsPath: sp, DataDir: core.DataDir()}
-	autoInstallCache.Store(nil); _ = os.Remove(AutoInstallStampPath())
+	autoInstallCache.Store(nil); _ = os.Remove(AutoInstallStampPath()); _ = os.Remove(FreshWiredMarkerPath())
 	_ = core.WriteBytesAtomic(UninstalledMarkerPath(), []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), 0o600)
 	if lp, lrem, err := ManagePathSymlink("", true); err == nil && lrem { rep.BinLinkPath, rep.BinLinkRemoved = lp, true }
 	if os.Getenv("AGY_HUD_SKIP_SHELL_RC") != "1" { zp := filepath.Join(core.HomeDir(), ".zshrc"); if rem, err := manageZshHook(zp, "", true); err == nil && rem { rep.ShellHookPath, rep.ShellHookRemoved = zp, true } }

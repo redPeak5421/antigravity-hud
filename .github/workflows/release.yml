@@ -169,7 +169,7 @@ jobs:
           trap 'rm -rf "$STAGE_DIR" "$UNPACK_DIR"' EXIT
 
           mkdir -p "${STAGE_DIR}/bin" "${STAGE_DIR}/assets"
-          cp plugin.json hooks.json LICENSE "${STAGE_DIR}/"
+          cp plugin.json hooks.json mcp_config.json LICENSE "${STAGE_DIR}/"
           cp bin/antigravity-hud "${STAGE_DIR}/bin/antigravity-hud"
           chmod 0755 "${STAGE_DIR}/bin/antigravity-hud"
           cp -R skills "${STAGE_DIR}/"
@@ -181,6 +181,7 @@ jobs:
             zip -9rq "${DIST_DIR}/antigravity-hud-plugin.zip" \
               plugin.json \
               hooks.json \
+              mcp_config.json \
               bin \
               skills \
               assets \
@@ -206,6 +207,11 @@ jobs:
           jq -e --arg name "$plugin_name" '
             has($name) and (.[$name] | type == "object")
           ' "${UNPACK_DIR}/hooks.json" >/dev/null
+
+          jq -e '
+            (.mcpServers | type == "object" and length > 0) and
+            (.mcpServers.hud.command | type == "string" and length > 0)
+          ' "${UNPACK_DIR}/mcp_config.json" >/dev/null
 
           while IFS= read -r cmd; do
             bin_rel="${cmd%% *}"
