@@ -43,3 +43,36 @@ func TestDispatcherRoutesFallbackAndIsolation(t *testing.T) {
 	badPid := filepath.Join(core.SessionStateDir(), "dock-0.pid"); _ = core.WriteBytesAtomic(badPid, []byte("0\n"), 0o600); t.Setenv("AGY_HUD_DISABLE_SIGWINCH", ""); _ = NotifyActiveSessions()
 	if _, err := os.Stat(badPid); !os.IsNotExist(err) { t.Fatal("expected dock-0.pid cleanup") }
 }
+
+func TestOpenDirectoryAction(t *testing.T) {
+	tmp := t.TempDir()
+	for _, kv := range [][2]string{{"AGY_HUD_DATA_DIR", tmp}, {"PLUGIN_DATA", tmp}, {"ANTIGRAVITY_APP_DATA_DIR", tmp}, {"AGY_HUD_DISABLE_SIGWINCH", "1"}} { t.Setenv(kv[0], kv[1]) }
+	subDir := filepath.Join(tmp, "work dir")
+	if err := os.MkdirAll(subDir, 0o700); err != nil { t.Fatal(err) }
+	subFile := filepath.Join(subDir, "notes.txt")
+	if err := os.WriteFile(subFile, []byte("ok"), 0o600); err != nil { t.Fatal(err) }
+
+	var opened []string
+	d := NewDispatcher(ActionDeps{
+		DisableSIGWINCH: true,
+		OpenDirectory:   func(dir string) error { opened = append(opened, dir); return nil },
+	})
+	for _, uri := range []string{
+		"agy-hud://open-dir?path=" + strings.ReplaceAll(subDir, " ", "%20") + "&s=c1",
+		"agy-hud://folder?path=" + strings.ReplaceAll(subFile, " ", "%20") + "&s=c1",
+		"agy-hud://project/open?dir=" + strings.ReplaceAll(subDir, " ", "%20") + "&s=c1",
+	} {
+		r, err := d.Dispatch(uri)
+		if err != nil || !r.Handled || r.RefocusNeeded { t.Fatalf("Dispatch(%s): %+v %v", uri, r, err) }
+	}
+	if len(opened) != 3 || opened[0] != subDir || opened[1] != subDir || opened[2] != subDir {
+		t.Fatalf("unexpected opened dirs: %#v (want 3x %q)", opened, subDir)
+	}
+	for _, bad := range []string{
+		"agy-hud://open-dir?path=/definitely/does/not/exist/agy-hud-test",
+		"agy-hud://open-dir?path=bad%0Adir",
+		"agy-hud://project/unknown?dir=" + subDir,
+	} {
+		if _, err := d.Dispatch(bad); err == nil { t.Fatalf("expected error for %s", bad) }
+	}
+}

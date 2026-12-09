@@ -12,7 +12,6 @@ const clipboardCacheTTL, bgRefreshLockTTL = 3 * time.Second, 5 * time.Second
 func runRender(ctx context.Context, args []string, r io.Reader, w io.Writer) {
 	dockActive := os.Getenv("AGY_HUD_DOCK_ACTIVE") == "1"; defer func() { if recover() != nil && !dockActive { _, _ = fmt.Fprintln(w, "✦ Antigravity HUD") } }()
 	if installer.ShouldAutoInstall() { _, _ = installer.EnsureInstalled() }
-	_ = os.Remove(installer.FreshWiredMarkerPath())
 	var presetOv, themeOv string; var widthOv int
 	if len(args) > 0 { fs := flag.NewFlagSet("render", flag.ContinueOnError); fs.SetOutput(io.Discard); fs.StringVar(&presetOv, "preset", "", ""); fs.StringVar(&themeOv, "theme", "", ""); fs.IntVar(&widthOv, "width", 0, ""); _ = fs.Parse(args) }
 	status, parseErr := core.ParseStatusLineStdin(r); if status == nil { status = &core.StatusLineData{} }; cfg := config.Load(status.EffectiveProjectDir())

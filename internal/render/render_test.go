@@ -33,22 +33,22 @@ func TestGoldenParityAndInvariants(t *testing.T) {
 	chk := func(name, want string) { t.Helper(); got := fmt.Sprintf("%x", h.Sum(nil))[:16]; h.Reset(); if got != want { t.Fatalf("golden group %s = %s, want HEAD %s", name, got, want) } }
 	for _, p := range []core.Preset{core.PresetZen, core.PresetCompact, core.PresetStandard, core.PresetFull} { for _, w := range []int{160, 100, 72, 42} { s := makeRichSnapshot(); s.TerminalWidth, s.Config = w, core.PresetConfig(p); s.Config.Display.ShowClipboard, s.Config.Display.ShowRecentScreenshots = true, true; rec(fmt.Sprintf("p=%s/w=%d", p, w), Render(s), w, true) } }
 	for _, wr := range []core.LineWrap{core.LineWrapFold, core.LineWrapShed} { s := makeRichSnapshot(); s.TerminalWidth, s.Config = 72, core.PresetConfig(core.PresetFull); s.Config.LineWrap = wr; rec(fmt.Sprintf("wrap=%s/w=72", wr), Render(s), 72, true) }
-	chk("presets", "6500f5a1348b2236")
+	chk("presets", "6216b1ebaeee0513")
 	for _, ic := range []core.IconMode{core.IconModeUnicode, core.IconModeNerdFont, core.IconModeASCII} { for _, bs := range []core.BarStyle{core.BarStyleSmooth, core.BarStyleBlock, core.BarStyleDot, core.BarStyleBraille, core.BarStyleASCII} { s := makeRichSnapshot(); s.TerminalWidth, s.Config = 140, core.PresetConfig(core.PresetFull); s.Config.IconMode, s.Config.Display.BarStyle = ic, bs; rec(fmt.Sprintf("ic=%s/bar=%s", ic, bs), Render(s), 140, true) } }
-	chk("styles", "bd36cc1644c5c902")
+	chk("styles", "34dc71517a9e80d4")
 	f32, i64, now, used24 := func(v float32) *float32 { return &v }, func(v int64) *int64 { return &v }, time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC), 24.0
 	mkU := func(mid, mn string, p core.Preset, w int) *core.HudSnapshot { return &core.HudSnapshot{GeneratedAt: now, ConversationID: "conv-q", TerminalWidth: w, Config: core.PresetConfig(p), Status: &core.StatusLineData{ConversationID: "conv-q", PlanTier: "Google AI Ultra", Model: &core.StatusLineModelInfo{ID: mid, DisplayName: mn, Effort: "high"}, ContextWindow: &core.StatusLineContext{ContextWindowSize: 1_000_000, UsedPercentage: &used24}, Quota: map[string]core.StatusLineQuotaBucket{"gemini-5h": {RemainingFraction: f32(0.9241), ResetInSeconds: i64(9420)}, "gemini-weekly": {RemainingFraction: f32(0.6836), ResetInSeconds: i64(459780)}, "3p-5h": {RemainingFraction: f32(1.0)}, "3p-weekly": {RemainingFraction: f32(0.6156), ResetInSeconds: i64(248220)}, "gemini-argon-weekly": {RemainingFraction: f32(0.45), ResetInSeconds: i64(200000)}, "credits": {RemainingAmount: i64(420)}}, BankedResets: &core.StatusLineBankedResets{TotalRemaining: 2, ClaimableCount: 1}}} }
 	rec("quota-ultra-gem-std-160", Render(mkU("gemini-4-neon", "Gemini 4 Neon", core.PresetStandard, 160)), 160, true); rec("quota-ultra-gem-full-160", Render(mkU("gemini-4-neon", "Gemini 4 Neon", core.PresetFull, 160)), 160, true); rec("quota-ultra-gem-med-100", Render(mkU("gemini-4-neon", "Gemini 4 Neon", core.PresetStandard, 100)), 100, true); rec("quota-ultra-gem-narrow-72", Render(mkU("gemini-4-neon", "Gemini 4 Neon", core.PresetStandard, 72)), 72, true); rec("quota-ultra-claude-160", Render(mkU("claude-sonnet-5-5", "Claude Sonnet 5.5", core.PresetStandard, 160)), 160, true)
 	sH, exp := makeRichSnapshot(), now.Add(3*time.Second); sH.TerminalWidth, sH.Config = 160, core.PresetConfig(core.PresetFull); sH.Config.Display.ShowClipboard, sH.UI.HoveredID, sH.UI.ToastMessage, sH.UI.ToastExpiresAt = true, "clip.clear", "Copied!", &exp; rec("hover-toast", Render(sH), 160, true)
 	sC := makeRichSnapshot(); sC.TerminalWidth, sC.Config = 72, core.PresetConfig(core.PresetFull); sC.Status.Workspace.ProjectDir, sC.Status.Workspace.CurrentDir, sC.Git.Branch, sC.StagedMedia[0].Name = "/Users/dev/🚀量子引擎项目", "/Users/dev/🚀量子引擎项目/👩‍💻核心渲染器/子包", "feat/中文分支👨‍👩‍👧‍👦测试", "👨‍👩‍👧‍👦界面截图.png"; rec("cjk-72", Render(sC), 72, true)
-	chk("quota_misc", "347b5efd2c31a6e9")
+	chk("quota_misc", "cfcb7e0f22d1716f")
 	for _, k := range core.AllDrawerKinds { for _, w := range []int{120, 72, 35} { s := makeRichSnapshot(); s.Config = core.PresetConfig(core.PresetFull); s.Config.Display.ShowClipboard = true; rec(fmt.Sprintf("drawer=%s/w=%d", k, w), RenderDrawer(s, k, w), w, true) }; sZ := makeRichSnapshot(); sZ.Config = core.PresetConfig(core.PresetFull); sZ.Config.Language, sZ.Config.Display.ShowClipboard = "zh-CN", true; rec(fmt.Sprintf("drawer=%s/zh-CN", k), RenderDrawer(sZ, k, 100), 100, true) }
 	rec("drawer-quota-ultra-120", RenderDrawer(mkU("gemini-4-neon", "Gemini 4 Neon", core.PresetFull, 120), core.DrawerQuota, 120), 120, true)
 	sA := makeRichSnapshot(); sA.Config = core.PresetConfig(core.PresetFull); sA.Config.IconMode = core.IconModeASCII; rec("drawer-media-ascii-120", RenderDrawer(sA, core.DrawerMedia, 120), 120, true)
 	chk("drawers", "55422d451446e633")
 	t.Setenv("AGY_HUD_OSC8", "1"); sO := makeRichSnapshot(); sO.TerminalWidth, sO.Config = 140, core.PresetConfig(core.PresetFull); sO.Config.OSC8Links, sO.Config.OSC8Actions = true, true; rec("osc8-full-140", Render(sO), 140, true); t.Setenv("AGY_HUD_OSC8", "")
 	for _, tier := range []string{"none", "ansi16", "ansi256"} { t.Setenv("AGY_HUD_COLOR_TIER", tier); s := makeRichSnapshot(); s.TerminalWidth, s.Config = 120, core.PresetConfig(core.PresetStandard); out := Render(s); if tier == "none" && strings.Contains(out.Text, "\x1b[") { t.Fatalf("tier=none leaked ANSI") }; rec("tier-"+tier, out, 120, false) }
-	chk("osc8_tiers", "6c79a7510048c6b3")
+	chk("osc8_tiers", "640eeffdd24dad84")
 }
 
 func TestHelpersEdgeCasesAndMediaIsolation(t *testing.T) {
@@ -58,6 +58,119 @@ func TestHelpersEdgeCasesAndMediaIsolation(t *testing.T) {
 	s.Config.Display.ShowMedia = false; if strings.Contains(width.StripANSI(Render(s).Text), "bug.png") { t.Fatal("ShowMedia=false leaked staged media") }
 	p := theme.Resolve("dark", core.ColorsConfig{}); p.Tier = theme.TierNone
 	if IconsFor(core.IconModeASCII).CloseX != "x" || RenderBar(50, 8, core.BarStyleASCII, core.IconModeASCII, p, p.Accent) != "####----" || RenderSparkline([]int{1, 5, 10}, 3, core.IconModeASCII, p, p.Accent) == "" || FormatTokens(1500) != "1.5k" || FormatUSD(0.184) != "$0.18" || FormatDuration(3665) != "1h1m" || FormatDurationSpaced(3665) != "1h 1m" || FormatBytes(1536) != "2K" || AnalyzeQuota(s.Status, s.GeneratedAt).SummaryText() == "" { t.Fatal("helper API mismatch") }
+}
+
+func TestV066BarsIconsQuotaVarsAndOpenDir(t *testing.T) {
+	t.Setenv("NO_COLOR", ""); t.Setenv("AGY_HUD_COLOR_TIER", "truecolor"); t.Setenv("COLORTERM", "truecolor"); t.Setenv("AGY_HUD_OSC8", "")
+	checkOut := func(tag string, out core.RenderOutput, maxW int) {
+		t.Helper()
+		if len(out.Lines) == 0 { t.Fatalf("[%s] empty lines", tag) }
+		if strings.Contains(out.Text, "\x1b[48;") || strings.Contains(out.Text, "\x1b[7") || strings.Contains(out.Text, "\x1b[2m") { t.Fatalf("[%s] forbidden bg/reverse/dim SGR", tag) }
+		for i, l := range out.Lines {
+			if !utf8.ValidString(l) || width.VisibleWidth(l) > maxW { t.Fatalf("[%s] line %d invalid/overflow w=%d>%d: %q", tag, i, width.VisibleWidth(l), maxW, width.StripANSI(l)) }
+		}
+		for i, r := range out.Rects {
+			if r.Y < 0 || r.Y >= len(out.Lines) || r.X < 0 || r.W <= 0 || r.X+r.W > maxW { t.Fatalf("[%s] rect %q out of bounds: %+v", tag, r.ID, r) }
+			for j := i + 1; j < len(out.Rects); j++ {
+				if o := out.Rects[j]; o.Y == r.Y && r.X < o.X+o.W && o.X < r.X+r.W { t.Fatalf("[%s] overlapping rects %q & %q on row %d", tag, r.ID, o.ID, r.Y) }
+			}
+		}
+	}
+
+	// 1. All 13 bar styles + wide BarWidth up to 40
+	for _, bs := range core.BuiltInBarStyles {
+		for _, bw := range []int{8, 16, 40} {
+			s := makeRichSnapshot(); s.TerminalWidth = 160; s.Config = core.PresetConfig(core.PresetStandard)
+			s.Config.Display.BarStyle, s.Config.Display.BarWidth = bs, bw
+			checkOut(fmt.Sprintf("bar=%s/w=%d", bs, bw), Render(s), 160)
+		}
+	}
+
+	// 2. Multi-row BarHeight 2 and 3
+	for _, bh := range []int{2, 3} {
+		s := makeRichSnapshot(); s.TerminalWidth = 160; s.Config = core.PresetConfig(core.PresetStandard)
+		s.Config.Display.BarHeight, s.Config.Display.BarWidth = bh, 10
+		out := Render(s)
+		checkOut(fmt.Sprintf("barHeight=%d", bh), out, 160)
+		// Row 0 has context bar -> should emit bh-1 continuation lines directly below
+		if len(out.Lines) < 2+2*(bh-1) { t.Fatalf("barHeight=%d expected continuation rows, got %d lines", bh, len(out.Lines)) }
+		// Check continuation line directly below row 0 has bar glyphs at matching column
+		cont := width.StripANSI(out.Lines[1])
+		if strings.TrimSpace(cont) == "" { t.Fatalf("barHeight=%d empty continuation row 1", bh) }
+	}
+
+	// 3. Standard preset shows [Ultra] + green quota bar by default + all 5 QuotaDisplay modes
+	f32, i64, now, used24 := func(v float32) *float32 { return &v }, func(v int64) *int64 { return &v }, time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC), 24.0
+	mkUltra := func() *core.HudSnapshot {
+		return &core.HudSnapshot{
+			GeneratedAt: now, ConversationID: "conv-u", TerminalWidth: 160, Config: core.PresetConfig(core.PresetStandard),
+			Status: &core.StatusLineData{
+				ConversationID: "conv-u", PlanTier: "Google AI Ultra",
+				Model: &core.StatusLineModelInfo{ID: "gemini-4-neon", DisplayName: "Gemini 4 Neon", Effort: "xhigh"},
+				Workspace: &core.StatusLineWorkspace{CurrentDir: "/Users/dev/project", ProjectDir: "/Users/dev/project"},
+				ContextWindow: &core.StatusLineContext{ContextWindowSize: 1_000_000, UsedPercentage: &used24},
+				Quota: map[string]core.StatusLineQuotaBucket{
+					"gemini-5h":     {RemainingFraction: f32(0.858), ResetInSeconds: i64(9420)},
+					"gemini-weekly": {RemainingFraction: f32(0.441), ResetInSeconds: i64(309600)},
+				},
+			},
+		}
+	}
+	stdOut := Render(mkUltra()); checkOut("ultra-std", stdOut, 160)
+	stdPlain := width.StripANSI(stdOut.Text)
+	if !strings.Contains(stdPlain, "[Ultra]") || !strings.Contains(stdPlain, "Gem 5h:85.8%") { t.Fatalf("standard preset missing [Ultra] or quota: %s", stdPlain) }
+	if !strings.Contains(stdPlain, "█") { t.Fatalf("standard preset missing quota bar: %s", stdPlain) }
+
+	// Check pill.project ActionURI -> open-dir and RightURI -> copy
+	foundProj := false
+	for _, r := range stdOut.Rects {
+		if r.ID == "pill.project" {
+			foundProj = true
+			if !strings.HasPrefix(r.ActionURI, "agy-hud://open-dir?path=") || !strings.HasPrefix(r.RightURI, "agy-hud://copy?") || !strings.Contains(r.RightURI, "text=") || !strings.HasPrefix(r.Tooltip, "Open folder:") {
+				t.Fatalf("pill.project rect mismatch: %+v", r)
+			}
+		}
+	}
+	if !foundProj { t.Fatal("pill.project rect not found") }
+
+	for _, mode := range []string{"summary", "bar", "bar-only", "bar-percent", "percent"} {
+		s := mkUltra(); s.Config.Display.QuotaDisplay = mode; s.Config.Display.QuotaBarWidth = 6; s.Config.Display.QuotaBarStyle = core.BarStylePill
+		out := Render(s); checkOut("quotaDisplay="+mode, out, 160)
+		pl := width.StripANSI(out.Text)
+		switch mode {
+		case "bar":
+			if !strings.Contains(pl, "5h:━") || strings.Contains(pl, "85.8%") { t.Fatalf("quotaDisplay=bar expected bar without pct: %s", pl) }
+		case "bar-only":
+			if !strings.Contains(pl, "━") || strings.Contains(pl, "5h:") || strings.Contains(pl, "week:") { t.Fatalf("quotaDisplay=bar-only leaked window text: %s", pl) }
+		case "bar-percent":
+			if !strings.Contains(pl, "5h:━") || !strings.Contains(pl, "85.8%") { t.Fatalf("quotaDisplay=bar-percent missing bar or pct: %s", pl) }
+		case "percent":
+			if !strings.Contains(pl, "85.8%") || strings.Contains(pl, "━") { t.Fatalf("quotaDisplay=percent leaked quota bar: %s", pl) }
+		}
+	}
+
+	// 4. Custom IconsConfig emojis & "none" hiding
+	sIc := makeRichSnapshot(); sIc.TerminalWidth = 160; sIc.Config = core.PresetConfig(core.PresetStandard)
+	sIc.Config.Icons = core.IconsConfig{Context: "🧬", Quota: "⚡", Project: "📂", Git: "none"}
+	icOut := Render(sIc); checkOut("custom-icons", icOut, 160)
+	icPlain := width.StripANSI(icOut.Text)
+	if !strings.Contains(icPlain, "🧬") || !strings.Contains(icPlain, "📂") || strings.Contains(icPlain, "🌿") || strings.Contains(icPlain, "🧠") || strings.Contains(icPlain, "🔋") {
+		t.Fatalf("custom icons failed: %s", icPlain)
+	}
+
+	// 5. Free-form Lines {variable} layout + empty-clause & empty-line collapsing
+	sL := mkUltra()
+	sL.Config.Lines = []string{
+		"{model_name} {effort} | {project} | {stash} | {ports} | {plan}",
+		"{stash} | {ports}",
+		"{context_bar} {context_pct} | {quota_bar} {quota_gem} | {dashboard}",
+	}
+	lOut := Render(sL); checkOut("custom-lines", lOut, 160)
+	if len(lOut.Lines) != 2 { t.Fatalf("expected 2 lines (middle empty line collapsed), got %d: %q", len(lOut.Lines), width.StripANSI(lOut.Text)) }
+	l0, l1 := width.StripANSI(lOut.Lines[0]), width.StripANSI(lOut.Lines[1])
+	if strings.Contains(l0, "│  │") || !strings.Contains(l0, "[Ultra]") || !strings.Contains(l0, "[XHigh]") || !strings.Contains(l1, "24%") || !strings.Contains(l1, "Gem 5h:85.8%") || !strings.Contains(l1, "[≡]") {
+		t.Fatalf("custom lines output unexpected:\nL0: %s\nL1: %s", l0, l1)
+	}
 }
 
 func BenchmarkRenderStandard(b *testing.B) { b.Setenv("NO_COLOR", ""); b.Setenv("AGY_HUD_COLOR_TIER", "truecolor"); s := makeRichSnapshot(); s.TerminalWidth, s.Config = 120, core.PresetConfig(core.PresetStandard); b.ReportAllocs(); b.ResetTimer(); for range b.N { _ = Render(s) } }

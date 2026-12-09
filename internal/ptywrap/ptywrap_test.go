@@ -112,6 +112,75 @@ func TestPTYHotBinarySwapDelegation(t *testing.T) {
 	outMu.Lock(); final := outBuf.String(); outMu.Unlock(); if strings.Count(final, "READY") != 1 || fbHit.Load() { t.Fatalf("restarted/fb: ready=%d fb=%v", strings.Count(final, "READY"), fbHit.Load()) }
 }
 
+func TestTrackerSelectionExtractionAndWordAt(t *testing.T) {
+	tr := NewOutputTracker(10); tr.SetTermSize(10, 80)
+	tr.Process([]byte("\x1b[1;1HHello world /Users/dev/app.go\r\n第二行 你好世界 end"))
+	if got := tr.ExtractRangeText(1, 1, 1, 5); got != "Hello" { t.Fatalf("single-row=%q", got) }
+	if got := tr.ExtractRangeText(1, 11, 1, 7); got != "world" { t.Fatalf("reverse-row=%q", got) }
+	if got := tr.ExtractRangeText(1, 7, 2, 11); got != "world /Users/dev/app.go\n第二行 你好" { t.Fatalf("multi-row cjk=%q", got) }
+	// Start mid-wide-rune (col 2 is continuation of '第')
+	if sc, sp := tr.RowPlainSpan(2, 2, 6); sc != 1 || sp != "第二行" { t.Fatalf("RowPlainSpan wide=(%d, %q)", sc, sp) }
+	if _, _, w := tr.WordAt(1, 18); w != "/Users/dev/app.go" { t.Fatalf("WordAt path=%q", w) }
+	if _, _, w := tr.WordAt(2, 9); w != "你好世界" { t.Fatalf("WordAt cjk=%q", w) }
+}
+
+func TestLivePTYMouseDragSelectionAndDoubleClickCopy(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" { t.Skip("PTY unsupported") }
+	tmp := t.TempDir(); t.Setenv("PLUGIN_DATA", tmp); t.Setenv("ANTIGRAVITY_APP_DATA_DIR", tmp); t.Setenv("TERM", "xterm-256color"); t.Setenv("NO_COLOR", "")
+	hm := core.PtyHitmap{SessionID: "conv-live", WrapID: "w-sel", LineCount: 1, PlainLines: []string{"✦ Gemini │ [◈ Std ▾] │ [≡]"}, StyledLines: []string{"\x1b[38;2;56;189;248m✦ Gemini\x1b[0m │ [◈ Std ▾] │ [≡]"}, Rects: []core.Rect{{X: 11, Y: 0, W: 9, H: 1, ID: "pill.preset", ActionURI: "agy-hud://dashboard/open/1?s=conv-live"}}}
+	_ = core.WriteJSONCompactAtomic(core.PtyHitmapPath("w-sel"), hm)
+	_ = core.WriteJSONCompactAtomic(core.WrapSessionPointerPath("w-sel"), core.LatestSessionPointer{ConversationID: "conv-live", SessionID: "conv-live", UpdatedAt: time.Now().UTC()})
+	inR, inW := io.Pipe(); var outMu, cpMu sync.Mutex; var outBuf bytes.Buffer; var copied []string
+	outW := &syncBufWriter{mu: &outMu, buf: &outBuf}
+	waitOut := func(sub string) {
+		t.Helper(); dl := time.Now().Add(4 * time.Second)
+		for time.Now().Before(dl) { outMu.Lock(); ok := strings.Contains(outBuf.String(), sub); outMu.Unlock(); if ok { return }; time.Sleep(10 * time.Millisecond) }
+		outMu.Lock(); s := outBuf.String(); outMu.Unlock(); t.Fatalf("timeout waiting for %q in %q", sub, s)
+	}
+	waitCopied := func(want int) []string {
+		t.Helper(); dl := time.Now().Add(3 * time.Second)
+		for time.Now().Before(dl) { cpMu.Lock(); n := len(copied); cpMu.Unlock(); if n >= want { break }; time.Sleep(10 * time.Millisecond) }
+		cpMu.Lock(); defer cpMu.Unlock(); return append([]string(nil), copied...)
+	}
+	var modalHit atomic.Bool
+	exe, err := os.Executable(); if err != nil { t.Fatal(err) }
+	t.Setenv("AGY_PTYWRAP_HELPER", "1")
+	done := make(chan error, 1)
+	go func() {
+		_, e := Run(context.Background(), Options{
+			AgyBin: exe, Args: []string{"-test.run=^TestPTYChildHelper$"}, WrapID: "w-sel", Stdin: inR, Stdout: outW, Stderr: io.Discard,
+			SkipRawMode: true, SkipDSR: true, Rows: 24, Cols: 100,
+			CopySelection: func(text string) error { cpMu.Lock(); copied = append(copied, text); cpMu.Unlock(); return nil },
+			RunDashboardModalWithTab: func(_ context.Context, _ string, _ int, _ io.Reader, out io.Writer) error { modalHit.Store(true); _, _ = io.WriteString(out, "SEL_MODAL"); return nil },
+		}); done <- e
+	}()
+	waitOut("READY"); time.Sleep(30 * time.Millisecond)
+
+	// 1. Left-drag across "READY" on row 11 (cols 1..5) -> reverse-video highlight + auto-copy on release
+	_, _ = io.WriteString(inW, "\x1b[<0;1;11M\x1b[<32;5;11M\x1b[<0;5;11m")
+	got := waitCopied(1)
+	if len(got) != 1 || got[0] != "READY" { t.Fatalf("drag copy=%#v", got) }
+	outMu.Lock(); sawRev := strings.Contains(outBuf.String(), "\x1b[7mREADY\x1b[27m"); outMu.Unlock()
+	if !sawRev { t.Fatal("expected live reverse-video selection overlay during drag") }
+	waitOut("SIGWINCH")
+
+	// 2. Double-click on "READY" (row 11, col 3) -> word copy
+	_, _ = io.WriteString(inW, "\x1b[<0;3;11M\x1b[<0;3;11m\x1b[<0;3;11M\x1b[<0;3;11m")
+	got = waitCopied(2)
+	if len(got) != 2 || got[1] != "READY" { t.Fatalf("double-click copy=%#v", got) }
+
+	// 3. Single-click on HUD pill [◈ Std ▾] (row 10, col 14) still dispatches HUD modal and does NOT copy
+	_, _ = io.WriteString(inW, "\x1b[<0;14;10M\x1b[<0;14;10m")
+	waitOut("SEL_MODAL")
+	if !modalHit.Load() { t.Fatal("HUD pill click did not open modal") }
+	time.Sleep(40 * time.Millisecond)
+	cpMu.Lock(); nCopied := len(copied); cpMu.Unlock()
+	if nCopied != 2 { t.Fatalf("HUD pill click should not copy, copied=%#v", copied) }
+
+	_, _ = io.WriteString(inW, "EXIT\n"); _ = inW.Close()
+	select { case e := <-done: if e != nil { t.Fatalf("Run err: %v", e) }; case <-time.After(5 * time.Second): t.Fatal("Run hang") }
+}
+
 type syncBufWriter struct { mu *sync.Mutex; buf *bytes.Buffer }
 func (w *syncBufWriter) Write(p []byte) (int, error) { w.mu.Lock(); defer w.mu.Unlock(); return w.buf.Write(p) }
 

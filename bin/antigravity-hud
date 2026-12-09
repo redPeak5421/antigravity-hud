@@ -17,7 +17,7 @@ S="$D/$(basename "$SP")"; R="$(cd "$D/.." 2>/dev/null && pwd -P)" || fail "resol
 case "$(uname -s 2>/dev/null)" in Darwin|darwin) OS=darwin ;; Linux|linux) OS=linux ;; *) fail "unsupported OS" ;; esac
 case "$(uname -m 2>/dev/null)" in arm64|aarch64) ARCH=arm64 ;; x86_64|amd64) ARCH=amd64 ;; *) fail "unsupported arch" ;; esac
 V=""; if [ -f "$R/plugin.json" ]; then while IFS= read -r l || [ -n "$l" ]; do case "$l" in *'"version"'*) t="${l#*\"version\"*:}"; t="${t#*\"}"; V="${t%%\"*}"; break ;; esac; done <"$R/plugin.json"; fi
-V="${V#v}"; case "$V" in ""|*[!0-9A-Za-z.+-]*) V="0.5.5" ;; esac
+V="${V#v}"; case "$V" in ""|*[!0-9A-Za-z.+-]*) V="0.6.6" ;; esac
 M=installed; F="${AGY_HUD_FORCE_REBUILD:-}"
 if [ "${AGY_HUD_DEV_MODE:-}" = 1 ]; then M=git
 elif [ "${AGY_HUD_INSTALL_MODE:-}" != 1 ] && [ -e "$R/.git" ]; then

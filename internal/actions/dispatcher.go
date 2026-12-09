@@ -16,7 +16,7 @@ type ActionDeps struct {
 	OptimizeClipboard                                                                     func(maxEdge int) error
 	StageScreenshot, TogglePinStaged                                                      func(convID, path string) (*core.StagedMediaItem, error)
 	RemoveStaged, DeleteSessionMedia                                                      func(convID, idOrIndex string) error
-	ClearStaged, ClearSessionMedia, RemoveStash, OpenDashboard, CopyText, OpenExternalURI func(string) error
+	ClearStaged, ClearSessionMedia, RemoveStash, OpenDashboard, CopyText, OpenExternalURI, OpenDirectory func(string) error
 	RestoreCheckpoint                                                                     func(convID, projectDir string, turn int) error
 	PopStash                                                                              func(id, targetConvID string) (*core.StashEntry, error)
 	DisableSIGWINCH                                                                       bool
@@ -121,6 +121,12 @@ func (d *Dispatcher) dispatchHUD(rawURI string, u *url.URL) (Result, error) {
 		if opened { res.RefocusNeeded = false; return d.doneToast(&res, cid, "Opened HUD Dashboard", nil) }
 		if err := d.mutateUI(cid, func(ui *core.SessionUIState, _ *core.HudSnapshot) { prev, next, toast := normDrawer(string(ui.OpenDrawer)), core.DrawerNone, "Closed Inspector"; if te.d != "" { if prev != te.d { next, toast = te.d, "Opened Inspector"; if te.d == core.DrawerMedia { toast = "Opened Media Inspector" } else if te.d == core.DrawerQuota { toast = "Opened Usage Inspector" } } } else if prev == core.DrawerNone { next, toast = core.DrawerQuota, "Opened Usage Inspector" }; ui.OpenDrawer, res.OpenDrawer, res.DrawerChanged, res.Toast = next, next, prev != next, toast; d.setToast(ui, toast) }); err != nil { return res, err }; res.Handled = true; return res, nil
 	case "copy": txt := q.Get("text"); if err := d.copyText(txt); err != nil { return res, err }; pv := strings.TrimSpace(txt); if len(pv) > 28 { pv = pv[:25] + "..." }; msg := "Copied to clipboard"; if pv != "" { msg = "Copied: " + pv }; return d.doneToast(&res, cid, msg, nil)
+	case "open-dir", "opendir", "folder", "project":
+		if parts[0] == "project" && len(sub) > 0 && sub[0] != "open" { return res, fmt.Errorf("actions: unknown project action %q", sub[0]) }
+		dir, err := d.openDirectory(firstNE(q.Get("path"), q.Get("dir")), cid); if err != nil { return res, err }
+		res.RefocusNeeded = false; base := filepath.Base(dir); if base == "" || base == "." || base == string(filepath.Separator) { base = dir }
+		lbl := "Opened folder: " + base; if runtime.GOOS == "darwin" { lbl = "Opened in Finder: " + base } else if runtime.GOOS == "windows" || os.Getenv("WSL_DISTRO_NAME") != "" || os.Getenv("WSL_INTEROP") != "" { lbl = "Opened in Explorer: " + base }
+		return d.doneToast(&res, cid, lbl, nil)
 	default: return res, fmt.Errorf("actions: unknown agy-hud route %q", route)
 	}
 }
@@ -139,6 +145,28 @@ func notifyActiveExcept(skip ...int) int {
 		if strings.HasPrefix(name, "dock-") && strings.HasSuffix(name, ".pid") { raw, _ := os.ReadFile(full); pid, pe := strconv.Atoi(strings.TrimSpace(string(raw))); if pe != nil || pid <= 0 { pid, pe = strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(name, "dock-"), ".pid")) }; if pe != nil || pid <= 1 { _ = os.Remove(full) } else if pid != self && !ping(pid) && dead[pid] { _ = os.Remove(full) }; continue }
 		if strings.HasSuffix(name, ".json") && name != "latest.json" && !strings.HasPrefix(name, "snapshot-") && !strings.HasPrefix(name, "wrap-") { var ui core.SessionUIState; if core.ReadJSONSafe(full, &ui) == nil { ping(ui.HostPID); ping(ui.DockPID) } }
 	}; return n
+}
+func (d *Dispatcher) openDirectory(rawPath, cid string) (string, error) {
+	if strings.ContainsAny(rawPath, "\x00\r\n") { return "", fmt.Errorf("actions: unsafe directory path") }
+	p := strings.TrimSpace(rawPath); if p == "" { p = resolveProjectDir(cid) }
+	if p == "" { return "", fmt.Errorf("actions: empty directory path") }
+	abs := filepath.Clean(core.ExpandHome(p)); if a, err := filepath.Abs(abs); err == nil { abs = a }
+	info, err := os.Stat(abs); if err != nil { return "", err }
+	if !info.IsDir() { abs = filepath.Dir(abs); if pi, pe := os.Stat(abs); pe != nil || !pi.IsDir() { return "", fmt.Errorf("actions: %q is not a directory", p) } }
+	if d.Deps.OpenDirectory != nil { return abs, d.Deps.OpenDirectory(abs) }
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second); var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin": cmd = exec.CommandContext(ctx, "open", abs)
+	case "windows": cmd = exec.CommandContext(ctx, "explorer.exe", filepath.FromSlash(abs))
+	default:
+		if (os.Getenv("WSL_DISTRO_NAME") != "" || os.Getenv("WSL_INTEROP") != "") && func() bool { _, e := exec.LookPath("explorer.exe"); return e == nil }() {
+			winP := abs; if out, we := exec.CommandContext(ctx, "wslpath", "-w", abs).Output(); we == nil { if s := strings.TrimSpace(string(out)); s != "" { winP = s } }
+			cmd = exec.CommandContext(ctx, "explorer.exe", winP)
+		} else {
+			cmd = exec.CommandContext(ctx, "xdg-open", abs)
+		}
+	}
+	if err := cmd.Start(); err != nil { cancel(); return "", err }; go func() { defer cancel(); _ = cmd.Wait() }(); return abs, nil
 }
 func (d *Dispatcher) openExternal(uri string) error { if strings.ContainsAny(uri, "\x00\r\n") || strings.HasPrefix(uri, "-") { return fmt.Errorf("actions: unsafe external URI") }; u, err := url.Parse(uri); if err != nil || !inCSV(extSchemes, strings.ToLower(strings.TrimSpace(u.Scheme))) { return fmt.Errorf("actions: disallowed external URI %q", uri) }; if d.Deps.OpenExternalURI != nil { return d.Deps.OpenExternalURI(uri) }; ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second); var cmd *exec.Cmd; switch runtime.GOOS { case "darwin": cmd = exec.CommandContext(ctx, "open", uri); case "windows": cmd = exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", uri); default: cmd = exec.CommandContext(ctx, "xdg-open", uri) }; if err := cmd.Start(); err != nil { cancel(); return err }; go func() { defer cancel(); _ = cmd.Wait() }(); return nil }
 func BuildEditorURI(preferredEditor, filePath string, line int) string { filePath = strings.TrimSpace(filePath); if filePath == "" { return "" }; if abs, err := filepath.Abs(core.ExpandHome(filePath)); err == nil { filePath = abs }; sp := filepath.ToSlash(filePath); if !strings.HasPrefix(sp, "/") { sp = "/" + sp }; ed := strings.ToLower(strings.TrimSpace(preferredEditor)); if ed == "" || ed == "auto" { tp := strings.ToLower(os.Getenv("TERM_PROGRAM")); switch { case strings.Contains(tp, "cursor") || os.Getenv("CURSOR_TRACE_ID") != "": ed = "cursor"; case strings.Contains(tp, "vscode") || os.Getenv("VSCODE_IPC_HOOK_CLI") != "": ed = "vscode"; case strings.Contains(tp, "zed") || os.Getenv("ZED_TERM") != "": ed = "zed"; default: ed = "file" } }; ls := ""; if line > 0 { ls = ":" + strconv.Itoa(line) }; switch ed { case "cursor", "zed": return (&url.URL{Scheme: ed, Host: "file", Path: sp + ls}).String(); case "vscode", "code": return (&url.URL{Scheme: "vscode", Host: "file", Path: sp + ls}).String(); case "idea", "jetbrains": if line > 0 { return fmt.Sprintf("idea://open?file=%s&line=%d", url.QueryEscape(filePath), line) }; return "idea://open?file=" + url.QueryEscape(filePath); default: return (&url.URL{Scheme: "file", Path: sp}).String() } }

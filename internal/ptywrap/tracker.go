@@ -26,6 +26,7 @@ const ( stNormal trackerState = iota; stEsc; stCSI; stOSC; stOSCEsc; stOSCPass; 
 func NewOutputTracker(termRows int) *OutputTracker { if termRows < 1 { termRows = 24 }; return &OutputTracker{termRows: termRows, termCols: defaultTermCols, curRow: 1, curCol: 1, savedRow: 1, savedCol: 1, cells: make([]rune, termRows*defaultTermCols), rowLen: make([]int, termRows), rowHasWide: make([]bool, termRows), seqBuf: make([]byte, 0, 64), tb: make([]byte, 0, 512), nb: make([]byte, 0, 512), pb: make([]byte, 0, 1024), gridVer: 1} }
 func (t *OutputTracker) SetTermRows(rows int)          { t.mu.Lock(); t.resizeLocked(rows, t.termCols); t.mu.Unlock() }
 func (t *OutputTracker) SetTermSize(rows, cols int)    { t.mu.Lock(); t.resizeLocked(rows, cols); t.mu.Unlock() }
+func (t *OutputTracker) TermSize() (int, int)          { t.mu.Lock(); defer t.mu.Unlock(); return t.termRows, t.termCols }
 func (t *OutputTracker) SetCursorRow(row int)          { t.mu.Lock(); t.curRow = clamp1(row, t.termRows); t.mu.Unlock() }
 func (t *OutputTracker) CurRow() int                   { t.mu.Lock(); defer t.mu.Unlock(); return t.curRow }
 func (t *OutputTracker) CurCol() int                   { t.mu.Lock(); defer t.mu.Unlock(); return t.curCol }
@@ -55,6 +56,70 @@ func (t *OutputTracker) eraseLineLocked(r0, s, e int) {
 	if e+1 >= rl { t.rowLen[p] = min(rl, s); return }; for c := s; c <= e; c++ { t.cells[off+c] = ' ' }
 }
 func (t *OutputTracker) ScreenRowString(row1 int) string { t.mu.Lock(); defer t.mu.Unlock(); if row1 < 1 || row1 > t.termRows { return "" }; p := t.physRow(row1 - 1); rl := t.rowLen[p]; if rl == 0 { return "" }; off := p * t.termCols; var sb strings.Builder; sb.Grow(rl); for c := range rl { if r := t.cells[off+c]; r != 0 { sb.WriteRune(r) } }; return strings.TrimRight(sb.String(), " ") }
+func (t *OutputTracker) RowPlainSpan(row1, c1, c2 int) (int, string) {
+	t.mu.Lock(); defer t.mu.Unlock()
+	if row1 < 1 || row1 > t.termRows || t.termCols <= 0 { return 0, "" }
+	c1, c2 = clamp1(c1, t.termCols), clamp1(c2, t.termCols); if c1 > c2 { c1, c2 = c2, c1 }
+	p := t.physRow(row1 - 1); rl := t.rowLen[p]; if rl == 0 { return 0, "" }
+	sc0, ec0 := c1-1, min(rl-1, c2-1); if sc0 >= rl || sc0 > ec0 { return 0, "" }
+	off := p * t.termCols; if sc0 > 0 && t.cells[off+sc0] == 0 { sc0-- }
+	var sb strings.Builder; sb.Grow(ec0 - sc0 + 1)
+	for c := sc0; c <= ec0; c++ { if r := t.cells[off+c]; r != 0 { sb.WriteRune(r) } }
+	return sc0 + 1, sb.String()
+}
+func (t *OutputTracker) ExtractRangeText(r1, c1, r2, c2 int) string {
+	t.mu.Lock(); defer t.mu.Unlock()
+	if t.termRows <= 0 || t.termCols <= 0 { return "" }
+	r1, r2 = clamp1(r1, t.termRows), clamp1(r2, t.termRows)
+	c1, c2 = clamp1(c1, t.termCols), clamp1(c2, t.termCols)
+	if r1 > r2 || (r1 == r2 && c1 > c2) { r1, c1, r2, c2 = r2, c2, r1, c1 }
+	var sb strings.Builder
+	for r := r1; r <= r2; r++ {
+		if r > r1 { sb.WriteByte('\n') }
+		p := t.physRow(r - 1); rl := t.rowLen[p]; if rl == 0 { continue }
+		sc0, ec0 := 0, rl-1
+		if r == r1 { sc0 = c1 - 1 }
+		if r == r2 { ec0 = min(rl-1, c2-1) }
+		if sc0 >= rl || sc0 > ec0 { continue }
+		off := p * t.termCols; if sc0 > 0 && t.cells[off+sc0] == 0 { sc0-- }
+		var rb strings.Builder; rb.Grow(ec0 - sc0 + 1)
+		for c := sc0; c <= ec0; c++ { if rn := t.cells[off+c]; rn != 0 { rb.WriteRune(rn) } }
+		sb.WriteString(strings.TrimRight(rb.String(), " "))
+	}
+	return sb.String()
+}
+func isSelWordRune(r rune) bool {
+	if r <= ' ' { return false }
+	switch r {
+	case '(', ')', '[', ']', '{', '}', '<', '>', '"', '\'', '`', ',', ';', '|', '│', '─', '━', '┌', '┐', '└', '┘', '├', '┤', '┬', '┴', '┼':
+		return false
+	}
+	return true
+}
+func (t *OutputTracker) WordAt(row1, col1 int) (int, int, string) {
+	t.mu.Lock(); defer t.mu.Unlock()
+	if row1 < 1 || row1 > t.termRows || col1 < 1 || col1 > t.termCols { return 0, 0, "" }
+	p := t.physRow(row1 - 1); rl := t.rowLen[p]; c0 := col1 - 1
+	if c0 >= rl { return 0, 0, "" }
+	off := p * t.termCols; if c0 > 0 && t.cells[off+c0] == 0 { c0-- }
+	if !isSelWordRune(t.cells[off+c0]) { return 0, 0, "" }
+	sc, ec := c0, c0
+	for sc > 0 {
+		prev := sc - 1; if t.cells[off+prev] == 0 && prev > 0 { prev-- }
+		if !isSelWordRune(t.cells[off+prev]) { break }
+		sc = prev
+	}
+	if ec+1 < rl && t.cells[off+ec+1] == 0 { ec++ }
+	for ec+1 < rl {
+		nxt := ec + 1
+		if !isSelWordRune(t.cells[off+nxt]) { break }
+		ec = nxt
+		if ec+1 < rl && t.cells[off+ec+1] == 0 { ec++ }
+	}
+	var sb strings.Builder; sb.Grow(ec - sc + 1)
+	for c := sc; c <= ec; c++ { if rn := t.cells[off+c]; rn != 0 { sb.WriteRune(rn) } }
+	return sc + 1, ec + 1, sb.String()
+}
 
 func buildPlainTarget(buf []byte, pl string) (plainTarget, []byte) {
 	tr := strings.TrimSpace(pl); if len(tr) < 4 { return plainTarget{}, buf }

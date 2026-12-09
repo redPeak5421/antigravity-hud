@@ -25,16 +25,18 @@ antigravity-hud doctor [--json]
 - **Sandbox:** `install`/`uninstall` write `~/.gemini/antigravity-cli/settings.json`; `update` hits GitHub (`BypassSandbox: true`). `render`/`hook`/`doctor` are zero-network.
 
 ## Presets, Themes, Language & Config
-- **Presets:** `compact`, `standard` (default), `full`, `zen` (1-click cycles `compact→standard→full` only).
+- **Presets:** `compact`, `standard` (default, includes `[Ultra]`/`[Pro]` plan badge + green quota bar), `full`, `zen` (1-click cycles `compact→standard→full` only).
 - **Themes (8):** `antigravity`, `grok-neon`, `catppuccin`, `tokyo-night`, `nord`, `gruvbox`, `zen-mono`, `light`.
 - **Languages (`language`, drawers/Dashboard/viewer only):** `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `ru`, `fr`, `de`.
+- **Progress Bars & Quota Display:** 13 `display.barStyle` styles (`smooth`, `block`, `shaded`, `parallelogram`, `pill`, `pipe`, `segmented`, `diamond`, `dot`, `star`, `thin`, `braille`, `ascii`), `display.barWidth` (`0..40`), `display.barHeight` (`1..3` multi-row), `display.quotaDisplay` (`summary`, `bar`, `bar-only`, `bar-percent`, `percent`), `display.quotaBarWidth` (`1..40`), `display.quotaBarStyle`, `display.showPlanTier`.
+- **Custom Emojis (`icons.*`, 33 keys) & Free `{variable}` Layouts (`lines`):** Override any emoji (`icons.context`/`brain`, `icons.quota`/`battery`, `icons.project`/`folder`, etc., or `"none"` to hide); set `lines` with `{model_name}`, `{project}`, `{git_branch}`, `{context_bar}`, `{plan}`, `{quota_bar}`, `{quota_gem}`, `{dashboard}`, etc. (`;;` separates rows via CLI; `""` resets). See `docs/CONFIGURATION.md`.
 ```sh
 antigravity-hud preset [compact|standard|full|zen|next|list]
 antigravity-hud theme [name|next|list]
 antigravity-hud config [list|show|get <k>|set <k> <v>|reset|path]
-antigravity-hud action "agy-hud://preset/set/compact"
+antigravity-hud action "agy-hud://open-dir?path=/path/to/dir"
 ```
 
 ## Interactive UI
-- `antigravity-hud wrap`: pure-Go PTY mouse wrapper (`Alt+h` 4-Tab Dashboard, `Alt+i` HD Image Viewer, `[🔍]`/`[×]` pre-send media).
+- `antigravity-hud wrap`: pure-Go PTY mouse wrapper (`Alt+h` 4-Tab Dashboard, `Alt+i` HD Image Viewer, `[🔍]`/`[×]` pre-send media, click `📁` folder pill to open Finder/Explorer/`xdg-open`, drag-select text to auto-copy to clipboard, double-click word copy).
 - Direct: `antigravity-hud dashboard [--tab 1..4]`, `antigravity-hud media view`, `antigravity-hud dock`. Verify with `antigravity-hud doctor`.

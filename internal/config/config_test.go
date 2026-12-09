@@ -22,5 +22,43 @@ func TestConfigMergeSaveKeysAndLanguage(t *testing.T) {
 	if v, ok := GetKey(rl, "lang"); !ok || v != "de" { t.Fatalf("GetKey lang") }
 	bad := core.DefaultConfig(); bad.Language = "klingon"; if Validate(bad).Language != "en" { t.Fatalf("Validate") }
 }
+
+func TestConfigV066IconsLinesBarsAndQuota(t *testing.T) {
+	tmp, app, proj := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, k := range []string{"AGY_HUD_DATA_DIR", "AGY_HUD_CONFIG", "AGY_HUD_PRESET", "AGY_HUD_THEME", "AGY_HUD_LANG", "AGY_HUD_LANGUAGE", "NO_COLOR"} { t.Setenv(k, "") }
+	t.Setenv("PLUGIN_DATA", tmp); t.Setenv("ANTIGRAVITY_APP_DATA_DIR", app)
+
+	_ = os.WriteFile(filepath.Join(tmp, "config.json"), []byte(`{
+		"lines": ["{model_name} | {project}", "{context_bar} | {quota_bar}"],
+		"elementOrder": ["model", "plan", "quota_bar", "context_bar", "cost"],
+		"display": {"barStyle": "slant", "barWidth": 99, "barHeight": 2, "quotaDisplay": "bar", "quotaBarWidth": 10, "quotaBarStyle": "capsule", "showPlanTier": true},
+		"icons": {"context": "🧬", "quota": "⚡", "git": "none"}
+	}`), 0o600)
+
+	cfg := Load(proj)
+	if len(cfg.Lines) != 2 || cfg.Lines[0] != "{model_name} | {project}" { t.Fatalf("lines load: %#v", cfg.Lines) }
+	if cfg.Display.BarStyle != core.BarStyleParallelogram || cfg.Display.BarWidth != 40 || cfg.Display.BarHeight != 2 || cfg.Display.QuotaDisplay != "bar" || cfg.Display.QuotaBarWidth != 10 || cfg.Display.QuotaBarStyle != core.BarStylePill || !cfg.Display.ShowPlanTier {
+		t.Fatalf("display load: %+v", cfg.Display)
+	}
+	if cfg.Icons.Context != "🧬" || cfg.Icons.Quota != "⚡" || cfg.Icons.Git != "none" { t.Fatalf("icons load: %+v", cfg.Icons) }
+	if len(cfg.ElementOrder) < 5 || cfg.ElementOrder[1] != "plan" || cfg.ElementOrder[2] != "quota_bar" { t.Fatalf("elementOrder atomic: %#v", cfg.ElementOrder) }
+
+	c := core.DefaultConfig()
+	for _, bs := range core.BuiltInBarStyles {
+		if err := SetKey(&c, "display.barStyle", string(bs)); err != nil || c.Display.BarStyle != bs { t.Fatalf("barStyle %s: %v", bs, err) }
+	}
+	if SetKey(&c, "icons.brain", "🔮") != nil || c.Icons.Context != "🔮" { t.Fatalf("icons.brain alias: %+v", c.Icons) }
+	if SetKey(&c, "icons.battery", "🔥") != nil || c.Icons.Quota != "🔥" { t.Fatalf("icons.battery alias: %+v", c.Icons) }
+	if SetKey(&c, "icons.folder", "📂") != nil || c.Icons.Project != "📂" { t.Fatalf("icons.folder alias: %+v", c.Icons) }
+	if SetKey(&c, "usageDisplay", "bar-percent") != nil || c.Display.QuotaDisplay != "bar-percent" { t.Fatalf("usageDisplay alias: %+v", c.Display) }
+	if SetKey(&c, "showPlan", "false") != nil || c.Display.ShowPlanTier { t.Fatalf("showPlan alias: %+v", c.Display) }
+	if SetKey(&c, "display.barHeight", "3") != nil || c.Display.BarHeight != 3 { t.Fatalf("barHeight=3") }
+	if SetKey(&c, "display.barHeight", "4") == nil { t.Fatal("expected barHeight=4 rejection") }
+	if SetKey(&c, "display.quotaDisplay", "bogus") == nil { t.Fatal("expected quotaDisplay=bogus rejection") }
+	if SetKey(&c, "lines", "{model_name} | {project} ;; {plan} {quota_bar}") != nil || len(c.Lines) != 2 { t.Fatalf("SetKey lines: %#v", c.Lines) }
+	if v, ok := GetKey(c, "icons.context"); !ok || v != "🔮" { t.Fatalf("GetKey icons.context: %q %v", v, ok) }
+	if v, ok := GetKey(c, "lines"); !ok || v == "" { t.Fatalf("GetKey lines: %q %v", v, ok) }
+	if SetKey(&c, "lines", "") != nil || len(c.Lines) != 0 { t.Fatalf("clear lines: %#v", c.Lines) }
+}
 func BenchmarkLoad(b *testing.B)   { tmp := b.TempDir(); b.Setenv("PLUGIN_DATA", tmp); b.Setenv("ANTIGRAVITY_APP_DATA_DIR", tmp); b.Setenv("AGY_HUD_DATA_DIR", ""); b.Setenv("AGY_HUD_CONFIG", ""); _ = SaveUserConfig(core.DefaultConfig()); b.ResetTimer(); for b.Loop() { _ = Load("") } }
 func BenchmarkGetKey(b *testing.B) { cfg := core.DefaultConfig(); for b.Loop() { _, _ = GetKey(cfg, "display.barStyle") } }

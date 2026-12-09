@@ -30,8 +30,10 @@ type convURIs struct { escC string; u [uCount]string }
 type strRef struct{ s, e int32 }
 type lineRef struct{ s, e int32 }
 type spanRef struct { relX, w int32; id, act, right, tip strRef }
+type barRef struct { relX, w, metaS, metaE int32; id, act, right, tip strRef }
+type placedBar struct { absX, w, metaS, metaE int32; id, act, right, tip strRef }
 type rectRef struct { x, y, w int32; id, act, right, tip strRef }
-type segment struct{ el, prio, row, w, start, end, s0, s1 int32 }
+type segment struct{ el, prio, row, w, start, end, s0, s1, b0, b1 int32 }
 
 var (
 	iconSets = [3]IconSet{
@@ -48,7 +50,7 @@ var (
 		"stage.item.1", "stage.item.2", "stage.item.3", "stage.item.4", "stage.item.5", "stage.item.6", "stage.item.7", "stage.item.8", "stage.item.9", "stage.preview.1", "stage.preview.2", "stage.preview.3", "stage.preview.4", "stage.preview.5", "stage.preview.6", "stage.preview.7", "stage.preview.8", "stage.preview.9", "drawer.tab.quota", "drawer.tab.context", "drawer.tab.media", "drawer.tab.git", "drawer.tab.agents", "drawer.tab.tools", "drawer.tab.checkpoints", "drawer.tab.theme",
 	}
 	escTab [256]uint8; decTab [256]string; palCache [8][4]cachedPal; catCache [8]i18n.Catalog; tabLbls, tabTips [8][8]string; allLangs []i18n.LanguageInfo; lastURIs atomic.Pointer[convURIs]
-	ctxPool = sync.Pool{New: func() any { return &renderCtx{buf: make([]byte, 0, 2048), lineBuf: make([]byte, 0, 3072), meta: make([]byte, 0, 1536), tmp: make([]byte, 0, 1024), spans: make([]spanRef, 0, 32), segs: make([]segment, 0, 20), rects: make([]rectRef, 0, 32), lines: make([]lineRef, 0, 12)} }}
+	ctxPool = sync.Pool{New: func() any { return &renderCtx{buf: make([]byte, 0, 2048), lineBuf: make([]byte, 0, 3072), meta: make([]byte, 0, 1536), tmp: make([]byte, 0, 1024), spans: make([]spanRef, 0, 32), bars: make([]barRef, 0, 8), placedBars: make([]placedBar, 0, 8), segs: make([]segment, 0, 20), rects: make([]rectRef, 0, 32), lines: make([]lineRef, 0, 12)} }}
 )
 
 func init() {
@@ -58,6 +60,15 @@ func init() {
 }
 
 func IconsFor(m core.IconMode) IconSet { return iconSets[iconIdx(m)] }
+func IconsForConfig(cfg core.Config) IconSet { ic := iconSets[iconIdx(cfg.IconMode)]; applyIconOverrides(&ic, &cfg.Icons); return ic }
+func applyIconOverrides(dst *IconSet, ov *core.IconsConfig) {
+	if ov == nil || *ov == (core.IconsConfig{}) { return }
+	set := func(t *string, v string) { if v == "" { return }; if strings.EqualFold(v, "none") { *t = "" } else { *t = v } }
+	set(&dst.Model, ov.Model); set(&dst.Project, ov.Project); set(&dst.Git, ov.Git); set(&dst.Worktree, ov.Worktree); set(&dst.Context, ov.Context); set(&dst.Quota, ov.Quota); set(&dst.Speed, ov.Speed); set(&dst.Cost, ov.Cost); set(&dst.Timer, ov.Timer); set(&dst.Sandbox, ov.Sandbox)
+	set(&dst.ToolRunning, ov.ToolRunning); set(&dst.ToolDone, ov.ToolDone); set(&dst.ToolError, ov.ToolError); set(&dst.Agent, ov.Agent); set(&dst.Swarm, ov.Swarm); set(&dst.StepActive, ov.StepActive); set(&dst.StepDone, ov.StepDone)
+	set(&dst.Media, ov.Media); set(&dst.Clipboard, ov.Clipboard); set(&dst.Screenshot, ov.Screenshot); set(&dst.Checkpoint, ov.Checkpoint); set(&dst.Stash, ov.Stash); set(&dst.Port, ov.Port)
+	set(&dst.Preset, ov.Preset); set(&dst.Theme, ov.Theme); set(&dst.Dashboard, ov.Dashboard); set(&dst.Warning, ov.Warning); set(&dst.CompactBolt, ov.CompactBolt); set(&dst.Ahead, ov.Ahead); set(&dst.Behind, ov.Behind); set(&dst.Reset, ov.Reset); set(&dst.PaceSafe, ov.PaceSafe); set(&dst.PaceFast, ov.PaceFast)
+}
 func iconIdx(m core.IconMode) int      { if m == core.IconModeASCII { return 2 }; if m == core.IconModeNerdFont { return 1 }; return 0 }
 func pick[T any](c bool, a, b T) T     { if c { return a }; return b }
 func b2s(b []byte) string              { return unsafe.String(unsafe.SliceData(b), len(b)) }
@@ -87,9 +98,27 @@ func appBoldWrap(dst []byte, tier theme.ColorTier, seq, s string) []byte { if s 
 
 func appBarSeq(dst []byte, pct float64, cells int, style core.BarStyle, mode core.IconMode, fSeq, dSeq string) []byte {
 	if cells <= 0 { return dst }; pct = max(0.0, min(100.0, pct)); if mode == core.IconModeASCII { style = core.BarStyleASCII }
-	var fb, eb [128]byte; f, e := fb[:0], eb[:0]; rep := func(b []byte, s string, n int) []byte { for range n { b = append(b, s...) }; return b }
+	var fb, eb [256]byte; f, e := fb[:0], eb[:0]; rep := func(b []byte, s string, n int) []byte { for range n { b = append(b, s...) }; return b }
+	discrete := func(fg, eg string) {
+		n := min(cells, int(math.Round(pct/100*float64(cells)))); if pct > 0 && n == 0 { n = 1 }
+		f, e = rep(f, fg, n), rep(e, eg, cells-n)
+	}
 	switch style {
-	case core.BarStyleASCII, core.BarStyleBlock, core.BarStyleDot: n := min(cells, int(math.Round(pct/100*float64(cells)))); if pct > 0 && n == 0 { n = 1 }; f, e = rep(f, pick(style == core.BarStyleBlock, "█", pick(style == core.BarStyleDot, "●", "#")), n), rep(e, pick(style == core.BarStyleBlock, "░", pick(style == core.BarStyleDot, "·", "-")), cells-n)
+	case core.BarStyleASCII: discrete("#", "-")
+	case core.BarStyleBlock: discrete("█", "░")
+	case core.BarStyleDot: discrete("●", "·")
+	case core.BarStyleParallelogram: discrete("▰", "▱")
+	case core.BarStylePill: discrete("━", "─")
+	case core.BarStylePipe: discrete("┃", "┆")
+	case core.BarStyleSegmented: discrete("▪", "▫")
+	case core.BarStyleDiamond: discrete("◆", "◇")
+	case core.BarStyleStar: discrete("✦", "·")
+	case core.BarStyleThin: discrete("▄", "─")
+	case core.BarStyleShaded:
+		tot := min(cells*3, int(math.Round(pct/100*float64(cells*3)))); if pct > 0 && tot == 0 { tot = 1 }
+		full, rem, emp := tot/3, tot%3, cells-tot/3; f = rep(f, "█", full)
+		if rem == 2 && emp > 0 { f = append(f, "▓"...); emp-- } else if rem == 1 && emp > 0 { f = append(f, "▒"...); emp-- }
+		e = rep(e, "░", emp)
 	case core.BarStyleBraille: e8 := int(math.Round(pct / 100 * float64(cells*7))); if pct > 0 && e8 == 0 { e8 = 1 }; for i := range cells { if r := e8 - i*7; r >= 7 { f = append(f, "⣿"...) } else if r > 0 { f = append(f, brailleLv[r]...) } else { e = append(e, "⣀"...) } }
 	default: tot := min(cells*8, int(math.Round(pct/100*float64(cells*8)))); if pct > 0 && tot == 0 { tot = 1 }; full, rem, emp := tot/8, tot%8, cells-tot/8; f = rep(f, "█", full); if rem > 0 && emp > 0 { f = append(f, smoothSub[rem]...); emp-- }; e = rep(e, "░", emp)
 	}; return appSeqWrap(appSeqWrap(dst, fSeq, b2s(f)), dSeq, b2s(e))
@@ -164,16 +193,17 @@ func analyzeQuotaInto(qa *QuotaAnalysis, wBuf *[4]QuotaWindow, gBuf *[2]QuotaGro
 }
 
 type renderCtx struct {
-	snap *core.HudSnapshot; cfg *core.Config; cfgBuf core.Config; cp *cachedPal; cpBuf cachedPal; ic *IconSet; cu *convURIs
+	snap *core.HudSnapshot; cfg *core.Config; cfgBuf core.Config; cp *cachedPal; cpBuf cachedPal; ic *IconSet; icBuf IconSet; cu *convURIs
 	preset core.Preset; stage, eff, icIdx int; escC, hov string; oscOK bool; now time.Time
-	buf, lineBuf, meta, tmp []byte; spans []spanRef; segs []segment; rects []rectRef; lines []lineRef
-	rows [3][16]segment; seg0, sp0, segW int; sb1, sb2 [512]byte; sb3, lkBuf [256]byte; qa QuotaAnalysis; qwBuf [4]QuotaWindow; qgBuf [2]QuotaGroup; qcBuf int64
+	buf, lineBuf, meta, tmp []byte; spans []spanRef; bars []barRef; placedBars []placedBar; segs []segment; rects []rectRef; lines []lineRef
+	rows [3][16]segment; seg0, sp0, bar0, segW int; sb1, sb2 [512]byte; sb3, lkBuf [256]byte; qa QuotaAnalysis; qwBuf [4]QuotaWindow; qgBuf [2]QuotaGroup; qcBuf int64; qaReady bool
 }
 
 func (rc *renderCtx) refView(r strRef) string { if r.s >= 0 && r.e > r.s { return b2s(rc.meta[r.s:r.e]) }; if r.e == -1 { return rc.cu.u[-r.s-1] }; if r.e == -2 { return litTab[-r.s-1] }; return "" }
 func (rc *renderCtx) initConfig(snap *core.HudSnapshot) {
-	c := &snap.Config; empty := c.Preset == "" && len(c.ElementOrder) == 0 && !c.Display.ShowModel && c.Theme == ""
-	valid := !empty && (c.Preset == core.PresetZen || c.Preset == core.PresetCompact || c.Preset == core.PresetStandard || c.Preset == core.PresetFull) && (c.LineLayout == core.LineLayoutExpanded || c.LineLayout == core.LineLayoutCompact) && (c.LineWrap == core.LineWrapFold || c.LineWrap == core.LineWrapShed || c.LineWrap == core.LineWrapHybrid) && (c.IconMode == core.IconModeUnicode || c.IconMode == core.IconModeNerdFont || c.IconMode == core.IconModeASCII) && (c.Display.BarStyle == core.BarStyleSmooth || c.Display.BarStyle == core.BarStyleBlock || c.Display.BarStyle == core.BarStyleDot || c.Display.BarStyle == core.BarStyleBraille || c.Display.BarStyle == core.BarStyleASCII) && (c.Display.ModelFormat == "full" || c.Display.ModelFormat == "compact" || c.Display.ModelFormat == "short") && (c.Display.ContextValue == "percent" || c.Display.ContextValue == "tokens" || c.Display.ContextValue == "remaining" || c.Display.ContextValue == "both") && c.Separator != "" && c.PathLevels >= 0 && c.PathLevels <= 6 && c.Display.BarWidth >= 0 && c.Display.BarWidth <= 30 && themeIdx(c.Theme) >= 0 && langIdx(c.Language) >= 0 && len(c.ElementOrder) > 0 && c.Thresholds.ContextWarning > 0 && c.Thresholds.ContextWarning <= c.Thresholds.ContextCompactSoon && c.Thresholds.ContextCompactSoon <= c.Thresholds.ContextCritical && c.Thresholds.ContextCritical <= 100 && c.Thresholds.QuotaLowCritical > 0 && c.Thresholds.QuotaLowCritical <= c.Thresholds.QuotaLowWarning && c.Thresholds.QuotaLowWarning < 100 && c.Thresholds.CostMinUSD >= 0
+	c := &snap.Config; empty := c.Preset == "" && len(c.ElementOrder) == 0 && len(c.Lines) == 0 && !c.Display.ShowModel && c.Theme == ""
+	qdOK := c.Display.QuotaDisplay == "summary" || c.Display.QuotaDisplay == "bar" || c.Display.QuotaDisplay == "bar-only" || c.Display.QuotaDisplay == "bar-percent" || c.Display.QuotaDisplay == "percent"
+	valid := !empty && (c.Preset == core.PresetZen || c.Preset == core.PresetCompact || c.Preset == core.PresetStandard || c.Preset == core.PresetFull) && (c.LineLayout == core.LineLayoutExpanded || c.LineLayout == core.LineLayoutCompact) && (c.LineWrap == core.LineWrapFold || c.LineWrap == core.LineWrapShed || c.LineWrap == core.LineWrapHybrid) && (c.IconMode == core.IconModeUnicode || c.IconMode == core.IconModeNerdFont || c.IconMode == core.IconModeASCII) && core.IsValidBarStyle(c.Display.BarStyle) && (c.Display.QuotaBarStyle == "" || core.IsValidBarStyle(c.Display.QuotaBarStyle)) && qdOK && (c.Display.ModelFormat == "full" || c.Display.ModelFormat == "compact" || c.Display.ModelFormat == "short") && (c.Display.ContextValue == "percent" || c.Display.ContextValue == "tokens" || c.Display.ContextValue == "remaining" || c.Display.ContextValue == "both") && c.Separator != "" && c.PathLevels >= 0 && c.PathLevels <= 6 && c.Display.BarWidth >= 0 && c.Display.BarWidth <= 40 && c.Display.BarHeight >= 1 && c.Display.BarHeight <= 3 && c.Display.QuotaBarWidth >= 1 && c.Display.QuotaBarWidth <= 40 && themeIdx(c.Theme) >= 0 && langIdx(c.Language) >= 0 && len(c.ElementOrder) > 0 && c.Thresholds.ContextWarning > 0 && c.Thresholds.ContextWarning <= c.Thresholds.ContextCompactSoon && c.Thresholds.ContextCompactSoon <= c.Thresholds.ContextCritical && c.Thresholds.ContextCritical <= 100 && c.Thresholds.QuotaLowCritical > 0 && c.Thresholds.QuotaLowCritical <= c.Thresholds.QuotaLowWarning && c.Thresholds.QuotaLowWarning < 100 && c.Thresholds.CostMinUSD >= 0
 	if valid && strings.TrimSpace(string(snap.UI.ActivePreset)) == "" && strings.TrimSpace(snap.UI.ActiveTheme) == "" && !((c.OSC8Actions || c.OSC8Links) && (snap.UI.DockActive || os.Getenv("AGY_HUD_DOCK_ACTIVE") == "1" || os.Getenv("AGY_HUD_PTY_ACTIVE") == "1")) { rc.cfg = c; return }
 	if empty { rc.cfgBuf = core.DefaultConfig() } else { rc.cfgBuf = config.Validate(*c) }; if p := strings.TrimSpace(string(snap.UI.ActivePreset)); p != "" { rc.cfgBuf = core.ApplyPreset(rc.cfgBuf, core.NormalizePreset(p)) }; if t := strings.TrimSpace(snap.UI.ActiveTheme); t != "" { rc.cfgBuf.Theme = theme.NormalizeThemeName(t) }; if (rc.cfgBuf.OSC8Actions || rc.cfgBuf.OSC8Links) && (snap.UI.DockActive || os.Getenv("AGY_HUD_DOCK_ACTIVE") == "1" || os.Getenv("AGY_HUD_PTY_ACTIVE") == "1") { rc.cfgBuf.OSC8Actions, rc.cfgBuf.OSC8Links = false, false }; rc.cfg = &rc.cfgBuf
 }
@@ -183,10 +213,11 @@ func appEsc(dst []byte, s string, isQuery bool) []byte { lim, m := uint8(1), 0; 
 func escFast(s string) string { for i := 0; i < len(s); i++ { if escTab[s[i]] != 0 { return url.QueryEscape(s) } }; return s }
 func acquireCtx(snap *core.HudSnapshot, effW int) *renderCtx {
 	rc := ctxPool.Get().(*renderCtx); rc.snap = snap; rc.initConfig(snap); tier := detectTierFast(); if rc.cfg.Colors == (core.ColorsConfig{}) { idx := themeIdx(rc.cfg.Theme); if idx < 0 { idx = max(0, themeIdx(theme.NormalizeThemeName(rc.cfg.Theme))) }; rc.cp = &palCache[idx][tier] } else { rc.cpBuf = buildCachedPal(theme.ResolveWithTier(rc.cfg.Theme, rc.cfg.Colors, tier)); rc.cp = &rc.cpBuf }
-	rc.icIdx = iconIdx(rc.cfg.IconMode); rc.ic = &iconSets[rc.icIdx]; cid := strings.TrimSpace(snap.ConversationID); if cid == "" && snap.Status != nil { cid = snap.Status.EffectiveSessionID() }; if cid == "" { cid = strings.TrimSpace(snap.SessionID) }
+	rc.icIdx = iconIdx(rc.cfg.IconMode); if rc.cfg.Icons == (core.IconsConfig{}) { rc.ic = &iconSets[rc.icIdx] } else { rc.icBuf = iconSets[rc.icIdx]; applyIconOverrides(&rc.icBuf, &rc.cfg.Icons); rc.ic = &rc.icBuf }
+	cid := strings.TrimSpace(snap.ConversationID); if cid == "" && snap.Status != nil { cid = snap.Status.EffectiveSessionID() }; if cid == "" { cid = strings.TrimSpace(snap.SessionID) }
 	now := snap.GeneratedAt; if now.IsZero() { now = time.Now() }; rc.preset, rc.stage, rc.eff, rc.escC = rc.cfg.Preset, pick(effW >= 120, 0, pick(effW >= 85, 1, pick(effW >= 55, 2, 3))), effW, escFast(cid)
-	rc.cu, rc.hov, rc.oscOK, rc.now = getConvURIs(rc.escC), strings.TrimSpace(snap.UI.HoveredID), (rc.cfg.OSC8Actions || rc.cfg.OSC8Links) && theme.SupportsOSC8(), now
-	rc.buf, rc.lineBuf, rc.meta, rc.tmp, rc.spans, rc.segs, rc.rects, rc.lines = rc.buf[:0], rc.lineBuf[:0], rc.meta[:0], rc.tmp[:0], rc.spans[:0], rc.segs[:0], rc.rects[:0], rc.lines[:0]; return rc
+	rc.cu, rc.hov, rc.oscOK, rc.now, rc.qaReady = getConvURIs(rc.escC), strings.TrimSpace(snap.UI.HoveredID), (rc.cfg.OSC8Actions || rc.cfg.OSC8Links) && theme.SupportsOSC8(), now, false
+	rc.buf, rc.lineBuf, rc.meta, rc.tmp, rc.spans, rc.bars, rc.placedBars, rc.segs, rc.rects, rc.lines = rc.buf[:0], rc.lineBuf[:0], rc.meta[:0], rc.tmp[:0], rc.spans[:0], rc.bars[:0], rc.placedBars[:0], rc.segs[:0], rc.rects[:0], rc.lines[:0]; return rc
 }
 func (rc *renderCtx) release()                             { rc.snap, rc.cfg, rc.cp, rc.ic, rc.cu, rc.qa.Groups = nil, nil, nil, nil, nil, nil; ctxPool.Put(rc) }
 func (rc *renderCtx) put(ss ...string) strRef              { s := int32(len(rc.meta)); for _, x := range ss { rc.meta = append(rc.meta, x...) }; return strRef{s, int32(len(rc.meta))} }
@@ -195,13 +226,22 @@ func (rc *renderCtx) putActEsc(p, v string, q bool) strRef { s := int32(len(rc.m
 func (rc *renderCtx) putCopy(text string) strRef           { s := int32(len(rc.meta)); rc.meta = append(rc.meta, "agy-hud://copy?"...); if rc.escC != "" { rc.meta = append(append(append(rc.meta, "s="...), rc.escC...), '&') }; rc.meta = appEsc(append(rc.meta, "text="...), text, true); return strRef{s, int32(len(rc.meta))} }
 func (rc *renderCtx) ctxCol(pct float64) int               { th := rc.cfg.Thresholds; if pct >= pick(th.ContextCritical > 0, th.ContextCritical, 90.0) { return cCrit }; if pct >= pick(th.ContextCompactSoon > 0, th.ContextCompactSoon, 80.0) { return cCompSoon }; return pick(pct >= pick(th.ContextWarning > 0, th.ContextWarning, 60.0), cWarn, cOK) }
 func (rc *renderCtx) quotaCol(pct float64) int             { th := rc.cfg.Thresholds; if pct <= pick(th.QuotaLowCritical > 0, th.QuotaLowCritical, 10.0) { return cCrit }; return pick(pct <= pick(th.QuotaLowWarning > 0, th.QuotaLowWarning, 30.0), cWarn, cOK) }
-func (rc *renderCtx) begin()                               { rc.seg0, rc.sp0, rc.segW = len(rc.buf), len(rc.spans), 0 }
+func (rc *renderCtx) begin()                               { rc.seg0, rc.sp0, rc.bar0, rc.segW = len(rc.buf), len(rc.spans), len(rc.bars), 0 }
 func (rc *renderCtx) sp()                                  { rc.buf = append(rc.buf, ' '); rc.segW++ }
 func (rc *renderCtx) spIf()                                { if rc.segW > 0 { rc.sp() } }
 func (rc *renderCtx) fg(ci int, s string)                  { rc.buf = appSeqWrap(rc.buf, rc.cp.seq[ci], s); rc.segW += visW(s) }
 func (rc *renderCtx) dm(s string)                          { rc.buf = appSeqWrap(rc.buf, rc.cp.dim, s); rc.segW += visW(s) }
 func (rc *renderCtx) bd(ci int, s string)                  { rc.buf = appBoldWrap(rc.buf, rc.cp.p.Tier, rc.cp.seq[ci], s); rc.segW += visW(s) }
-func (rc *renderCtx) endSeg(el, prio, row int32)           { if rc.segW > 0 { rc.segs = append(rc.segs, segment{el, prio, row, int32(rc.segW), int32(rc.seg0), int32(len(rc.buf)), int32(rc.sp0), int32(len(rc.spans))}) } }
+func (rc *renderCtx) emitBar(pct float64, cells int, style core.BarStyle, fSeq, dSeq string, id, act, right, tip strRef) {
+	if cells <= 0 { return }
+	bs := len(rc.buf); rc.buf = appBarSeq(rc.buf, pct, cells, style, rc.cfg.IconMode, fSeq, dSeq)
+	if rc.cfg.Display.BarHeight > 1 {
+		ms := int32(len(rc.meta)); rc.meta = append(rc.meta, rc.buf[bs:]...)
+		rc.bars = append(rc.bars, barRef{int32(rc.segW), int32(cells), ms, int32(len(rc.meta)), id, act, right, tip})
+	}
+	rc.segW += cells
+}
+func (rc *renderCtx) endSeg(el, prio, row int32)           { if rc.segW > 0 { rc.segs = append(rc.segs, segment{el, prio, row, int32(rc.segW), int32(rc.seg0), int32(len(rc.buf)), int32(rc.sp0), int32(len(rc.spans)), int32(rc.bar0), int32(len(rc.bars))}) } }
 func (rc *renderCtx) addHit(id strRef, styled string, w int, act, right, tip strRef) { if styled == "" || w <= 0 { return }; if rc.hov != "" && rc.refView(id) == rc.hov && rc.cp.p.Tier != theme.TierNone { styled = term.UnderlineCellSpan(styled, 0, w) }; if rc.oscOK && act.nonEmpty() { styled = theme.WrapOSC8(rc.refView(id), rc.refView(act), styled, *rc.cfg) }; if id.nonEmpty() && (act.nonEmpty() || right.nonEmpty()) { rc.spans = append(rc.spans, spanRef{int32(rc.segW), int32(w), id, act, right, tip}) }; rc.buf = append(rc.buf, styled...); rc.segW += w }
 func (rc *renderCtx) pill(id strRef, plain string, ci int, act, right, tip strRef) { w := visW(plain); if w <= 0 { return }; if !rc.cp.p.UsePillTint && !rc.oscOK && (rc.hov == "" || rc.refView(id) != rc.hov) { if id.nonEmpty() && (act.nonEmpty() || right.nonEmpty()) { rc.spans = append(rc.spans, spanRef{int32(rc.segW), int32(w), id, act, right, tip}) }; rc.buf = appSeqWrap(rc.buf, rc.cp.seq[ci], plain); rc.segW += w; return }; rc.addHit(id, rc.cp.p.Pill(rc.cp.specOf(ci), plain, false), w, act, right, tip) }
 func (rc *renderCtx) btn(id strRef, lbl string, ci int, act, right, tip strRef) { w := 2 + visW(lbl); if !rc.cp.p.UsePillTint && !rc.oscOK && (rc.hov == "" || rc.refView(id) != rc.hov) { if id.nonEmpty() && (act.nonEmpty() || right.nonEmpty()) { rc.spans = append(rc.spans, spanRef{int32(rc.segW), int32(w), id, act, right, tip}) }; rc.buf = appSeqWrap(appSeqWrap(appSeqWrap(rc.buf, rc.cp.dim, "["), rc.cp.seq[ci], lbl), rc.cp.dim, "]"); rc.segW += w; return }; var s string; if rc.cp.p.UsePillTint { s = rc.cp.p.Pill(rc.cp.specOf(ci), "["+lbl+"]", false) } else { s = string(appSeqWrap(appSeqWrap(appSeqWrap(rc.tmp[:0], rc.cp.dim, "["), rc.cp.seq[ci], lbl), rc.cp.dim, "]")) }; rc.addHit(id, s, w, act, right, tip) }
@@ -219,11 +259,17 @@ func (rc *renderCtx) materialize() core.RenderOutput {
 func (rc *renderCtx) rowFor(el int32) int32 { if rc.cfg.LineLayout == core.LineLayoutCompact || rc.preset == core.PresetZen || rc.preset == core.PresetCompact { return pick(el == elMedia, int32(1), 0) }; if rc.preset == core.PresetFull { switch el { case elModel, elProject, elGit, elEnv, elControls: return 0; case elContext, elSpeed, elQuota: return 1 }; return 2 }; switch el { case elModel, elProject, elGit, elContext: return 0; case elMedia: return 2 }; return 1 }
 
 func Render(snap *core.HudSnapshot) core.RenderOutput {
-	if snap == nil { snap = &core.HudSnapshot{Config: core.DefaultConfig()} }; effW := resolveWidth(snap); rc := acquireCtx(snap, effW); defer rc.release(); rc.buildAll()
-	if len(rc.segs) == 0 { fb := width.Truncate(rc.cp.p.FG(rc.cp.p.Model, rc.ic.Model+" Antigravity HUD"), effW, "…"); return core.RenderOutput{Lines: []string{fb}, Text: fb, Width: effW} }
-	var rLen [3]int; for i := range rc.segs { r := max(0, min(2, int(rc.segs[i].row))); if rLen[r] < 16 { rc.rows[r][rLen[r]] = rc.segs[i]; rLen[r]++ } }
+	if snap == nil { snap = &core.HudSnapshot{Config: core.DefaultConfig()} }; effW := resolveWidth(snap); rc := acquireCtx(snap, effW); defer rc.release()
 	rawSep := rc.cfg.Separator; if rc.cfg.IconMode == core.IconModeASCII && strings.Contains(rawSep, "│") { rawSep = strings.ReplaceAll(rawSep, "│", "|") }; if rc.stage == 3 { rawSep = pick(rc.cfg.IconMode == core.IconModeASCII, " | ", " · ") } else if rc.stage == 2 && visW(rawSep) > 3 { rawSep = pick(rc.cfg.IconMode == core.IconModeASCII, " | ", " │ ") }
-	sepB, sepW := appSeqWrap(rc.sb1[:0], rc.cp.dim, rawSep), visW(rawSep)
+	var sepArr [64]byte; sepB, sepW := appSeqWrap(sepArr[:0], rc.cp.dim, rawSep), visW(rawSep)
+	if len(rc.cfg.Lines) > 0 {
+		rc.renderCustomLines(sepB, sepW)
+		if len(rc.lines) == 0 { fb := width.Truncate(rc.cp.p.FG(rc.cp.p.Model, strings.TrimSpace(rc.ic.Model+" Antigravity HUD")), effW, "…"); return core.RenderOutput{Lines: []string{fb}, Text: fb, Width: effW} }
+		return rc.materialize()
+	}
+	rc.buildAll()
+	if len(rc.segs) == 0 { fb := width.Truncate(rc.cp.p.FG(rc.cp.p.Model, strings.TrimSpace(rc.ic.Model+" Antigravity HUD")), effW, "…"); return core.RenderOutput{Lines: []string{fb}, Text: fb, Width: effW} }
+	var rLen [3]int; for i := range rc.segs { r := max(0, min(2, int(rc.segs[i].row))); if rLen[r] < 16 { rc.rows[r][rLen[r]] = rc.segs[i]; rLen[r]++ } }
 	for rIdx := range 3 { if rLen[rIdx] == 0 { continue }; lock := rc.cfg.LineWrap != core.LineWrapFold && (((rc.cfg.LineLayout == core.LineLayoutCompact || rc.preset == core.PresetZen || rc.preset == core.PresetCompact) && rIdx == 0 && effW >= 55) || (rc.preset == core.PresetStandard && rc.cfg.LineLayout == core.LineLayoutExpanded && rIdx <= 1 && effW >= 70)); rc.layoutRow(rc.rows[rIdx][:rLen[rIdx]], sepB, sepW, lock) }
 	return rc.materialize()
 }
@@ -232,20 +278,47 @@ func shedRow(segs []segment, effW, sepW int, minP int32) []segment { if len(segs
 func (rc *renderCtx) layoutRow(segs []segment, sepB []byte, sepW int, lock bool) {
 	if lock || rc.cfg.LineWrap == core.LineWrapShed { segs = shedRow(segs, rc.eff, sepW, 1) } else if rc.cfg.LineWrap == core.LineWrapHybrid && rc.stage >= 2 { segs = shedRow(segs, rc.eff, sepW, pick(rc.stage == 3, int32(2), pick(rc.eff < 70, int32(3), 4))) }
 	allowFold, maxL, base, curX, l0 := !lock && (rc.cfg.LineWrap == core.LineWrapFold || rc.cfg.LineWrap == core.LineWrapHybrid), pick(lock, 1, pick(rc.cfg.LineWrap == core.LineWrapHybrid && rc.stage == 3, 3, 6)), len(rc.lines), 0, len(rc.lineBuf)
-	startL := func() { if len(rc.lines) > 0 { rc.lineBuf = append(rc.lineBuf, '\n') }; l0 = len(rc.lineBuf) }; flush := func() { if curX > rc.eff { tr := width.Truncate(b2s(rc.lineBuf[l0:]), rc.eff, "…"); rc.lineBuf = append(rc.lineBuf[:l0], tr...) }; rc.lines = append(rc.lines, lineRef{int32(l0), int32(len(rc.lineBuf))}); curX = 0 }
-	writeTr := func(seg segment, avail int) { tr := width.Truncate(b2s(rc.buf[seg.start:seg.end]), avail, "…"); vw := width.VisibleWidth(tr); rc.addClamped(rc.spans[seg.s0:seg.s1], curX, len(rc.lines), vw-pick(vw < int(seg.w) && vw > 0, 1, 0), rc.eff); rc.lineBuf = append(rc.lineBuf, tr...); curX += vw }; startL()
-	for _, seg := range segs { sw := int(seg.w); if curX > 0 && curX+sw+sepW > rc.eff { if allowFold && len(rc.lines)-base+1 < maxL { flush(); startL() } else { if rem := rc.eff - curX - sepW; rem >= 8 { rc.lineBuf = append(rc.lineBuf, sepB...); curX += sepW; writeTr(seg, rem) }; break } }; if curX > 0 { rc.lineBuf = append(rc.lineBuf, sepB...); curX += sepW }; if sw <= rc.eff-curX { rc.addClamped(rc.spans[seg.s0:seg.s1], curX, len(rc.lines), sw, rc.eff); rc.lineBuf = append(rc.lineBuf, rc.buf[seg.start:seg.end]...); curX += sw } else { writeTr(seg, rc.eff-curX) } }
+	addBars := func(bs []barRef, bx, limW int) {
+		if rc.cfg.Display.BarHeight <= 1 || len(bs) == 0 { return }
+		for _, b := range bs {
+			if int(b.relX) < limW && int(b.relX)+int(b.w) <= limW && bx+int(b.relX)+int(b.w) <= rc.eff {
+				rc.placedBars = append(rc.placedBars, placedBar{int32(bx) + b.relX, b.w, b.metaS, b.metaE, b.id, b.act, b.right, b.tip})
+			}
+		}
+	}
+	startL := func() { if len(rc.lines) > 0 { rc.lineBuf = append(rc.lineBuf, '\n') }; l0 = len(rc.lineBuf); rc.placedBars = rc.placedBars[:0] }
+	flush := func() {
+		if curX > rc.eff { tr := width.Truncate(b2s(rc.lineBuf[l0:]), rc.eff, "…"); rc.lineBuf = append(rc.lineBuf[:l0], tr...) }
+		rc.lines = append(rc.lines, lineRef{int32(l0), int32(len(rc.lineBuf))}); curX = 0
+		if rc.cfg.Display.BarHeight > 1 && len(rc.placedBars) > 0 {
+			for h := 1; h < rc.cfg.Display.BarHeight; h++ {
+				rc.lineBuf = append(rc.lineBuf, '\n'); cl0, cy, cx := len(rc.lineBuf), len(rc.lines), 0
+				for _, pb := range rc.placedBars {
+					ax, pw := int(pb.absX), int(pb.w)
+					if ax < cx || ax+pw > rc.eff { continue }
+					if ax > cx { rc.lineBuf = appRep(rc.lineBuf, repSpc, 1, ax-cx) }
+					rc.lineBuf = append(rc.lineBuf, rc.meta[pb.metaS:pb.metaE]...)
+					if pb.id.nonEmpty() && (pb.act.nonEmpty() || pb.right.nonEmpty()) { rc.rects = append(rc.rects, rectRef{pb.absX, int32(cy), pb.w, pb.id, pb.act, pb.right, pb.tip}) }
+					cx = ax + pw
+				}
+				rc.lines = append(rc.lines, lineRef{int32(cl0), int32(len(rc.lineBuf))})
+			}
+			rc.placedBars = rc.placedBars[:0]
+		}
+	}
+	writeTr := func(seg segment, avail int) { tr := width.Truncate(b2s(rc.buf[seg.start:seg.end]), avail, "…"); vw := width.VisibleWidth(tr); lim := vw - pick(vw < int(seg.w) && vw > 0, 1, 0); rc.addClamped(rc.spans[seg.s0:seg.s1], curX, len(rc.lines), lim, rc.eff); addBars(rc.bars[seg.b0:seg.b1], curX, lim); rc.lineBuf = append(rc.lineBuf, tr...); curX += vw }; startL()
+	for _, seg := range segs { sw := int(seg.w); if curX > 0 && curX+sw+sepW > rc.eff { if allowFold && len(rc.lines)-base+1 < maxL { flush(); startL() } else { if rem := rc.eff - curX - sepW; rem >= 8 { rc.lineBuf = append(rc.lineBuf, sepB...); curX += sepW; writeTr(seg, rem) }; break } }; if curX > 0 { rc.lineBuf = append(rc.lineBuf, sepB...); curX += sepW }; if sw <= rc.eff-curX { rc.addClamped(rc.spans[seg.s0:seg.s1], curX, len(rc.lines), sw, rc.eff); addBars(rc.bars[seg.b0:seg.b1], curX, sw); rc.lineBuf = append(rc.lineBuf, rc.buf[seg.start:seg.end]...); curX += sw } else { writeTr(seg, rc.eff-curX) } }
 	if curX > 0 || len(rc.lines) == base { flush() }
 }
 func (rc *renderCtx) buildAll() {
-	var seen uint16; run := func(el string) { var bit uint16; switch el { case core.ElementModel: bit = 1; case core.ElementProject: bit = 2; case core.ElementGit: bit = 4; case core.ElementContext: bit = 8; case core.ElementQuota, "usage": bit = 16; case core.ElementSpeed: bit = 32; case core.ElementEnvironment: bit = 64; case core.ElementTools: bit = 128; case core.ElementAgents: bit = 256; case core.ElementTodos: bit = 512; case core.ElementMedia: bit = 1024; case core.ElementStash: bit = 2048; case core.ElementPorts: bit = 4096; case core.ElementControls: bit = 8192; default: return }; if seen&bit != 0 { return }; seen |= bit; switch bit { case 1: rc.wModel(); case 2: rc.wProject(); case 4: rc.wGit(); case 8: rc.wContext(); case 16: rc.wQuota(); case 32: rc.wSpeed(); case 64: rc.wEnv(); case 128: rc.wTools(); case 256: rc.wAgents(); case 512: rc.wTodos(); case 1024: rc.wMedia(); case 2048: rc.wStash(); case 4096: rc.wPorts(); case 8192: rc.wControls() } }
+	var seen uint16; run := func(el string) { var bit uint16; switch el { case core.ElementModel: bit = 1; case core.ElementProject: bit = 2; case core.ElementGit: bit = 4; case core.ElementContext: bit = 8; case core.ElementQuota, "usage": bit = 16; case core.ElementSpeed: bit = 32; case core.ElementEnvironment: bit = 64; case core.ElementTools: bit = 128; case core.ElementAgents: bit = 256; case core.ElementTodos: bit = 512; case core.ElementMedia: bit = 1024; case core.ElementStash: bit = 2048; case core.ElementPorts: bit = 4096; case core.ElementControls: bit = 8192; default: rc.emitVarAsElement(el); return }; if seen&bit != 0 { return }; seen |= bit; switch bit { case 1: rc.wModel(); case 2: rc.wProject(); case 4: rc.wGit(); case 8: rc.wContext(); case 16: rc.wQuota(); case 32: rc.wSpeed(); case 64: rc.wEnv(); case 128: rc.wTools(); case 256: rc.wAgents(); case 512: rc.wTodos(); case 1024: rc.wMedia(); case 2048: rc.wStash(); case 4096: rc.wPorts(); case 8192: rc.wControls() } }
 	for _, el := range rc.cfg.ElementOrder { run(el) }; run(core.ElementMedia); run(core.ElementControls)
 }
 
 func (rc *renderCtx) fmtModel(name, mode string) string { c := name; if idx := strings.Index(c, " ("); idx > 0 && strings.HasSuffix(c, ")") { switch b2s(lowerTo(rc.sb2[:0], c[idx+2:len(c)-1])) { case "low", "medium", "med", "high", "xhigh", "max", "thinking": c = strings.TrimSpace(c[:idx]) } }; if mode == "full" { return c }; if mode != "short" { return truncTo(rc.sb3[:0], strings.TrimPrefix(c, "Google "), 18) }; low := b2s(lowerTo(rc.sb2[:0], c)); for _, k := range [7][2]string{{"carbon", "Carbon"}, {"pro", "Pro"}, {"flash", "Flash"}, {"ultra", "Ultra"}, {"opus", "Opus"}, {"sonnet", "Sonnet"}, {"haiku", "Haiku"}} { if strings.Contains(low, k[0]) { return k[1] } }; if f := strings.Fields(c); len(f) > 0 { return truncTo(rc.sb3[:0], f[len(f)-1], 10) }; return truncTo(rc.sb3[:0], c, 10) }
 func (rc *renderCtx) wModel() {
 	if !rc.cfg.Display.ShowModel { return }; raw, id, eff := "Antigravity", "antigravity", ""; if rc.snap.Status != nil && rc.snap.Status.Model != nil { m := rc.snap.Status.Model; if n := strings.TrimSpace(m.DisplayName); n != "" { raw = n } else if i := strings.TrimSpace(m.ID); i != "" { raw = i }; if i := strings.TrimSpace(m.ID); i != "" { id = i }; eff = strings.TrimSpace(m.Effort) }
-	mode := pick(rc.stage >= 2, "short", pick(rc.stage == 1 && rc.cfg.Display.ModelFormat == "full", "compact", rc.cfg.Display.ModelFormat)); b := append(append(append(rc.sb1[:0], pick(rc.snap.Status != nil && rc.snap.Status.IsActiveTurn(), rc.ic.ToolRunning, rc.ic.Model)...), ' '), rc.fmtModel(raw, mode)...)
+	mode := pick(rc.stage >= 2, "short", pick(rc.stage == 1 && rc.cfg.Display.ModelFormat == "full", "compact", rc.cfg.Display.ModelFormat)); mIc := pick(rc.snap.Status != nil && rc.snap.Status.IsActiveTurn(), rc.ic.ToolRunning, rc.ic.Model); b := rc.sb1[:0]; if mIc != "" { b = append(append(b, mIc...), ' ') }; b = append(b, rc.fmtModel(raw, mode)...)
 	if rc.cfg.Display.ShowEffort && eff != "" { var e string; sh := mode == "short"; switch b2s(lowerTo(rc.sb2[:0], eff)) { case "low": e = pick(sh, "L", "Low"); case "medium", "med": e = pick(sh, "M", "Med"); case "high": e = pick(sh, "H", "High"); case "xhigh": e = pick(sh, "XH", "XHigh"); case "max": e = "Max"; default: if sh { e = width.FirstGrapheme(eff) } else { e = eff } }; if mode == "full" { b = append(append(append(b, " ["...), e...), ']') } else { b = append(append(b, "·"...), e...) } }
 	if rc.cfg.Display.ShowProvider && mode == "full" && rc.snap.Status != nil && rc.snap.Status.Product != "" { if p := strings.TrimSpace(rc.snap.Status.Product); !strings.EqualFold(p, "antigravity") { b = append(append(append(b, " ("...), p...), ')') } }
 	rc.begin(); rc.pill(lRef(lPillModel), b2s(b), cModel, uRef(uDrTheme), rc.putCopy(id), rc.put("Model: ", raw, " (", id, ")"))
@@ -264,7 +337,7 @@ func (rc *renderCtx) wProject() {
 	if !rc.cfg.Display.ShowProject { return }; var cwd, proj string; if rc.snap.Status != nil { cwd, proj = rc.snap.Status.EffectiveCurrentDir(), rc.snap.Status.EffectiveProjectDir() }; if cwd == "" && proj == "" { cwd, proj = rc.snap.Git.RepoRoot, rc.snap.Git.RepoRoot }; if cwd == "" && proj == "" { return }
 	lv := rc.cfg.PathLevels; if rc.stage >= 1 && (lv == 0 || lv > 1) { lv = 1 }; useProj := pick(rc.cfg.Display.ShowLaunchDir, proj, ""); var f string; if b, ok := fastRelPath(rc.sb2[:0], cwd, useProj, lv); ok { f = b2s(b) } else { f = width.FormatPath(cwd, useProj, lv) }; if f == "" { return }
 	f = truncTo(rc.sb3[:0], f, pick(rc.stage == 0, 32, pick(rc.stage == 1, 20, 14))); b := rc.sb1[:0]; if rc.ic.Project != "" { b = append(b, rc.ic.Project...); if rc.cfg.IconMode != core.IconModeASCII { b = append(b, ' ') } }; tgt := pick(cwd != "", cwd, proj)
-	rc.begin(); rc.pill(lRef(lPillProject), b2s(append(b, f...)), cProject, uRef(uDrGit), rc.putCopy(tgt), rc.put(tgt)); if rc.cfg.Display.ShowSessionName && rc.stage == 0 && rc.snap.Status != nil { if t := strings.TrimSpace(rc.snap.Status.ConversationTitle); t != "" { rc.sp(); rc.dm(b2s(append(append(append(rc.sb2[:0], '"'), truncTo(rc.sb3[:0], t, 22)...), '"'))) } }; rc.endSeg(elProject, 2, rc.rowFor(elProject))
+	rc.begin(); rc.pill(lRef(lPillProject), b2s(append(b, f...)), cProject, rc.putActEsc("open-dir?path=", tgt, true), rc.putCopy(tgt), rc.put("Open folder: ", tgt)); if rc.cfg.Display.ShowSessionName && rc.stage == 0 && rc.snap.Status != nil { if t := strings.TrimSpace(rc.snap.Status.ConversationTitle); t != "" { rc.sp(); rc.dm(b2s(append(append(append(rc.sb2[:0], '"'), truncTo(rc.sb3[:0], t, 22)...), '"'))) } }; rc.endSeg(elProject, 2, rc.rowFor(elProject))
 }
 func (rc *renderCtx) wGit() {
 	if !rc.cfg.Git.Enabled { return }; g := rc.snap.Git; br, dirty := strings.TrimSpace(g.Branch), g.Dirty; if br == "" && rc.snap.Status != nil && rc.snap.Status.VCS != nil { br, dirty = strings.TrimSpace(rc.snap.Status.VCS.Branch), dirty || rc.snap.Status.VCS.Dirty }
@@ -283,9 +356,9 @@ func (rc *renderCtx) wGit() {
 func (rc *renderCtx) wContext() {
 	usedPct, usedTok, maxTok := 0.0, 0, 200_000; var cur *core.StatusLineCurrentUsage
 	if rc.snap.Status != nil && rc.snap.Status.ContextWindow != nil { cw := rc.snap.Status.ContextWindow; if cw.ContextWindowSize > 0 { maxTok = cw.ContextWindowSize }; cur = cw.CurrentUsage; if cur != nil && cur.InputTokens+cur.CacheReadInputTokens+cur.CacheCreationInputTokens+cur.OutputTokens > 0 { usedTok = cur.InputTokens + cur.CacheReadInputTokens + cur.CacheCreationInputTokens + cur.OutputTokens } else { usedTok = cw.TotalInputTokens + cw.TotalOutputTokens }; if cw.UsedPercentage != nil { usedPct = *cw.UsedPercentage; if usedTok == 0 && maxTok > 0 && usedPct > 0 { usedTok = int((usedPct / 100) * float64(maxTok)) } } else if maxTok > 0 && usedTok > 0 { usedPct = float64(usedTok) / float64(maxTok) * 100 } }
-	usedPct = max(0.0, min(100.0, usedPct)); ci, cells := rc.ctxCol(usedPct), 0; if rc.cfg.Display.ShowContextBar && rc.stage < 3 { cells = min(pick(rc.cfg.Display.BarWidth > 0, rc.cfg.Display.BarWidth, 8), pick(rc.stage == 1, 6, pick(rc.stage == 2, 4, 30))) }
+	usedPct = max(0.0, min(100.0, usedPct)); ci, cells := rc.ctxCol(usedPct), 0; if rc.cfg.Display.ShowContextBar && rc.stage < 3 { bw := pick(rc.cfg.Display.BarWidth > 0, rc.cfg.Display.BarWidth, 8); cells = min(bw, pick(rc.stage == 1, 16, pick(rc.stage == 2, 8, 40))) }
 	t0 := int32(len(rc.meta)); rc.meta = append(strconv.AppendInt(append(strconv.AppendInt(append(strconv.AppendFloat(append(rc.meta, "Context "...), usedPct, 'f', 1, 64), "% ("...), int64(usedTok), 10), " / "...), int64(maxTok), 10), " tokens)"...); tip := strRef{t0, int32(len(rc.meta))}; copyR := rc.putCopy(b2s(rc.meta[t0:tip.e]))
-	rc.begin(); b0, w0, sq, dm := len(rc.buf), rc.segW, rc.cp.seq[ci], rc.cp.dim; if rc.ic.Context != "" { rc.fg(ci, rc.ic.Context) }; if cells > 0 { rc.spIf(); rc.buf = appBarSeq(rc.buf, usedPct, cells, rc.cfg.Display.BarStyle, rc.cfg.IconMode, sq, dm); rc.segW += cells }; rc.spIf()
+	rc.begin(); b0, w0, sq, dm := len(rc.buf), rc.segW, rc.cp.seq[ci], rc.cp.dim; if rc.ic.Context != "" { rc.fg(ci, rc.ic.Context) }; if cells > 0 { rc.spIf(); rc.emitBar(usedPct, cells, rc.cfg.Display.BarStyle, sq, dm, lRef(lPillCtx), uRef(uDrCtx), copyR, tip) }; rc.spIf()
 	switch pick(rc.stage >= 1 && rc.cfg.Display.ContextValue == "both", "percent", rc.cfg.Display.ContextValue) {
 	case "tokens": s := appTok(append(appTok(rc.sb1[:0], usedTok), '/'), maxTok); rc.buf = appSeqWrap(rc.buf, sq, b2s(s)); rc.segW += len(s)
 	case "remaining": s := append(strconv.AppendFloat(rc.sb1[:0], max(0.0, 100-usedPct), 'f', 0, 64), "% left"...); rc.buf = appSeqWrap(rc.buf, sq, b2s(s)); rc.segW += len(s)
@@ -297,31 +370,72 @@ func (rc *renderCtx) wContext() {
 	switch { case usedPct >= crit: rc.sp(); rc.bd(cCrit, pick(rc.stage >= 2, rc.ic.Warning+"/compact", "["+rc.ic.Warning+" /compact]")); case usedPct >= comp: rc.sp(); rc.fg(cCompSoon, pick(rc.stage >= 2, rc.ic.CompactBolt+"soon", "["+rc.ic.CompactBolt+" compact soon]")); case rc.cfg.Display.ShowCompactionForecast && rc.snap.Transcript.EstTurnsToCompact > 0 && rc.stage <= 1: s := append(strconv.AppendInt(append(rc.sb1[:0], '~'), int64(rc.snap.Transcript.EstTurnsToCompact), 10), pick(rc.preset == core.PresetFull && rc.stage == 0, " turns", "t")...); rc.sp(); rc.buf = appSeqWrap(rc.buf, dm, b2s(s)); rc.segW += len(s) }
 	rc.finishHit(b0, w0, lRef(lPillCtx), ci, uRef(uDrCtx), copyR, tip); rc.endSeg(elContext, 0, rc.rowFor(elContext))
 }
+func (rc *renderCtx) ensureQuota() bool {
+	if !rc.qaReady { rc.qaReady = true; if rc.snap.Status != nil && len(rc.snap.Status.Quota) > 0 { analyzeQuotaInto(&rc.qa, &rc.qwBuf, &rc.qgBuf, &rc.qcBuf, &rc.lkBuf, rc.snap.Status, rc.now) } else { rc.qa = QuotaAnalysis{ActiveGroupKey: "gemini"} } }
+	return rc.qa.HasData()
+}
+func (rc *renderCtx) quotaBarSpec() (int, core.BarStyle) {
+	qbw := pick(rc.cfg.Display.QuotaBarWidth > 0, rc.cfg.Display.QuotaBarWidth, 5)
+	cells := min(qbw, pick(rc.stage == 1, 12, pick(rc.stage == 2, 6, 40)))
+	st := rc.cfg.Display.QuotaBarStyle; if st == "" { st = rc.cfg.Display.BarStyle }
+	return cells, st
+}
+func (rc *renderCtx) writeQuotaWindow(lbl string, win *QuotaWindow, prec, timer bool, disp string, qCells int, qStyle core.BarStyle, copyR, tip strRef) {
+	sq, dm := &rc.cp.seq, rc.cp.dim; wci := rc.quotaCol(win.Pct)
+	rc.buf = appSeqWrap(rc.buf, dm, lbl+":"); rc.segW += visW(lbl) + 1
+	switch disp {
+	case "bar":
+		rc.emitBar(win.Pct, qCells, qStyle, sq[wci], dm, lRef(lPillQuota), uRef(uDrQuota), copyR, tip)
+	case "bar-percent":
+		rc.emitBar(win.Pct, qCells, qStyle, sq[wci], dm, lRef(lPillQuota), uRef(uDrQuota), copyR, tip)
+		rc.sp(); p := appQPct(rc.sb1[:0], win.Pct, prec); rc.buf = appSeqWrap(rc.buf, sq[wci], b2s(p)); rc.segW += len(p)
+	default:
+		p := appQPct(rc.sb1[:0], win.Pct, prec); rc.buf = appSeqWrap(rc.buf, sq[wci], b2s(p)); rc.segW += len(p)
+	}
+	if timer && !win.UnusedFull && win.ResetSec > 0 { t := append(appDur(append(rc.sb1[:0], '('), win.ResetSec, ""), ')'); rc.buf = appSeqWrap(rc.buf, dm, b2s(t)); rc.segW += len(t) }
+}
 func (rc *renderCtx) wQuota() {
-	if !rc.cfg.Display.ShowQuota || rc.snap.Status == nil || len(rc.snap.Status.Quota) == 0 { return }; analyzeQuotaInto(&rc.qa, &rc.qwBuf, &rc.qgBuf, &rc.qcBuf, &rc.lkBuf, rc.snap.Status, rc.now); if !rc.qa.HasData() { return }
+	if !rc.cfg.Display.ShowQuota || !rc.ensureQuota() { return }
 	var bw *QuotaWindow; bp := 100.0; if len(rc.qa.Groups) > 0 { if bw = rc.qa.Groups[0].BindingWindow(); bw != nil { bp = bw.Pct } }
 	qci, zenU := rc.quotaCol(bp), rc.preset == core.PresetZen || rc.stage == 3; nar := !zenU && rc.stage == 2; medC := !zenU && !nar && (rc.stage == 1 || rc.preset == core.PresetCompact); fullS := !zenU && !nar && !medC
+	qCells, qStyle := rc.quotaBarSpec(); disp := rc.cfg.Display.QuotaDisplay; if disp == "" { disp = "summary" }
 	t0 := int32(len(rc.meta)); rc.meta = rc.qa.appendSummary(rc.meta); tip := strRef{t0, int32(len(rc.meta))}; copyR := rc.putCopy(b2s(rc.meta[t0:tip.e]))
-	rc.begin(); b0, w0, sq, dm := len(rc.buf), rc.segW, &rc.cp.seq, rc.cp.dim; rc.fg(qci, rc.ic.Quota)
-	if fullS && rc.preset == core.PresetFull && rc.qa.PlanLabel != "" { rc.sp(); rc.dm(b2s(append(append(append(rc.sb1[:0], '['), rc.qa.PlanLabel...), ']'))) }; if fullS && rc.cfg.Display.QuotaBarEnabled && bw != nil { rc.sp(); rc.buf = appBarSeq(rc.buf, bw.Pct, 5, rc.cfg.Display.BarStyle, rc.cfg.IconMode, sq[qci], dm); rc.segW += 5 }
-	wWin := func(lbl string, win *QuotaWindow, prec, timer bool) { p := appQPct(rc.sb1[:0], win.Pct, prec); rc.buf = appSeqWrap(appSeqWrap(rc.buf, dm, lbl+":"), sq[rc.quotaCol(win.Pct)], b2s(p)); rc.segW += visW(lbl) + 1 + len(p); if timer && !win.UnusedFull && win.ResetSec > 0 { t := append(appDur(append(rc.sb1[:0], '('), win.ResetSec, ""), ')'); rc.buf = appSeqWrap(rc.buf, dm, b2s(t)); rc.segW += len(t) } }
-	wGrp := func(g QuotaGroup, pref, prec, timer, shW, ch bool) bool { if !g.HasData() { return false }; if ch { rc.dm(" · ") } else { rc.sp() }; if pref && g.ShortLabel != "" { rc.buf = append(appSeqWrap(rc.buf, pick(g.Active, sq[cModel], dm), g.ShortLabel), ' '); rc.segW += len(g.ShortLabel) + 1 }; n := 0; if g.FiveHour != nil { wWin("5h", g.FiveHour, prec, timer); n++ }; if g.Weekly != nil { if n > 0 { rc.sp() }; wWin(pick(shW, "wk", "week"), g.Weekly, prec, timer); n++ }; if n == 0 { if eb := g.BindingWindow(); eb != nil { wWin(eb.Label, eb, prec, timer) } }; return true }
+	rc.begin(); b0, w0, sq, dm := len(rc.buf), rc.segW, &rc.cp.seq, rc.cp.dim; if rc.ic.Quota != "" { rc.fg(qci, rc.ic.Quota) }
+	if (fullS || medC) && rc.cfg.Display.ShowPlanTier && rc.qa.PlanLabel != "" { rc.spIf(); rc.dm(b2s(append(append(append(rc.sb1[:0], '['), rc.qa.PlanLabel...), ']'))) }
+	if disp == "bar-only" {
+		if bw != nil {
+			rc.spIf(); rc.emitBar(bw.Pct, qCells, qStyle, sq[qci], dm, lRef(lPillQuota), uRef(uDrQuota), copyR, tip)
+			if rc.cfg.Display.ShowResetTimer && !bw.UnusedFull && bw.ResetSec > 0 { t := append(appDur(append(rc.sb1[:0], '('), bw.ResetSec, ""), ')'); rc.buf = appSeqWrap(rc.buf, dm, b2s(t)); rc.segW += len(t) }
+		}
+		if rc.qa.CreditsRemaining != nil && fullS { rc.dm(" · "); s := strconv.AppendInt(append(rc.sb1[:0], "Cr:"...), *rc.qa.CreditsRemaining, 10); rc.buf = appSeqWrap(rc.buf, sq[cAccent], b2s(s)); rc.segW += len(s) }
+		if rc.cfg.Display.ShowQuotaPace && (medC || fullS) && bw != nil { rc.spIf(); rc.fg(pick(bw.PaceSafe, cOK, cWarn), pick(bw.PaceSafe, rc.ic.PaceSafe, rc.ic.PaceFast)) }
+		if rc.cfg.Display.ShowBankedResets && fullS && rc.qa.BankedResets > 0 { rc.spIf(); s := append(strconv.AppendInt(append(rc.sb1[:0], '+'), int64(rc.qa.BankedResets), 10), rc.ic.Reset...); rc.buf = appSeqWrap(rc.buf, dm, b2s(s)); rc.segW += visW(rc.ic.Reset) + len(s) - len(rc.ic.Reset) }
+		rc.finishHit(b0, w0, lRef(lPillQuota), qci, uRef(uDrQuota), copyR, tip); rc.endSeg(elQuota, 1, rc.rowFor(elQuota)); return
+	}
+	if disp == "summary" && fullS && rc.cfg.Display.QuotaBarEnabled && bw != nil { rc.spIf(); rc.emitBar(bw.Pct, qCells, qStyle, sq[qci], dm, lRef(lPillQuota), uRef(uDrQuota), copyR, tip) }
+	wGrp := func(g QuotaGroup, pref, prec, timer, shW, ch bool) bool {
+		if !g.HasData() { return false }; if ch { rc.dm(" · ") } else { rc.spIf() }
+		if pref && g.ShortLabel != "" { rc.buf = append(appSeqWrap(rc.buf, pick(g.Active, sq[cModel], dm), g.ShortLabel), ' '); rc.segW += len(g.ShortLabel) + 1 }
+		n := 0; if g.FiveHour != nil { rc.writeQuotaWindow("5h", g.FiveHour, prec, timer, disp, qCells, qStyle, copyR, tip); n++ }
+		if g.Weekly != nil { if n > 0 { rc.sp() }; rc.writeQuotaWindow(pick(shW, "wk", "week"), g.Weekly, prec, timer, disp, qCells, qStyle, copyR, tip); n++ }
+		if n == 0 { if eb := g.BindingWindow(); eb != nil { rc.writeQuotaWindow(eb.Label, eb, prec, timer, disp, qCells, qStyle, copyR, tip) } }; return true
+	}
 	ch := false; if len(rc.qa.Groups) > 0 { switch { case zenU: ch = wGrp(rc.qa.Groups[0], false, false, false, true, false); case nar: ch = wGrp(rc.qa.Groups[0], true, false, false, false, false); case medC: ch = wGrp(rc.qa.Groups[0], true, false, rc.cfg.Display.ShowResetTimer, false, false); default: ch = wGrp(rc.qa.Groups[0], true, true, rc.cfg.Display.ShowResetTimer, false, false); if len(rc.qa.Groups) > 1 { ch = wGrp(rc.qa.Groups[1], true, true, rc.cfg.Display.ShowResetTimer, false, ch) || ch } } }
-	if rc.qa.CreditsRemaining != nil && (!ch || fullS) { if ch { rc.dm(" · ") } else { rc.sp() }; s := strconv.AppendInt(append(rc.sb1[:0], "Cr:"...), *rc.qa.CreditsRemaining, 10); rc.buf = appSeqWrap(rc.buf, sq[cAccent], b2s(s)); rc.segW += len(s) }
-	if rc.cfg.Display.ShowQuotaPace && (medC || fullS) && bw != nil { rc.sp(); rc.fg(pick(bw.PaceSafe, cOK, cWarn), pick(bw.PaceSafe, rc.ic.PaceSafe, rc.ic.PaceFast)) }
-	if rc.cfg.Display.ShowBankedResets && fullS && rc.qa.BankedResets > 0 { rc.sp(); s := append(strconv.AppendInt(append(rc.sb1[:0], '+'), int64(rc.qa.BankedResets), 10), rc.ic.Reset...); rc.buf = appSeqWrap(rc.buf, dm, b2s(s)); rc.segW += visW(rc.ic.Reset) + len(s) - len(rc.ic.Reset) }
+	if rc.qa.CreditsRemaining != nil && (!ch || fullS) { if ch { rc.dm(" · ") } else { rc.spIf() }; s := strconv.AppendInt(append(rc.sb1[:0], "Cr:"...), *rc.qa.CreditsRemaining, 10); rc.buf = appSeqWrap(rc.buf, sq[cAccent], b2s(s)); rc.segW += len(s) }
+	if rc.cfg.Display.ShowQuotaPace && (medC || fullS) && bw != nil { rc.spIf(); rc.fg(pick(bw.PaceSafe, cOK, cWarn), pick(bw.PaceSafe, rc.ic.PaceSafe, rc.ic.PaceFast)) }
+	if rc.cfg.Display.ShowBankedResets && fullS && rc.qa.BankedResets > 0 { rc.spIf(); s := append(strconv.AppendInt(append(rc.sb1[:0], '+'), int64(rc.qa.BankedResets), 10), rc.ic.Reset...); rc.buf = appSeqWrap(rc.buf, dm, b2s(s)); rc.segW += visW(rc.ic.Reset) + len(s) - len(rc.ic.Reset) }
 	rc.finishHit(b0, w0, lRef(lPillQuota), qci, uRef(uDrQuota), copyR, tip); rc.endSeg(elQuota, 1, rc.rowFor(elQuota))
 }
 func (rc *renderCtx) wSpeed() {
 	showSpd, showSpk, showCost := rc.cfg.Display.ShowSpeed && rc.snap.Transcript.TokPerSec >= 0.5 && rc.stage <= 1, rc.cfg.Display.ShowSparkline && len(rc.snap.Transcript.TurnTokenHistory) >= 2 && rc.stage <= 1, rc.cfg.Display.ShowCost && rc.snap.Status != nil && rc.snap.Status.Cost != nil && rc.snap.Status.Cost.TotalUSD >= pick(rc.cfg.Thresholds.CostMinUSD > 0, rc.cfg.Thresholds.CostMinUSD, 0.005); if !showSpd && !showSpk && !showCost { return }
-	rc.begin(); b0, w0 := len(rc.buf), rc.segW; if showSpd { s := append(strconv.AppendFloat(append(append(rc.sb1[:0], rc.ic.Speed...), ' '), rc.snap.Transcript.TokPerSec, 'f', 0, 64), " tok/s"...); rc.buf = appSeqWrap(rc.buf, rc.cp.seq[cAccent], b2s(s)); rc.segW += visW(rc.ic.Speed) + len(s) - len(rc.ic.Speed) }
-	if showSpk { if sp, sw := appSparkSeq(rc.sb2[:0], rc.snap.Transcript.TurnTokenHistory, 6, rc.cfg.IconMode, rc.cp.seq[cAccent]); sw > 0 { rc.spIf(); rc.buf = append(rc.buf, sp...); rc.segW += sw } }; if showCost { rc.spIf(); s := appUSD(rc.sb1[:0], rc.snap.Status.Cost.TotalUSD); rc.buf = appSeqWrap(rc.buf, rc.cp.seq[cOK], b2s(s)); rc.segW += len(s) }
+	rc.begin(); b0, w0 := len(rc.buf), rc.segW; if showSpd { b := rc.sb1[:0]; if rc.ic.Speed != "" { b = append(append(b, rc.ic.Speed...), ' ') }; s := append(strconv.AppendFloat(b, rc.snap.Transcript.TokPerSec, 'f', 0, 64), " tok/s"...); rc.buf = appSeqWrap(rc.buf, rc.cp.seq[cAccent], b2s(s)); rc.segW += visW(b2s(s)) }
+	if showSpk { if sp, sw := appSparkSeq(rc.sb2[:0], rc.snap.Transcript.TurnTokenHistory, 6, rc.cfg.IconMode, rc.cp.seq[cAccent]); sw > 0 { rc.spIf(); rc.buf = append(rc.buf, sp...); rc.segW += sw } }; if showCost { rc.spIf(); s := appUSD(rc.sb1[:0], rc.snap.Status.Cost.TotalUSD); if rc.ic.Cost != "" && rc.ic.Cost != "$" { s = append(append(rc.sb2[:0], rc.ic.Cost...), s[1:]...) }; rc.buf = appSeqWrap(rc.buf, rc.cp.seq[cOK], b2s(s)); rc.segW += visW(b2s(s)) }
 	rc.finishHit(b0, w0, lRef(lPillSpeed), cNone, uRef(uDrCtx), strRef{}, lRef(lTipSpeed)); rc.endSeg(elSpeed, pick(rc.preset == core.PresetFull, int32(3), 4), rc.rowFor(elSpeed))
 }
 func (rc *renderCtx) wEnv() {
 	if rc.stage >= 2 { return }; rc.begin(); if rc.cfg.Display.ShowSandbox && rc.snap.Status != nil && rc.snap.Status.Sandbox != nil && rc.snap.Status.Sandbox.Enabled { rc.fg(cOK, rc.ic.Sandbox+" Sandbox") }
 	if rc.cfg.Display.ShowConfigCounts && rc.stage == 0 { ec, cb, dots := rc.snap.EnvCounts, rc.sb1[:0], 0; add := func(n int, l string) { if n > 0 { if len(cb) > 0 { cb = append(cb, "·"...); dots++ }; cb = append(append(strconv.AppendInt(cb, int64(n), 10), ' '), l...) } }; add(ec.Rules, "rules"); add(ec.MCPServers, "MCPs"); add(ec.Skills, "skills"); add(ec.Hooks, "hooks"); if len(cb) > 0 { rc.spIf(); rc.buf = appSeqWrap(rc.buf, rc.cp.dim, b2s(cb)); rc.segW += len(cb) - dots } }
-	if rc.cfg.Display.ShowDuration && rc.snap.Transcript.DurationSeconds >= 1 { rc.spIf(); s := appDur(append(append(rc.sb1[:0], rc.ic.Timer...), ' '), rc.snap.Transcript.DurationSeconds, ""); rc.buf = appSeqWrap(rc.buf, rc.cp.dim, b2s(s)); rc.segW += visW(rc.ic.Timer) + len(s) - len(rc.ic.Timer) }; rc.endSeg(elEnv, 4, rc.rowFor(elEnv))
+	if rc.cfg.Display.ShowDuration && rc.snap.Transcript.DurationSeconds >= 1 { rc.spIf(); b := rc.sb1[:0]; if rc.ic.Timer != "" { b = append(append(b, rc.ic.Timer...), ' ') }; s := appDur(b, rc.snap.Transcript.DurationSeconds, ""); rc.buf = appSeqWrap(rc.buf, rc.cp.dim, b2s(s)); rc.segW += visW(b2s(s)) }; rc.endSeg(elEnv, 4, rc.rowFor(elEnv))
 }
 func (rc *renderCtx) wTools() {
 	tr := rc.snap.Transcript; if !rc.cfg.Display.ShowTools || (rc.preset == core.PresetZen && len(tr.ActiveTools) == 0) || (len(tr.ActiveTools) == 0 && len(tr.ToolCounts) == 0 && len(tr.ToolErrors) == 0) { return }; rc.begin(); prio := int32(3)
@@ -333,12 +447,12 @@ func (rc *renderCtx) wTools() {
 }
 func (rc *renderCtx) wAgents() {
 	if (!rc.cfg.Display.ShowAgents && !rc.cfg.Display.ShowSwarm) || rc.preset == core.PresetZen { return }; tot, wrk, isSw := 0, 0, false; if rc.cfg.Display.ShowSwarm && (rc.snap.Swarm.Active || len(rc.snap.Swarm.Workers) > 0) { isSw, tot, wrk = true, len(rc.snap.Swarm.Workers), rc.snap.Swarm.WorkingCount; if tot == 0 { tot = rc.snap.Swarm.WorkingCount + rc.snap.Swarm.WaitingCount + rc.snap.Swarm.DoneCount } } else if rc.cfg.Display.ShowAgents && rc.snap.Status != nil { tot = len(rc.snap.Status.Subagents); for _, sa := range rc.snap.Status.Subagents { if sa.Status == "running" || sa.Status == "working" { wrk++ } } }; if tot == 0 { return }
-	b := rc.sb1[:0]; if rc.stage >= 2 || rc.preset == core.PresetCompact { b = strconv.AppendInt(append(append(b, rc.ic.Swarm...), ' '), int64(tot), 10) } else if isSw { b = append(append(strconv.AppendInt(append(strconv.AppendInt(append(append(b, rc.ic.Swarm...), " Swarm "...), int64(tot), 10), " ("...), int64(wrk), 10), " working) "...), rc.ic.CaretDown...) } else { b = append(append(strconv.AppendInt(append(strconv.AppendInt(append(append(b, rc.ic.Agent...), ' '), int64(tot), 10), " Agents ("...), int64(wrk), 10), " working) "...), rc.ic.CaretDown...) }
+	b := rc.sb1[:0]; if rc.stage >= 2 || rc.preset == core.PresetCompact { if rc.ic.Swarm != "" { b = append(append(b, rc.ic.Swarm...), ' ') }; b = strconv.AppendInt(b, int64(tot), 10) } else if isSw { if rc.ic.Swarm != "" { b = append(append(b, rc.ic.Swarm...), ' ') }; b = append(append(strconv.AppendInt(append(strconv.AppendInt(append(b, "Swarm "...), int64(tot), 10), " ("...), int64(wrk), 10), " working) "...), rc.ic.CaretDown...) } else { if rc.ic.Agent != "" { b = append(append(b, rc.ic.Agent...), ' ') }; b = append(append(strconv.AppendInt(append(strconv.AppendInt(b, int64(tot), 10), " Agents ("...), int64(wrk), 10), " working) "...), rc.ic.CaretDown...) }
 	rc.begin(); rc.pill(lRef(lPillAgents), b2s(b), cAgent, uRef(uDrAgents), uRef(uDashOpen), lRef(lTipAgents)); rc.endSeg(elAgents, 2, rc.rowFor(elAgents))
 }
 func (rc *renderCtx) wTodos() {
 	tr := rc.snap.Transcript; if !rc.cfg.Display.ShowTodos || tr.StepsTotal <= 0 { return }; act := ""; for _, st := range tr.UpdateSteps { if st.Status == "in_progress" && strings.TrimSpace(st.Title) != "" { act = strings.TrimSpace(st.Title); break } }; b := rc.sb1[:0]
-	if tr.StepsDone >= tr.StepsTotal || rc.preset == core.PresetCompact || rc.stage >= 2 || act == "" { b = strconv.AppendInt(append(strconv.AppendInt(append(append(b, rc.ic.StepDone...), ' '), int64(tr.StepsDone), 10), '/'), int64(tr.StepsTotal), 10); if tr.StepsDone >= tr.StepsTotal && rc.stage == 0 && rc.preset == core.PresetFull { b = append(b, " done"...) } } else { b = append(append(strconv.AppendInt(append(strconv.AppendInt(append(append(append(append(b, rc.ic.StepActive...), ' '), truncTo(rc.sb3[:0], act, pick(rc.stage == 1, 14, 22))...), " ("...), int64(tr.StepsDone), 10), '/'), int64(tr.StepsTotal), 10), ") "...), rc.ic.CaretDown...) }
+	if tr.StepsDone >= tr.StepsTotal || rc.preset == core.PresetCompact || rc.stage >= 2 || act == "" { if rc.ic.StepDone != "" { b = append(append(b, rc.ic.StepDone...), ' ') }; b = strconv.AppendInt(append(strconv.AppendInt(b, int64(tr.StepsDone), 10), '/'), int64(tr.StepsTotal), 10); if tr.StepsDone >= tr.StepsTotal && rc.stage == 0 && rc.preset == core.PresetFull { b = append(b, " done"...) } } else { if rc.ic.StepActive != "" { b = append(append(b, rc.ic.StepActive...), ' ') }; b = append(append(strconv.AppendInt(append(strconv.AppendInt(append(append(b, truncTo(rc.sb3[:0], act, pick(rc.stage == 1, 14, 22))...), " ("...), int64(tr.StepsDone), 10), '/'), int64(tr.StepsTotal), 10), ") "...), rc.ic.CaretDown...) }
 	rc.begin(); rc.pill(lRef(lPillTodos), b2s(b), cOK, uRef(uDrTools), strRef{}, lRef(lTipTodos)); rc.endSeg(elTodos, 3, rc.rowFor(elTodos))
 }
 func (rc *renderCtx) wMedia() {

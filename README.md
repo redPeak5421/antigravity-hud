@@ -20,10 +20,12 @@ Statusline HUD, PTY mouse wrapper, in-terminal image viewer, and turn checkpoint
 
 When launched through its pure-Go PTY wrapper (`antigravity-hud wrap`, wired as an `agy()` shell function), you get mouse interaction without `tmux` or OSC 8 link popups:
 
-- Clickable HUD pills underline on mouse hover and open inline drawers for quota, context, git, media, agents, tools, checkpoints, and themes.
-- DEC 2026 (`?2026h`/`?2026l`) frame coalescing prevents multi-line flicker, and trackpad/wheel scrolling automatically yields to native terminal scrollback.
+- Clickable HUD pills underline on mouse hover and open inline drawers for quota, context, git, media, agents, tools, checkpoints, and themes. Clicking the local directory pill (`📁 ...`) opens the folder directly in Finder (macOS), Explorer (Windows & WSL2), or `xdg-open` (Linux) — right-clicking copies the full path.
+- Native drag-to-select & auto-copy works smoothly inside the PTY wrapper: dragging across terminal text highlights the selection live and copies it straight to your system clipboard on release (OSC 52 + `pbcopy`/`wl-copy`/`xclip`/`clip.exe`), double-clicking copies a word/path/URL, and trackpad/wheel scrolling yields to native terminal scrollback.
+- DEC 2026 (`?2026h`/`?2026l`) frame coalescing prevents multi-line flicker.
 - The inline bar, `Agents` drawer, and Dashboard Tab 1 (`1: Current Agents`) show only the active conversation's subagents and `/swarm` roster. Cross-workspace sessions and global running agents live in Dashboard Tab 4 (`4: Global Settings`).
-- Quota readouts separate active model groups (`Gem` for Gemini, `C/G` for Claude and GPT) with both `5h` and `week` windows, reset timers, burn pace (`▲safe`/`▼fast`), plan tags, and banked resets.
+- Quota readouts show your plan badge (`[Ultra]`/`[Pro]`) and green progress bar (`██▎░░`) by default in `standard` and `full` presets, separate active model groups (`Gem` for Gemini, `C/G` for Claude and GPT) with `5h` and `week` windows, reset timers, burn pace (`▲safe`/`▼fast`), and banked resets — and can optionally replace percentage readouts with pure progress bars (`display.quotaDisplay`).
+- Fully customizable visuals & layout: 13 progress bar styles (`smooth`, `block`, `shaded`, `parallelogram`, `pill`, `pipe`, `segmented`, `diamond`, `dot`, `star`, `thin`, `braille`, `ascii`) with customizable width (`0..40`) and multi-row height (`1..3`), customizable emojis/icons (`icons.*`), and free-form `{variable}` multi-line layout templates (`lines`).
 - Pasted (`Cmd+V`/`Ctrl+V`/`Alt+V`), dragged, or staged images appear as pre-send pills (`[#1 ui.png 1440×900 🔍 ×]`). You can inspect them in a floating image preview window (`Alt+i` or `[🔍]`, using Kitty Graphics, iTerm2 OSC 1337, or 24-bit `▀` fallback with zoom, pan, filmstrip, and pin) or remove individual images with `[×]` before pressing `Enter`. Pressing `Enter` submits the remaining images with your prompt and clears unpinned entries.
 - Each turn creates an off-branch git shadow checkpoint (`git stash create`, touching neither `HEAD`, `.git/index`, nor `refs/stash`) for `/undo`, and `/stash` parks prompt drafts together with staged images.
 - Secondary menus (drawers, dashboard, image viewer) support 8 languages while the primary statusline stays compact in English and symbols.
@@ -33,9 +35,9 @@ When launched through its pure-Go PTY wrapper (`antigravity-hud wrap`, wired as 
 Default `standard` preset (two rows plus an optional pre-send media row):
 
 ```text
-│ Gemini 4 Carbon · Med │ ~/D/antigravity-hud │ 🌿 main* ↑2 +148/-19 [🛡 Undo] │ 🧠 ▰▰▰▍▱▱▱▱ 32% (335k/1.0M) ~14t │
-│ 🔋 Gem 5h:92%(3h40m) week:84% · C/G 5h:100% week:96% ▲safe │ ⚡ 94 tok/s ⣀⣄⣤⣦⣶ │ $0.08 │ 🐝 Swarm 4/5 │ [◈ Std ▾] [≡] │
-│ [#1 ui.png 1440×900 🔍 ×] [#2 trace.png 1280×720 🔍 ×] [×All]                                                   │
+│ ✦ Gemini 4 Carbon · Med │ 📁 ~/D/antigravity-hud │ 🌿 main* ↑2 +148/-19 [🛡 Undo] │ 🧠 ████▎░░░ 32% (335k/1.0M) ~14t │
+│ 🔋 [Ultra] ██▎░░ Gem 5h:85.8%(3h40m) week:44.1%(3d14h) · C/G 5h:100% ▲safe │ ⚡ 94 tok/s ⣀⣄⣤⣦⣶ │ $0.08 │ [◈ Std ▾] [≡] │
+│ [#1 ui.png 1440×900 🔍 ×] [#2 trace.png 1280×720 🔍 ×] [×All]                                                             │
 ```
 
 Four presets are available: `compact` (1 row), `standard` (default, 2 rows), `full` (3 rows with token breakdown, plan badge, duration, and customization counts), and `zen` (minimal 1-row focus bar). Clicking `[◈ Std ▾]` cycles `compact -> standard -> full` without accidentally dropping into `zen`.
@@ -131,23 +133,37 @@ Bundled slash skills inside `agy`:
 
 ## Configuration
 
-See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for all 96 keys, environment variables, and a complete `config.json` template.
+All **135 configuration fields**, **45+ layout `{variables}`**, **33 customizable emojis (`icons.*`)**, **13 progress bar styles**, environment variables, and a complete copy-pasteable `config.json` template are documented in **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
 
 Settings deep-merge partial JSON across four layers (lowest to highest):
 1. Built-in defaults (`core.DefaultConfig()`)
 2. User config: `~/.gemini/config/plugin_data/antigravity-hud/config.json` (fallback: `~/.gemini/antigravity-cli/hud/config.json`)
 3. Project config: `<workspace>/.agents/antigravity-hud.json` then `<workspace>/.antigravity-hud.json`
-4. `$AGY_HUD_CONFIG` and environment variables (`AGY_HUD_PRESET`, `AGY_HUD_THEME`, `AGY_HUD_LANG`, `NO_COLOR`, `AGY_HUD_WIDTH`, plus updater vars in `docs/CONFIGURATION.md`)
+4. `$AGY_HUD_CONFIG` and environment variables (`AGY_HUD_PRESET`, `AGY_HUD_THEME`, `AGY_HUD_LANG`, `NO_COLOR`, `AGY_HUD_WIDTH`, etc.)
 
-Built-in pure-foreground themes (no pill background fill boxes): `antigravity`, `grok-neon`, `catppuccin`, `tokyo-night`, `nord`, `gruvbox`, `zen-mono`, `light`.
-Secondary-menu languages (`language`): `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `ru`, `fr`, `de`.
+### Configuration Sections Overview
+
+| Section | Fields | Key Options & Highlights | Full Details |
+| :--- | :---: | :--- | :--- |
+| **Top-level (`Config`)** | 13 | `preset` (`compact`/`standard`/`full`/`zen`), `theme` (8 built-in pure-foreground themes), `language` (8 secondary-menu languages), `lineLayout`, `lineWrap`, `elementOrder`, `lines` (`{variable}` layout templates), `separator`, `pathLevels` (`0..6`), `iconMode`, `osc8Links`, `osc8Actions`, `preferredEditor` | [§2 Top-Level](docs/CONFIGURATION.md#2-top-level-settings-config-13-fields--顶层配置项) |
+| **Free Layout (`lines`)** | 45+ vars | Compose any line with composite (`{model}`, `{project}`, `{git}`, `{context}`, `{quota}`, `{speed}`, `{tools}`, `{agents}`, `{media}`, `{controls}`, ...) & atomic variables (`{model_name}`, `{effort}`, `{git_branch}`, `{context_bar}`, `{plan}`, `{quota_bar}`, `{quota_gem}`, `{cost}`, `{duration}`, ...). Empty clauses auto-collapse cleanly. | [§3 Variables](docs/CONFIGURATION.md#3-free-layout-composition--variable-reference-lines--全元素变量与自由组合布局) |
+| **Display (`display`)** | 43 | All widget visibility switches (`showPlanTier`, `quotaBarEnabled`, `showClipboard`, ...), **13 progress bar styles** (`barStyle`: `smooth`, `block`, `shaded`, `parallelogram`, `pill`, `pipe`, `segmented`, `diamond`, `dot`, `star`, `thin`, `braille`, `ascii`), bar size (`barWidth`: `0..40`, `barHeight`: `1..3`), and **usage/quota bar modes** (`quotaDisplay`: `summary`, `bar`, `bar-only`, `bar-percent`, `percent`; `quotaBarWidth`: `1..40`; `quotaBarStyle`) | [§5 Display & Bars](docs/CONFIGURATION.md#5-display-settings-display-43-fields--显示进度条与配额配置) |
+| **Custom Emojis (`icons`)** | 33 | Customize or hide (`"none"`) any emoji/icon (`icons.context` / `brain`, `icons.quota` / `battery`, `icons.project` / `folder`, `icons.model`, `icons.git`, `icons.speed`, `icons.swarm`, `icons.checkpoint`, ...) | [§9 Icons](docs/CONFIGURATION.md#9-custom-emojis--icons-icons-33-fields--自定义-emoji-与图标) |
+| **Git (`git`)** | 10 | `enabled`, `showDirty`, `showAheadBehind`, `showFileStats`, `showStash`, `showWorktree`, `showCheckpoints`, `useIcon`, `timeoutMs`, `cacheTtlSeconds` | [§4 Git](docs/CONFIGURATION.md#4-git-settings-git--gitstatus-10-fields--git-遥测配置) |
+| **Thresholds & Checkpoints** | 9 + 3 | `contextWarning`/`contextCompactSoon`/`contextCritical`, `quotaLowWarning`/`quotaLowCritical`, `mediaLargeBytes`, `costMinUsd`; `autoCheckpoint`, `maxCheckpoints`, `maxUntrackedFileBytes` | [§6 & §7](docs/CONFIGURATION.md#6-thresholds-thresholds-9-fields--语义告警阈值) |
+| **Colors (`colors`)** | 24 | Override any semantic color token (`#RRGGBB`, 256-color index, or ANSI-16 name) layered over the active theme | [§8 Colors](docs/CONFIGURATION.md#8-colors-colors-24-fields--自定义色彩令牌) |
 
 ```sh
 antigravity-hud config list
 antigravity-hud config set language zh-CN
-antigravity-hud config set preset full
 antigravity-hud config set theme tokyo-night
-antigravity-hud config set display.showClipboard true   # opt-in pre-paste clipboard guard
+antigravity-hud config set display.barStyle parallelogram     # 13 styles (default: smooth)
+antigravity-hud config set display.barWidth 12                # width 0..40
+antigravity-hud config set display.barHeight 2                # height 1..3 stacked rows
+antigravity-hud config set display.quotaDisplay bar           # replace usage % with progress bars
+antigravity-hud config set icons.context "🧬"                 # customize 🧠 (or "none" to hide)
+antigravity-hud config set icons.quota "⚡"                   # customize 🔋
+antigravity-hud config set lines "{model_name} {effort} | {project} | {git_branch} ;; {context_bar} {context_pct} | {plan} {quota_bar} {quota_gem} | {dashboard}"
 antigravity-hud config reset
 ```
 
@@ -188,8 +204,10 @@ Cold `render` latency runs around `1.8-2.7 ms` p99 on `darwin/arm64` (`< 0.05 ms
 
 ### 主要功能
 
-- 通过 `antigravity-hud wrap` 启动 `agy` 时自带纯 Go PTY 鼠标封装：不依赖 `tmux`，默认关闭 OSC 8 链接弹窗，鼠标悬停胶囊显示下划线、单击展开内联抽屉，使用 DEC 2026 合并帧减少闪烁，长输出时自动回退到终端原生滚动。
-- 主状态栏、`Agents` 抽屉和控制中心 Tab 1 仅显示当前会话的子代理和 `/swarm` 状态，跨工作区会话统一放在 Tab 4。配额按活跃模型组拆分（`Gem` 为 Gemini，`C/G` 为 Claude/GPT），同时显示 `5h` 与 `week` 窗口余量、重置倒计时和消耗速率。
+- 通过 `antigravity-hud wrap` 启动 `agy` 时自带纯 Go PTY 鼠标封装：不依赖 `tmux`，默认关闭 OSC 8 链接弹窗，鼠标悬停胶囊显示下划线、单击展开内联抽屉；**单击项目目录（`📁 ...`）可直接打开系统文件管理器（macOS Finder / Windows & WSL2 Explorer / Linux `xdg-open`），右键复制路径**；支持**鼠标拖选正文实时高亮并松手自动复制到系统剪贴板**（双击选词复制），使用 DEC 2026 合并帧减少闪烁，滚轮自动回退终端原生滚动。
+- 默认 `standard` 预设即显示套餐徽章与绿色配额进度条（`🔋 [Ultra] ██▎░░`），配额按活跃模型组拆分（`Gem` 为 Gemini，`C/G` 为 Claude/GPT），同时显示 `5h` 与 `week` 窗口余量、重置倒计时和消耗速率，并支持通过 `display.quotaDisplay` 将用量读数替换为进度条。
+- 高度可定制视觉与布局：保留默认绿色平滑进度条并提供 **13 种进度条样式**（支持宽度 `0..40`、多行高度 `1..3`）、**33 个可自定义 Emoji/图标（`icons.*`）**，以及**全元素 `{变量}` 多行自由组合布局模板（`lines`）**。
+- 主状态栏、`Agents` 抽屉和控制中心 Tab 1 仅显示当前会话的子代理和 `/swarm` 状态，跨工作区会话统一放在 Tab 4。
 - 粘贴、拖拽或暂存的待发送图片会显示在状态栏托盘里。按 `Alt+i` 或点 `[🔍]` 可打开图片预览窗（优先 Kitty Graphics / iTerm2 OSC 1337，否则回退 24 位半块字符 `▀`），支持 100%-400% 缩放、平移、固定（`p`）和发送前单张删除（`[×]`）；按 `Enter` 提交剩余图片并清空未固定项。
 - 每轮对话通过 `git stash create` 记录离分支检查点供 `/undo` 回滚（不改动 `HEAD`、暂存区或 `refs/stash`）；`/stash` 可将 Prompt 草稿和待发图片一起暂存。二级菜单（抽屉、控制中心、图片预览窗）支持 `zh-CN` 等 8 种语言，主状态栏保持紧凑英文和符号。
 
@@ -229,12 +247,34 @@ antigravity-hud update --main               # 直接更新到 main 分支最新�
 - 长驻 `antigravity-hud dock` 会在同一复用器窗格内通过 `syscall.Exec` 原地热重启。
 - 动态 `agy()` 函数与 `~/.local/bin/antigravity-hud` 软链接自动解析升级后的二进制，全程无需 `source ~/.zshrc`。
 
-### 常用操作与配置
+### 配置说明与明细
 
+全部 **135 项配置字段**、**45+ 自由布局 `{变量}`**、**33 项自定义 Emoji（`icons.*`）**、**13 种进度条样式**、环境变量与完整 `config.json` 模板均详见双语手册 **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**：
+
+| 配置模块 | 字段数 | 核心可配置项 | 详细文档 |
+| :--- | :---: | :--- | :--- |
+| **顶层配置** | 13 | `preset`（4 种预设）、`theme`（8 套纯前景色主题）、`language`（8 种二级菜单语言）、`lineLayout`、`lineWrap`、`elementOrder`、`lines`（`{变量}` 自由多行模板）、`separator`、`pathLevels`（`0..6`）、`iconMode`、`osc8Links`/`osc8Actions`、`preferredEditor` | [§2 顶层配置](docs/CONFIGURATION.md#2-top-level-settings-config-13-fields--顶层配置项) |
+| **自由布局变量 (`lines`)** | 45+ 变量 | 自由组合 `{model}`、`{project}`、`{git}`、`{context}`、`{quota}` 等 14 个组合模块，以及 `{model_name}`、`{effort}`、`{git_branch}`、`{context_bar}`、`{plan}`、`{quota_bar}`、`{quota_gem}`、`{cost}`、`{duration}` 等 31 个原子变量，空子句与空行自动折叠 | [§3 全元素变量](docs/CONFIGURATION.md#3-free-layout-composition--variable-reference-lines--全元素变量与自由组合布局) |
+| **显示与进度条 (`display`)** | 43 | 全部组件开关（`showPlanTier`、`quotaBarEnabled`、`showClipboard` 等）、**13 种进度条样式**（`barStyle`：`smooth` / `block` / `shaded` / `parallelogram` / `pill` / `pipe` / `segmented` / `diamond` / `dot` / `star` / `thin` / `braille` / `ascii`）、宽高定制（`barWidth` `0..40`、`barHeight` `1..3`）、**用量配额进度条模式**（`quotaDisplay`：`summary` / `bar` / `bar-only` / `bar-percent` / `percent`、`quotaBarWidth`、`quotaBarStyle`） | [§5 显示与进度条](docs/CONFIGURATION.md#5-display-settings-display-43-fields--显示进度条与配额配置) |
+| **自定义 Emoji (`icons`)** | 33 | 自定义或隐藏（`"none"`）全部图标与 Emoji，例如 `icons.context`（别名 `brain`）、`icons.quota`（别名 `battery`）、`icons.project`（别名 `folder`）、`icons.model`、`icons.git` 等 | [§9 自定义图标](docs/CONFIGURATION.md#9-custom-emojis--icons-icons-33-fields--自定义-emoji-与图标) |
+| **Git / 阈值 / 检查点 / 色彩** | 10 + 9 + 3 + 24 | `git.*`、`thresholds.*`、`checkpoints.*` 与 `colors.*`（支持 `#RRGGBB`、256 色与 ANSI-16 名称） | [§4–§8 详解](docs/CONFIGURATION.md#4-git-settings-git--gitstatus-10-fields--git-遥测配置) |
+
+常用操作与 CLI 配置示例：
 - `wrap` 内按 `Alt+i` 打开图片预览窗，按 `Alt+h` 打开四标签控制中心；控制中心内按 `p` / `t` / `g` 切换预设、主题和二级菜单语言。
 - 在 `agy` 中可直接使用 `/hud`、`/img`、`/undo`、`/stash` 四个斜杠命令。
-- 切换中文二级菜单：`antigravity-hud config set language zh-CN`（或设置环境变量 `AGY_HUD_LANG=zh-CN`）。
-- 全部 96 项配置键、环境变量与 JSON 模板见 [docs/CONFIGURATION.md](docs/CONFIGURATION.md)；架构与更新机制见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
+```sh
+antigravity-hud config set language zh-CN                       # 切换二级菜单中文
+antigravity-hud config set display.barStyle parallelogram       # 切换进度条样式（共 13 种）
+antigravity-hud config set display.barWidth 12                  # 自定义进度条宽度（0..40）
+antigravity-hud config set display.barHeight 2                  # 多行加厚进度条（1..3 行）
+antigravity-hud config set display.quotaDisplay bar             # 用量配额替换为进度条
+antigravity-hud config set icons.context "🧬"                   # 自定义 🧠 Emoji（设为 none 隐藏）
+antigravity-hud config set icons.quota "⚡"                     # 自定义 🔋 Emoji
+antigravity-hud config set lines "{model_name} | {project} | {git_branch} ;; {context_bar} {context_pct} | {plan} {quota_bar} {quota_gem} | {dashboard}"
+```
+
+架构与更新机制见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ---
 
