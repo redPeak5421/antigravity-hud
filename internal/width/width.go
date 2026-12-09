@@ -22,28 +22,31 @@ func skipEsc(s string, i int) (int, int) {
 	}
 	return i + 2, 0
 }
+func skipCSI(s string, i int) int {
+	if n := len(s); i+1 < n && s[i+1] == '[' { j := i + 2; for j < n && s[j] >= 0x20 && s[j] < 0x40 { j++ }; if j < n && s[j] >= 0x40 && s[j] <= 0x7E { return j + 1 } }
+	return 0
+}
+func scanASCII(s string, i int) int {
+	n, ptr := len(s), unsafe.Pointer(unsafe.StringData(s))
+	for i+8 <= n { v := *(*uint64)(unsafe.Add(ptr, i)); if m := (v | (v + m01) | (v - m20)) & m80; m != 0 { return i + bits.TrailingZeros64(m)>>3 }; i += 8 }
+	for i < n && s[i] >= 0x20 && s[i] < 0x7F { i++ }
+	return i
+}
 func StripANSI(s string) string {
 	i := strings.IndexByte(s, '\x1b'); if i < 0 { return s }
-	var b strings.Builder; b.Grow(len(s)); start, n := 0, len(s)
-	for {
-		b.WriteString(s[start:i])
-		if i+1 < n && s[i+1] == '[' { j := i + 2; for j < n && s[j] >= 0x20 && s[j] < 0x40 { j++ }; if j < n && s[j] >= 0x40 && s[j] <= 0x7E { i = j + 1 } else { i, _ = skipEsc(s, i) } } else { i, _ = skipEsc(s, i) }
-		start = i; if j := strings.IndexByte(s[i:], '\x1b'); j < 0 { break } else { i += j }
-	}
+	var b strings.Builder; b.Grow(len(s)); start := 0
+	for { b.WriteString(s[start:i]); if k := skipCSI(s, i); k > 0 { i = k } else { i, _ = skipEsc(s, i) }; start = i; if j := strings.IndexByte(s[i:], '\x1b'); j < 0 { break } else { i += j } }
 	b.WriteString(s[start:]); return b.String()
 }
 func VisibleWidth(s string) int {
-	total, i, n := 0, 0, len(s); if n == 0 { return 0 }; ptr := unsafe.Pointer(unsafe.StringData(s))
+	total, i, n := 0, 0, len(s)
 	for i < n {
 		c := s[i]
 		if c >= 0x20 && c < 0x7F {
-			start := i
-			for i+8 <= n { v := *(*uint64)(unsafe.Add(ptr, i)); if m := (v | (v + m01) | (v - m20)) & m80; m != 0 { i += bits.TrailingZeros64(m) >> 3; goto aEnd }; i += 8 }
-			for i < n && s[i] >= 0x20 && s[i] < 0x7F { i++ }
-		aEnd:
-			if i < n && (s[i] == 0xEF || (s[i] == 0xE2 && i+1 < n && s[i+1] < 0x84) || (s[i] == 0xF0 && i+2 < n && s[i+1] == 0x9F && s[i+2] == 0x8F)) { total += i - start - 1; _, w, adv := nextGrapheme(s[i-1:]); total += w; i = i - 1 + adv } else { total += i - start }; continue
+			j := scanASCII(s, i)
+			if j < n && (s[j] == 0xEF || (s[j] == 0xE2 && j+1 < n && s[j+1] < 0x84) || (s[j] == 0xF0 && j+2 < n && s[j+1] == 0x9F && s[j+2] == 0x8F)) { total += j - i - 1; _, w, adv := nextGrapheme(s[j-1:]); total += w; i = j - 1 + adv } else { total += j - i; i = j }; continue
 		}
-		if c == '\x1b' { if i+1 < n && s[i+1] == '[' { j := i + 2; for j < n && s[j] >= 0x20 && s[j] < 0x40 { j++ }; if j < n && s[j] >= 0x40 && s[j] <= 0x7E { i = j + 1; continue } }; i, _ = skipEsc(s, i); continue }
+		if c == '\x1b' { if k := skipCSI(s, i); k > 0 { i = k } else { i, _ = skipEsc(s, i) }; continue }
 		if c >= 0xC2 && c <= 0xCB && i+1 < n && (s[i+1]&0xC0) == 0x80 && !(c == 0xC2 && (s[i+1] < 0xA0 || s[i+1] == 0xAD)) && (i+2 >= n || s[i+2] < 0xE2) { total++; i += 2; continue }
 		if c == 0xE2 && i+2 < n && (s[i+2]&0xC0) == 0x80 && (s[i+1] == 0x94 || s[i+1] == 0x95 || (s[i+1] == 0x96 && s[i+2] < 0xA0) || (s[i+1] >= 0xA0 && s[i+1] <= 0xA3) || (s[i+1] == 0x9C && s[i+2] >= 0x8C && s[i+2] <= 0xA7)) && (i+3 >= n || s[i+3] < 0xE2 || (s[i+3] == 0xE2 && i+4 < n && s[i+4] >= 0x94)) { total++; i += 3; continue }
 		if ((c >= 0xE5 && c <= 0xE9) || (c == 0xE4 && i+1 < n && s[i+1] >= 0xB8)) && i+2 < n && (s[i+1]&0xC0) == 0x80 && (s[i+2]&0xC0) == 0x80 && (i+3 >= n || s[i+3] < 0x80 || (s[i+3] >= 0xE4 && s[i+3] <= 0xE9)) { total += 2; i += 3; continue }
@@ -85,22 +88,33 @@ func Truncate(s string, maxCells int, ellipsis string) string {
 	ellW := 0; if ellipsis == "…" { ellW = 1 } else if ellipsis != "" { ellW = VisibleWidth(ellipsis) }; if ellW > maxCells { ellipsis, ellW = "", 0 }
 	budget, used, i, n, cutPos, pOSC8 := maxCells-ellW, 0, 0, len(s), 0, 0
 	hadANSI, pEsc, flushed, osc8, cutF, cutO, cutDone := false, false, false, false, false, false, budget <= 0
+	flush := func() { if pEsc { flushed, pEsc = true, false; if pOSC8 > 0 { osc8 = true } else if pOSC8 < 0 { osc8 = false }; pOSC8 = 0 } }
+	build := func(tail int) string {
+		var b strings.Builder; b.Grow(cutPos + len(ellipsis) + 16); b.WriteString(s[:cutPos])
+		if cutO { b.WriteString("\x1b]8;;\x07") }; if ellipsis != "" { if cutF { b.WriteString("\x1b[0m") }; b.WriteString(ellipsis) }
+		if hadANSI || strings.IndexByte(s[tail:], '\x1b') != -1 { b.WriteString("\x1b[0m") }; return b.String()
+	}
 	for i < n {
 		c := s[i]
+		if c >= 0x20 && c < 0x7F {
+			j := scanASCII(s, i); if j < n && s[j] >= 0x80 { j-- }
+			if run := j - i; run > 0 {
+				if !cutDone {
+					if rem := budget - used; run <= rem { flush(); cutPos, cutF, cutO = j, flushed, osc8; if run == rem { cutDone = true } } else { if rem > 0 { flush(); cutPos, cutF, cutO = i+rem, flushed, osc8 }; cutDone = true }
+				}
+				if used += run; used > maxCells { return build(j) }
+				i = j; continue
+			}
+		}
 		if c == '\x1b' {
-			hadANSI = true; var next, d int
-			if i+1 < n && s[i+1] == '[' { j := i + 2; for j < n && s[j] >= 0x20 && s[j] < 0x40 { j++ }; if j < n && s[j] >= 0x40 && s[j] <= 0x7E { next = j + 1 } else { next, d = skipEsc(s, i) } } else { next, d = skipEsc(s, i) }
+			hadANSI = true; next, d := skipCSI(s, i), 0; if next == 0 { next, d = skipEsc(s, i) }
 			if !cutDone { pEsc = true; if d > 0 { pOSC8 = 1 } else if d < 0 { if pOSC8 > 0 { pOSC8 = 0 } else { pOSC8 = -1 } } }; i = next; continue
 		}
 		var w, adv int
-		if c >= 0x20 && c < 0x7F && (i+1 >= n || s[i+1] < 0x80) { w, adv = 1, 1 } else if c == 0xE2 && i+2 < n && (s[i+2]&0xC0) == 0x80 && (s[i+1] == 0x94 || s[i+1] == 0x95 || (s[i+1] == 0x96 && s[i+2] < 0xA0)) && (i+3 >= n || s[i+3] < 0x80) { w, adv = 1, 3 } else { _, w, adv = nextGrapheme(s[i:]) }
-		if !cutDone { if used+w <= budget { if pEsc { flushed, pEsc = true, false; if pOSC8 > 0 { osc8 = true } else if pOSC8 < 0 { osc8 = false }; pOSC8 = 0 }; cutPos, cutF, cutO = i+adv, flushed, osc8; if used+w == budget { cutDone = true } } else { cutDone = true } }
+		if c == 0xE2 && i+2 < n && (s[i+2]&0xC0) == 0x80 && (s[i+1] == 0x94 || s[i+1] == 0x95 || (s[i+1] == 0x96 && s[i+2] < 0xA0)) && (i+3 >= n || s[i+3] < 0x80) { w, adv = 1, 3 } else { _, w, adv = nextGrapheme(s[i:]) }
+		if !cutDone { if used+w <= budget { flush(); cutPos, cutF, cutO = i+adv, flushed, osc8; if used+w == budget { cutDone = true } } else { cutDone = true } }
 		used += w; i += adv
-		if used > maxCells {
-			var b strings.Builder; b.Grow(cutPos + len(ellipsis) + 16); b.WriteString(s[:cutPos])
-			if cutO { b.WriteString("\x1b]8;;\x07") }; if ellipsis != "" { if cutF { b.WriteString("\x1b[0m") }; b.WriteString(ellipsis) }
-			if hadANSI || strings.IndexByte(s[i:], '\x1b') != -1 { b.WriteString("\x1b[0m") }; return b.String()
-		}
+		if used > maxCells { return build(i) }
 	}
 	return s
 }

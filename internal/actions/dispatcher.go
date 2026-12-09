@@ -156,6 +156,19 @@ func ExpireToastIfDue(cid string, now time.Time) bool {
 	}
 	return true
 }
+func ClearToastIfUndocked(cid string) {
+	if cid = strings.TrimSpace(cid); cid == "" { return }
+	sp, cp := core.SessionStatePath(cid), core.SnapshotCachePath(cid)
+	var ui core.SessionUIState
+	if core.ReadJSONSafe(sp, &ui) != nil || ui.DockActive || strings.TrimSpace(ui.ToastMessage) == "" { return }
+	ui.ToastMessage, ui.ToastExpiresAt = "", nil
+	_ = core.WriteJSONAtomic(sp, ui)
+	var snap core.HudSnapshot
+	if core.ReadJSONSafe(cp, &snap) == nil && !snap.UI.DockActive && strings.TrimSpace(snap.UI.ToastMessage) != "" {
+		snap.UI.ToastMessage, snap.UI.ToastExpiresAt = "", nil
+		_ = core.WriteJSONCompactAtomic(cp, &snap)
+	}
+}
 func notifyActiveExcept(skip ...int) int {
 	if os.Getenv("AGY_HUD_DISABLE_SIGWINCH") == "1" { return 0 }
 	dir := core.SessionStateDir(); ents, err := os.ReadDir(dir); if err != nil { return 0 }

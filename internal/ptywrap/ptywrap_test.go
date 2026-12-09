@@ -1,14 +1,16 @@
 package ptywrap
 
 import (
-	"bytes"; "context"; "fmt"; "io"; "os"; "os/signal"; "path/filepath"; "runtime"; "strings"; "sync"; "sync/atomic"; "syscall"; "testing"; "time"
+	"bytes"; "context"; "fmt"; "io"; "os"; "os/signal"; "path/filepath"; "runtime"; "strings"; "sync"; "sync/atomic"; "testing"; "time"
 	"github.com/redpeak5421/antigravity-hud/internal/actions"; "github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/term"
 )
 
 func TestPTYChildHelper(t *testing.T) {
 	if os.Getenv("AGY_PTYWRAP_HELPER") != "1" { return }
-	sigCh := make(chan os.Signal, 16); signal.Notify(sigCh, syscall.SIGWINCH)
-	go func() { for range sigCh { _, _ = io.WriteString(os.Stdout, "SIGWINCH\n") } }()
+	if sigWINCH != nil {
+		sigCh := make(chan os.Signal, 16); signal.Notify(sigCh, sigWINCH)
+		go func() { for range sigCh { _, _ = io.WriteString(os.Stdout, "SIGWINCH\n") } }()
+	}
 	_, _ = io.WriteString(os.Stdout, "\x1b[H\x1b[2J\x1b[10;1H\x1b[2K\x1b]8;;http://agyhud.invalid/conv-live/0/1\x07\x1b]8;;\x07\x1b[38;2;56;189;248m✦ Gemini\x1b[0m │ [◈ Std ▾] │ [≡]\r\nREADY\n")
 	var buf [4096]byte
 	for { n, err := os.Stdin.Read(buf[:]); if n > 0 { s := string(buf[:n]); _, _ = fmt.Fprintf(os.Stdout, "RX:%q\n", s); if strings.Contains(s, "EXIT") { os.Exit(0) } }; if err != nil { os.Exit(0) } }
@@ -256,6 +258,10 @@ func TestLivePTYFloatingBubbleFadeOutZeroSigwinch(t *testing.T) {
 	// Verify smooth fade-out emitted multiple distinct TrueColor steps + final blank erase
 	if strings.Count(raw, "Copied: hello") < 5 { t.Fatalf("expected multi-step fade-out frames (>=5), got %d", strings.Count(raw, "Copied: hello")) }
 	if !strings.Contains(raw, "\x1b[1;") || !strings.Contains(raw, "                ") { t.Fatalf("expected top-right floating bubble erase sequence in stdout") }
+	// Verify floating bubble mode cleared transient toast on disk for undocked session
+	if ui, ok := core.ReadJSONOptional(core.SessionStatePath("conv-live"), core.SessionUIState{}); !ok || ui.ToastMessage != "" || ui.ToastExpiresAt != nil {
+		t.Fatalf("expected floating bubble mode to clear undocked disk toast, got ok=%v ui=%+v", ok, ui)
+	}
 
 	_, _ = io.WriteString(inW, "EXIT\n"); _ = inW.Close()
 	select { case e := <-done: if e != nil { t.Fatalf("Run err: %v", e) }; case <-time.After(5 * time.Second): t.Fatal("Run hang") }
@@ -286,4 +292,15 @@ func BenchmarkInputRouterFeed(b *testing.B) {
 	r := NewInputRouter(); stream := []byte("hello world\x1b[<35;52;39M\x1b[<0;52;39M\x1b[104;3u\x1b[200~/tmp/a.png\x1b[201~\x1b[A\r")
 	b.SetBytes(int64(len(stream))); b.ReportAllocs(); b.ResetTimer()
 	for i := 0; i < b.N; i++ { if len(r.Feed(stream)) == 0 { b.Fatal("empty") } }
+}
+func BenchmarkOverlayBubbleHoverAndSelection(b *testing.B) {
+	tr := NewOutputTracker(24); tr.SetTermSize(24, 120)
+	tr.Process([]byte("\x1b[1;1HHello world selection line\r\n\x1b[10;1H✦ Gemini │ [◈ Std ▾] │ [≡]"))
+	s := &supervisor{realStdout: io.Discard, tracker: tr, overlayBuf: make([]byte, 0, 512), bubbleMsg: "Copied: hello", bubbleIcon: "✓", bubbleStep: 2}
+	b.ReportAllocs(); b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		s.paintHoverLocked(10, 0, "✦ Gemini │ [◈ Std ▾] │ [≡]", 10, 0, "✦ Gemini │ \x1b[4m[◈ Std ▾]\x1b[24m │ [≡]")
+		s.paintSelectionOverlay(1, 1, 1, 11)
+		s.paintBubbleLocked()
+	}
 }

@@ -1,6 +1,6 @@
 package ptywrap
 
-import ("bytes"; "encoding/binary"; "strings"; "sync"; "unicode/utf8"; "github.com/redpeak5421/antigravity-hud/internal/width")
+import ("bytes"; "encoding/binary"; "math/bits"; "strconv"; "strings"; "sync"; "unicode/utf8"; "github.com/redpeak5421/antigravity-hud/internal/width")
 
 const ( SeqEnableClickMouse, SeqDisableClickMouse, maxTrackedOSCLen, maxTrackedCSILen, defaultTermCols = "\x1b[?1003h\x1b[?1006h", "\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l", 1024, 256, 220 )
 
@@ -16,7 +16,7 @@ type (
 	OutputTracker  struct {
 		mu sync.Mutex; termRows, termCols, curRow, curCol, savedRow, savedCol int; altScreen, syncOutput, mouse1000, mouse1002, mouse1003, agyMouse, suspended, inSentinelLink bool
 		cells, savedCells []rune; rowLen, savedRowLen []int; rowHasWide, savedRowHasWide []bool; topIdx, savedTopIdx, savedRows, savedCols, utf8Len, hudTopRow, hudLineCount int
-		lastRune rune; utf8Buf [4]byte; hudSessionID string; OnHudMarker func(sessionID string, topRow, lineCount int); state trackerState; seqBuf, tb, nb, pb []byte
+		lastRune rune; utf8Buf [4]byte; hudSessionID string; OnHudMarker func(sessionID string, topRow, lineCount int); state trackerState; seqBuf, tb, nb, pb, outBuf []byte
 		gridVer, cacheVer uint64; cacheRow, cacheN, cacheTop int; cachePL [4]string
 	}
 )
@@ -55,70 +55,43 @@ func (t *OutputTracker) eraseLineLocked(r0, s, e int) {
 	off := p * t.termCols; if t.rowHasWide[p] { if s > 0 && s < rl && t.cells[off+s] == 0 { t.cells[off+s-1] = ' ' }; if e+1 < rl && t.cells[off+e+1] == 0 { t.cells[off+e+1] = ' ' } }
 	if e+1 >= rl { t.rowLen[p] = min(rl, s); return }; for c := s; c <= e; c++ { t.cells[off+c] = ' ' }
 }
-func (t *OutputTracker) ScreenRowString(row1 int) string { t.mu.Lock(); defer t.mu.Unlock(); if row1 < 1 || row1 > t.termRows { return "" }; p := t.physRow(row1 - 1); rl := t.rowLen[p]; if rl == 0 { return "" }; off := p * t.termCols; var sb strings.Builder; sb.Grow(rl); for c := range rl { if r := t.cells[off+c]; r != 0 { sb.WriteRune(r) } }; return strings.TrimRight(sb.String(), " ") }
-func (t *OutputTracker) RowPlainSpan(row1, c1, c2 int) (int, string) {
-	t.mu.Lock(); defer t.mu.Unlock()
-	if row1 < 1 || row1 > t.termRows || t.termCols <= 0 { return 0, "" }
+func (t *OutputTracker) rowSpanBoundsLocked(row1, c1, c2 int) (int, int, int, bool) {
+	if row1 < 1 || row1 > t.termRows || t.termCols <= 0 { return 0, 0, 0, false }
 	c1, c2 = clamp1(c1, t.termCols), clamp1(c2, t.termCols); if c1 > c2 { c1, c2 = c2, c1 }
-	p := t.physRow(row1 - 1); rl := t.rowLen[p]; if rl == 0 { return 0, "" }
-	sc0, ec0 := c1-1, min(rl-1, c2-1); if sc0 >= rl || sc0 > ec0 { return 0, "" }
-	off := p * t.termCols; if sc0 > 0 && t.cells[off+sc0] == 0 { sc0-- }
-	var sb strings.Builder; sb.Grow(ec0 - sc0 + 1)
-	for c := sc0; c <= ec0; c++ { if r := t.cells[off+c]; r != 0 { sb.WriteRune(r) } }
-	return sc0 + 1, sb.String()
+	p := t.physRow(row1 - 1); rl := t.rowLen[p]; if rl == 0 { return 0, 0, 0, false }
+	sc0, ec0 := c1-1, min(rl-1, c2-1); if sc0 >= rl || sc0 > ec0 { return 0, 0, 0, false }
+	off := p * t.termCols; if sc0 > 0 && t.cells[off+sc0] == 0 { sc0-- }; return off, sc0, ec0, true
+}
+func (t *OutputTracker) ScreenRowString(row1 int) string { t.mu.Lock(); defer t.mu.Unlock(); off, sc0, ec0, ok := t.rowSpanBoundsLocked(row1, 1, t.termCols); if !ok { return "" }; var sb strings.Builder; sb.Grow(ec0 - sc0 + 1); for c := sc0; c <= ec0; c++ { if r := t.cells[off+c]; r != 0 { sb.WriteRune(r) } }; return strings.TrimRight(sb.String(), " ") }
+func (t *OutputTracker) RowPlainSpan(row1, c1, c2 int) (int, string) { t.mu.Lock(); defer t.mu.Unlock(); off, sc0, ec0, ok := t.rowSpanBoundsLocked(row1, c1, c2); if !ok { return 0, "" }; var sb strings.Builder; sb.Grow(ec0 - sc0 + 1); for c := sc0; c <= ec0; c++ { if r := t.cells[off+c]; r != 0 { sb.WriteRune(r) } }; return sc0 + 1, sb.String() }
+func (t *OutputTracker) appendRowPlainSpanCSI(dst []byte, row1, c1, c2 int, prefix, suffix string) []byte {
+	t.mu.Lock(); defer t.mu.Unlock(); off, sc0, ec0, ok := t.rowSpanBoundsLocked(row1, c1, c2); if !ok { return dst }
+	cells, hasAny := t.cells[off+sc0:off+ec0+1], false; for _, r := range cells { if r != 0 { hasAny = true; break } }; if !hasAny { return dst }
+	dst = append(dst, "\x1b["...); dst = strconv.AppendInt(dst, int64(row1), 10); dst = append(dst, ';'); dst = strconv.AppendInt(dst, int64(sc0+1), 10); dst = append(dst, 'H'); dst = append(dst, prefix...)
+	for _, r := range cells { if r == 0 { continue }; if r < 0x80 { dst = append(dst, byte(r)) } else { dst = utf8.AppendRune(dst, r) } }
+	return append(dst, suffix...)
 }
 func (t *OutputTracker) ExtractRangeText(r1, c1, r2, c2 int) string {
-	t.mu.Lock(); defer t.mu.Unlock()
-	if t.termRows <= 0 || t.termCols <= 0 { return "" }
-	r1, r2 = clamp1(r1, t.termRows), clamp1(r2, t.termRows)
-	c1, c2 = clamp1(c1, t.termCols), clamp1(c2, t.termCols)
-	if r1 > r2 || (r1 == r2 && c1 > c2) { r1, c1, r2, c2 = r2, c2, r1, c1 }
-	var sb strings.Builder
+	t.mu.Lock(); defer t.mu.Unlock(); if t.termRows <= 0 || t.termCols <= 0 { return "" }
+	r1, r2 = clamp1(r1, t.termRows), clamp1(r2, t.termRows); c1, c2 = clamp1(c1, t.termCols), clamp1(c2, t.termCols)
+	if r1 > r2 || (r1 == r2 && c1 > c2) { r1, c1, r2, c2 = r2, c2, r1, c1 }; var sb strings.Builder
 	for r := r1; r <= r2; r++ {
-		if r > r1 { sb.WriteByte('\n') }
-		p := t.physRow(r - 1); rl := t.rowLen[p]; if rl == 0 { continue }
-		sc0, ec0 := 0, rl-1
-		if r == r1 { sc0 = c1 - 1 }
-		if r == r2 { ec0 = min(rl-1, c2-1) }
-		if sc0 >= rl || sc0 > ec0 { continue }
-		off := p * t.termCols; if sc0 > 0 && t.cells[off+sc0] == 0 { sc0-- }
-		var rb strings.Builder; rb.Grow(ec0 - sc0 + 1)
-		for c := sc0; c <= ec0; c++ { if rn := t.cells[off+c]; rn != 0 { rb.WriteRune(rn) } }
-		sb.WriteString(strings.TrimRight(rb.String(), " "))
+		if r > r1 { sb.WriteByte('\n') }; sc, ec := 1, t.termCols; if r == r1 { sc = c1 }; if r == r2 { ec = c2 }
+		off, sc0, ec0, ok := t.rowSpanBoundsLocked(r, sc, ec); if !ok { continue }
+		for ec0 >= sc0 && (t.cells[off+ec0] == ' ' || t.cells[off+ec0] == 0) { ec0-- }
+		for c := sc0; c <= ec0; c++ { if rn := t.cells[off+c]; rn != 0 { sb.WriteRune(rn) } }
 	}
 	return sb.String()
 }
-func isSelWordRune(r rune) bool {
-	if r <= ' ' { return false }
-	switch r {
-	case '(', ')', '[', ']', '{', '}', '<', '>', '"', '\'', '`', ',', ';', '|', '│', '─', '━', '┌', '┐', '└', '┘', '├', '┤', '┬', '┴', '┼':
-		return false
-	}
-	return true
-}
+func isSelWordRune(r rune) bool { if r <= ' ' { return false }; switch r { case '(', ')', '[', ']', '{', '}', '<', '>', '"', '\'', '`', ',', ';', '|', '│', '─', '━', '┌', '┐', '└', '┘', '├', '┤', '┬', '┴', '┼': return false }; return true }
 func (t *OutputTracker) WordAt(row1, col1 int) (int, int, string) {
-	t.mu.Lock(); defer t.mu.Unlock()
-	if row1 < 1 || row1 > t.termRows || col1 < 1 || col1 > t.termCols { return 0, 0, "" }
-	p := t.physRow(row1 - 1); rl := t.rowLen[p]; c0 := col1 - 1
-	if c0 >= rl { return 0, 0, "" }
-	off := p * t.termCols; if c0 > 0 && t.cells[off+c0] == 0 { c0-- }
-	if !isSelWordRune(t.cells[off+c0]) { return 0, 0, "" }
-	sc, ec := c0, c0
-	for sc > 0 {
-		prev := sc - 1; if t.cells[off+prev] == 0 && prev > 0 { prev-- }
-		if !isSelWordRune(t.cells[off+prev]) { break }
-		sc = prev
-	}
+	t.mu.Lock(); defer t.mu.Unlock(); if row1 < 1 || row1 > t.termRows || col1 < 1 || col1 > t.termCols { return 0, 0, "" }
+	p := t.physRow(row1 - 1); rl := t.rowLen[p]; c0 := col1 - 1; if c0 >= rl { return 0, 0, "" }
+	off := p * t.termCols; if c0 > 0 && t.cells[off+c0] == 0 { c0-- }; if !isSelWordRune(t.cells[off+c0]) { return 0, 0, "" }; sc, ec := c0, c0
+	for sc > 0 { prev := sc - 1; if t.cells[off+prev] == 0 && prev > 0 { prev-- }; if !isSelWordRune(t.cells[off+prev]) { break }; sc = prev }
 	if ec+1 < rl && t.cells[off+ec+1] == 0 { ec++ }
-	for ec+1 < rl {
-		nxt := ec + 1
-		if !isSelWordRune(t.cells[off+nxt]) { break }
-		ec = nxt
-		if ec+1 < rl && t.cells[off+ec+1] == 0 { ec++ }
-	}
-	var sb strings.Builder; sb.Grow(ec - sc + 1)
-	for c := sc; c <= ec; c++ { if rn := t.cells[off+c]; rn != 0 { sb.WriteRune(rn) } }
-	return sc + 1, ec + 1, sb.String()
+	for ec+1 < rl { nxt := ec + 1; if !isSelWordRune(t.cells[off+nxt]) { break }; ec = nxt; if ec+1 < rl && t.cells[off+ec+1] == 0 { ec++ } }
+	var sb strings.Builder; sb.Grow(ec - sc + 1); for c := sc; c <= ec; c++ { if rn := t.cells[off+c]; rn != 0 { sb.WriteRune(rn) } }; return sc + 1, ec + 1, sb.String()
 }
 
 func buildPlainTarget(buf []byte, pl string) (plainTarget, []byte) {
@@ -163,59 +136,103 @@ func (t *OutputTracker) matchDirectRowTopRow(row1 int, plainLines []string) int 
 	for idx := range pts { if !matchRowTarget(tr, nm, rc, &pts[idx]) { continue }; if cand := row1 - idx; cand >= 1 { if sc := t.countMatchedTargetsLocked(cand, pts); sc > bestSc { bestSc, bestTop = sc, cand } } }
 	if n <= len(t.cachePL) { t.cacheVer, t.cacheRow, t.cacheN, t.cacheTop = t.gridVer, row1, n, bestTop; for i := range n { t.cachePL[i] = plainLines[i] } }; return bestTop
 }
-func scanASCIIRun(b []byte, i int) int { for n := len(b); i+8 <= n; i += 8 { w := binary.LittleEndian.Uint64(b[i : i+8]); if ((w | (w - 0x2020202020202020) | (w + 0x0101010101010101)) & 0x8080808080808080) != 0 { break } }; for i < len(b) && uint8(b[i]-0x20) < 0x5f { i++ }; return i }
-func scanCSIParamRun(b []byte, i, lim int) int { for i+8 <= lim { w := binary.LittleEndian.Uint64(b[i : i+8]); if ((w | (w - 0x3030303030303030) | (0x3b3b3b3b3b3b3b3b - w)) & 0x8080808080808080) != 0 { break }; i += 8 }; for i < lim && uint8(b[i]-0x30) <= 0x0b { i++ }; return i }
 
+func scanASCIIRun(b []byte, i int) int {
+	for n := len(b); i+8 <= n; i += 8 { w := binary.LittleEndian.Uint64(b[i : i+8]); if m := (w | (w - 0x2020202020202020) | (w + 0x0101010101010101)) & 0x8080808080808080; m != 0 { return i + bits.TrailingZeros64(m)>>3 } }
+	for i < len(b) && uint8(b[i]-0x20) < 0x5f { i++ }; return i
+}
+func scanCSIParamRun(b []byte, i, lim int) int {
+	for i+8 <= lim { w := binary.LittleEndian.Uint64(b[i : i+8]); if m := (w | (w - 0x3030303030303030) | (0x3b3b3b3b3b3b3b3b - w)) & 0x8080808080808080; m != 0 { return i + bits.TrailingZeros64(m)>>3 }; i += 8 }
+	for i < lim && uint8(b[i]-0x30) <= 0x0b { i++ }; return i
+}
+func runeWidthFast(r rune) int {
+	if (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3040 && r <= 0x33BF) || (r >= 0xAC00 && r <= 0xD7A3) { return 2 }
+	if (r >= 0x2500 && r <= 0x25FC) || (r >= 0x2010 && r <= 0x2319) || (r >= 0x2800 && r <= 0x28FF) || r == 0x2726 { return 1 }
+	return width.RuneWidth(r)
+}
+func (t *OutputTracker) ensureOutBuf(out, chunk []byte, copyFrom, upto, n int) []byte {
+	if out == nil { if cap(t.outBuf) < n+32 { t.outBuf = make([]byte, 0, max(n+32, 16384)) }; out = t.outBuf[:0] }
+	if upto > copyFrom { out = append(out, chunk[copyFrom:upto]...) }
+	return out
+}
+
+// ProcessWithMeta parses terminal output, strips HUD markers, and tracks cell contents.
+// Returned slice may alias chunk or an internal scratch buffer valid until the next Process call.
 func (t *OutputTracker) ProcessWithMeta(chunk []byte) (cleaned []byte, sawEraseOrJump bool, inSync bool) {
 	if len(chunk) == 0 { return nil, false, t.InSyncOutput() }; t.mu.Lock(); t.gridVer++
 	var out []byte; var evBuf [4]hudMarkerEvent; evs, cb, copyFrom, n := evBuf[:0], t.OnHudMarker, 0, len(chunk)
-	ensureOut := func(upto int) { if out == nil { out = make([]byte, 0, n+32) }; if upto > copyFrom { out = append(out, chunk[copyFrom:upto]...) } }
-	if t.state != stNormal { out = make([]byte, 0, n+32) }
-loop:
+	if t.state != stNormal { out = t.ensureOutBuf(nil, chunk, 0, 0, n) }
+	maxC, p := t.termCols, t.physRow(t.curRow-1); row := t.cells[p*maxC : p*maxC+maxC]; rl, hasWide, c0, u8 := t.rowLen[p], t.rowHasWide[p], t.curCol-1, t.utf8Len
 	for i := 0; i < n; {
 		if t.state == stNormal {
-			b := chunk[i]
-			if uint8(b-0x20) < 0x5f {
-				t.utf8Len = 0; end := scanASCIIRun(chunk, i+1); p, maxC, c0 := t.physRow(t.curRow-1), t.termCols, t.curCol-1
-				row, rl, runLen := t.cells[p*maxC:p*maxC+maxC], t.rowLen[p], end-i; if c0 > rl { for g := rl; g < c0; g++ { row[g] = ' ' } }
-				if c0 == maxC-1 { if t.rowHasWide[p] && row[c0] == 0 && c0 > 0 { row[c0-1] = ' ' }; row[c0] = rune(chunk[end-1]); t.rowLen[p] = maxC } else {
-					avail := maxC - 1 - c0; k := min(runLen, avail)
-					if !t.rowHasWide[p] { src, dst, j := chunk[i:i+k], row[c0:c0+k], 0; for ; j+4 <= k; j += 4 { dst[j], dst[j+1], dst[j+2], dst[j+3] = rune(src[j]), rune(src[j+1]), rune(src[j+2]), rune(src[j+3]) }; for ; j < k; j++ { dst[j] = rune(src[j]) }; c0 += k } else { for j := range k { if c0 < rl && row[c0] == 0 && c0 > 0 { row[c0-1] = ' ' }; row[c0] = rune(chunk[i+j]); if c0+1 < rl && row[c0+1] == 0 { row[c0+1] = ' ' }; c0++ } }
-					if runLen > avail { if t.rowHasWide[p] && maxC-1 < rl && row[maxC-1] == 0 && maxC > 1 { row[maxC-2] = ' ' }; row[maxC-1] = rune(chunk[end-1]); t.rowLen[p], c0 = maxC, maxC-1 } else if c0 > rl { t.rowLen[p] = c0 }
+		normal:
+			for i < n {
+				b := chunk[i]
+				if uint8(b-0x20) < 0x5f {
+					u8 = 0; end := scanASCIIRun(chunk, i+1)
+					if c0 == maxC-1 { if hasWide && row[c0] == 0 && c0 > 0 { row[c0-1] = ' ' }; last := rune(chunk[end-1]); row[c0], rl, t.lastRune, i = last, maxC, last, end; continue }
+					if c0 > rl { for g := rl; g < c0; g++ { row[g] = ' ' } }
+					runLen, avail := end-i, maxC-1-c0; k := min(runLen, avail)
+					if !hasWide {
+						src, dst, j := chunk[i:i+k], row[c0:c0+k], 0
+						if k > 0 { _, _ = src[k-1], dst[k-1] }
+						for ; j+8 <= k; j += 8 { dst[j], dst[j+1], dst[j+2], dst[j+3], dst[j+4], dst[j+5], dst[j+6], dst[j+7] = rune(src[j]), rune(src[j+1]), rune(src[j+2]), rune(src[j+3]), rune(src[j+4]), rune(src[j+5]), rune(src[j+6]), rune(src[j+7]) }
+						for ; j < k; j++ { dst[j] = rune(src[j]) }; c0 += k
+					} else { for j := range k { if c0 < rl && row[c0] == 0 && c0 > 0 { row[c0-1] = ' ' }; row[c0] = rune(chunk[i+j]); if c0+1 < rl && row[c0+1] == 0 { row[c0+1] = ' ' }; c0++ } }
+					if runLen > avail { if hasWide && maxC-1 < rl && row[maxC-1] == 0 && maxC > 1 { row[maxC-2] = ' ' }; row[maxC-1], rl, c0 = rune(chunk[end-1]), maxC, maxC-1 } else if c0 > rl { rl = c0 }
+					t.lastRune, i = rune(chunk[end-1]), end; continue
 				}
-				t.curCol, t.lastRune, i = c0+1, rune(chunk[end-1]), end; continue
-			}
-			if b == 0x1b && i+1 < n {
-				if nxt := chunk[i+1]; nxt == '[' {
-					if i+3 < n && chunk[i+2] == '0' && chunk[i+3] == 'm' { t.utf8Len = 0; i += 4; continue }
-					lim := min(n, i+maxTrackedCSILen); j := scanCSIParamRun(chunk, i+2, lim); if j < lim && chunk[j] == 'm' { t.utf8Len = 0; i = j + 1; continue }
-					if j < lim && uint8(chunk[j]-0x40) > 0x3e { for j < lim && uint8(chunk[j]-0x40) > 0x3e && chunk[j] != 0x1b { j++ } }
-					if j < lim && chunk[j] != 0x1b { t.utf8Len = 0; if chunk[j] != 'm' && t.handleCSIBytesLocked(chunk[i+2:j], chunk[j], &sawEraseOrJump) { ensureOut(j + 1); out = append(out, SeqEnableClickMouse...); copyFrom = j + 1 }; i = j + 1; continue }
-				} else if nxt == ']' && i+2 < n {
-					if chunk[i+2] != '8' && chunk[i+2] != '7' { for j := i + 2; j < n; j++ { if chunk[j] == 0x07 { i = j + 1; continue loop }; if chunk[j] == 0x1b && j+1 < n && chunk[j+1] == '\\' { i = j + 2; continue loop } } } else { for j, lim := i+2, min(n, i+maxTrackedOSCLen); j < lim; j++ { if chunk[j] == 0x07 || (chunk[j] == 0x1b && j+1 < n && chunk[j+1] == '\\') { endPos := j + 1; if chunk[j] == 0x1b { endPos = j + 2 }; if ev, stripped := t.tryConsumeHudMarkerLocked(chunk[i+2 : j]); stripped { if cb != nil && ev.lineCount > 0 { evs = append(evs, ev) }; ensureOut(i); copyFrom = endPos }; t.utf8Len, i = 0, endPos; continue loop }; if chunk[j] == 0x1b { break } } }
+				if b == 0x1b {
+					if i+1 < n {
+						if nxt := chunk[i+1]; nxt == '[' {
+							if i+3 < n && chunk[i+2] == '0' && chunk[i+3] == 'm' { u8 = 0; i += 4; continue }
+							if i+3 < n && chunk[i+2] == '2' && chunk[i+3] == 'K' { u8, rl, hasWide, sawEraseOrJump = 0, 0, false, true; i += 4; continue }
+							lim := min(n, i+maxTrackedCSILen); j := scanCSIParamRun(chunk, i+2, lim); if j < lim && chunk[j] == 'm' { u8 = 0; i = j + 1; continue }
+							if j < lim && uint8(chunk[j]-0x40) > 0x3e { for j < lim && uint8(chunk[j]-0x40) > 0x3e && chunk[j] != 0x1b { j++ } }
+							if j < lim && chunk[j] != 0x1b {
+								u8 = 0
+								if chunk[j] != 'm' {
+									t.curCol, t.rowLen[p], t.rowHasWide[p], t.utf8Len = c0+1, rl, hasWide, 0
+									if t.handleCSIBytesLocked(chunk[i+2:j], chunk[j], &sawEraseOrJump) { out = append(t.ensureOutBuf(out, chunk, copyFrom, j+1, n), SeqEnableClickMouse...); copyFrom = j + 1 }
+									maxC, p = t.termCols, t.physRow(t.curRow-1); row = t.cells[p*maxC : p*maxC+maxC]; rl, hasWide, c0, u8 = t.rowLen[p], t.rowHasWide[p], t.curCol-1, t.utf8Len
+								}
+								i = j + 1; continue
+							}
+						} else if nxt == ']' && i+2 < n {
+							if chunk[i+2] != '8' && chunk[i+2] != '7' { for j := i + 2; j < n; j++ { if chunk[j] == 0x07 { i = j + 1; continue normal }; if chunk[j] == 0x1b && j+1 < n && chunk[j+1] == '\\' { i = j + 2; continue normal } } } else { for j, lim := i+2, min(n, i+maxTrackedOSCLen); j < lim; j++ { if chunk[j] == 0x07 || (chunk[j] == 0x1b && j+1 < n && chunk[j+1] == '\\') { endPos := j + 1; if chunk[j] == 0x1b { endPos = j + 2 }; if ev, stripped := t.tryConsumeHudMarkerLocked(chunk[i+2 : j]); stripped { if cb != nil && ev.lineCount > 0 { evs = append(evs, ev) }; out = t.ensureOutBuf(out, chunk, copyFrom, i, n); copyFrom = endPos }; u8, i = 0, endPos; continue normal }; if chunk[j] == 0x1b { break } } }
+						}
+					}
+					out = t.ensureOutBuf(out, chunk, copyFrom, i, n); copyFrom, u8 = n, 0; t.seqBuf = append(t.seqBuf[:0], b); t.state = stEsc; i++; break
 				}
+				if b == '\r' { u8, c0 = 0, 0; i++; continue }
+				if b == '\n' { u8 = 0; t.curCol, t.rowLen[p], t.rowHasWide[p], t.utf8Len = c0+1, rl, hasWide, 0; t.lineFeedLocked(); p = t.physRow(t.curRow - 1); row = t.cells[p*maxC : p*maxC+maxC]; rl, hasWide = t.rowLen[p], t.rowHasWide[p]; i++; continue }
+				if b >= 0xE1 && b <= 0xEF && b != 0xED && u8 == 0 && i+2 < n && (chunk[i+1]&0xC0) == 0x80 && (chunk[i+2]&0xC0) == 0x80 {
+					for i+2 < n && chunk[i] >= 0xE1 && chunk[i] <= 0xEF && chunk[i] != 0xED && (chunk[i+1]&0xC0) == 0x80 && (chunk[i+2]&0xC0) == 0x80 {
+						r := rune(chunk[i]&0x0F)<<12 | rune(chunk[i+1]&0x3F)<<6 | rune(chunk[i+2]&0x3F); w := runeWidthFast(r); if w <= 0 { i += 3; continue }
+						t.lastRune = r; if c0 > rl { for g := rl; g < c0; g++ { row[g] = ' ' } }; if hasWide && c0 < rl && row[c0] == 0 && c0 > 0 { row[c0-1] = ' ' }; row[c0] = r
+						if w >= 2 { hasWide = true; if c0+1 < maxC { if c0+2 < rl && row[c0+2] == 0 { row[c0+2] = ' ' }; row[c0+1] = 0; if c0+2 > rl { rl = c0 + 2 } } else if c0+1 > rl { rl = c0 + 1 }; c0 = min(maxC-1, c0+2) } else { if hasWide && c0+1 < rl && row[c0+1] == 0 { row[c0+1] = ' ' }; if c0+1 > rl { rl = c0 + 1 }; if c0+1 < maxC { c0++ } }
+						i += 3
+					}
+					continue
+				}
+				if b >= 0x80 && u8 == 0 && utf8.FullRune(chunk[i:]) { r, sz := utf8.DecodeRune(chunk[i:]); if r != utf8.RuneError || sz > 1 { t.curCol, t.rowLen[p], t.rowHasWide[p], t.utf8Len = c0+1, rl, hasWide, 0; t.putRuneLocked(r); rl, hasWide, c0 = t.rowLen[p], t.rowHasWide[p], t.curCol-1 }; i += sz; continue }
+				t.curCol, t.rowLen[p], t.rowHasWide[p], t.utf8Len = c0+1, rl, hasWide, u8; t.consumeNormalByteLocked(b); maxC, p = t.termCols, t.physRow(t.curRow-1); row = t.cells[p*maxC : p*maxC+maxC]; rl, hasWide, c0, u8 = t.rowLen[p], t.rowHasWide[p], t.curCol-1, t.utf8Len; i++
 			}
-			if b == '\r' { t.utf8Len, t.curCol = 0, 1; i++; continue }; if b == '\n' { t.utf8Len = 0; t.lineFeedLocked(); i++; continue }
-			if b == 0x1b { ensureOut(i); copyFrom = n; t.utf8Len = 0; t.seqBuf = append(t.seqBuf[:0], b); t.state = stEsc; i++; continue }
-			if b >= 0xE1 && b <= 0xEF && b != 0xED && t.utf8Len == 0 && i+2 < n && (chunk[i+1]&0xC0) == 0x80 && (chunk[i+2]&0xC0) == 0x80 {
-				for i+2 < n && chunk[i] >= 0xE1 && chunk[i] <= 0xEF && chunk[i] != 0xED && (chunk[i+1]&0xC0) == 0x80 && (chunk[i+2]&0xC0) == 0x80 { t.putRuneLocked(rune(chunk[i]&0x0F)<<12 | rune(chunk[i+1]&0x3F)<<6 | rune(chunk[i+2]&0x3F)); i += 3 }
-				continue
-			}
-			if b >= 0x80 && t.utf8Len == 0 && utf8.FullRune(chunk[i:]) { r, sz := utf8.DecodeRune(chunk[i:]); if r != utf8.RuneError || sz > 1 { t.putRuneLocked(r) }; i += sz; continue }
-			t.consumeNormalByteLocked(b); i++; continue
+			continue
 		}
 		b := chunk[i]; i++
 		switch t.state {
-		case stEsc: t.handleEscByteLocked(b, &out, &sawEraseOrJump)
+		case stEsc: t.curCol, t.rowLen[p], t.rowHasWide[p], t.utf8Len = c0+1, rl, hasWide, u8; t.handleEscByteLocked(b, &out, &sawEraseOrJump); maxC, p = t.termCols, t.physRow(t.curRow-1); row = t.cells[p*maxC : p*maxC+maxC]; rl, hasWide, c0, u8 = t.rowLen[p], t.rowHasWide[p], t.curCol-1, t.utf8Len
 		case stCharset: t.seqBuf = append(t.seqBuf, b); out = append(out, t.seqBuf...); t.seqBuf, t.state = t.seqBuf[:0], stNormal
-		case stCSI: if b == 0x1b { out = append(out, t.seqBuf...); t.seqBuf, t.state = append(t.seqBuf[:0], b), stEsc; continue }; t.seqBuf = append(t.seqBuf, b); if b >= 0x40 && b <= 0x7e { out = append(out, t.seqBuf...); if b != 'm' && t.handleCSIBytesLocked(t.seqBuf[2:len(t.seqBuf)-1], b, &sawEraseOrJump) { out = append(out, SeqEnableClickMouse...) }; t.seqBuf, t.state = t.seqBuf[:0], stNormal } else if len(t.seqBuf) >= maxTrackedCSILen { out = append(out, t.seqBuf...); t.seqBuf, t.state = t.seqBuf[:0], stNormal }
+		case stCSI: if b == 0x1b { out = append(out, t.seqBuf...); t.seqBuf, t.state = append(t.seqBuf[:0], b), stEsc; continue }; t.seqBuf = append(t.seqBuf, b); if b >= 0x40 && b <= 0x7e { out = append(out, t.seqBuf...); if b != 'm' { t.curCol, t.rowLen[p], t.rowHasWide[p], t.utf8Len = c0+1, rl, hasWide, u8; if t.handleCSIBytesLocked(t.seqBuf[2:len(t.seqBuf)-1], b, &sawEraseOrJump) { out = append(out, SeqEnableClickMouse...) }; maxC, p = t.termCols, t.physRow(t.curRow-1); row = t.cells[p*maxC : p*maxC+maxC]; rl, hasWide, c0, u8 = t.rowLen[p], t.rowHasWide[p], t.curCol-1, t.utf8Len }; t.seqBuf, t.state = t.seqBuf[:0], stNormal } else if len(t.seqBuf) >= maxTrackedCSILen { out = append(out, t.seqBuf...); t.seqBuf, t.state = t.seqBuf[:0], stNormal }
 		case stOSC: if b == 0x07 { if ev, stripped := t.tryConsumeHudMarkerLocked(t.seqBuf[2:]); stripped { if cb != nil && ev.lineCount > 0 { evs = append(evs, ev) } } else { out = append(append(out, t.seqBuf...), b) }; t.seqBuf, t.state = t.seqBuf[:0], stNormal } else if b == 0x1b { t.state = stOSCEsc } else { t.seqBuf = append(t.seqBuf, b); if (!matchLead(t.seqBuf, osc8LeadB) && !matchLead(t.seqBuf, osc7777LeadB)) || len(t.seqBuf) >= maxTrackedOSCLen { out = append(out, t.seqBuf...); t.seqBuf, t.state = t.seqBuf[:0], stOSCPass } }
-		case stOSCEsc: if b == '\\' { if ev, stripped := t.tryConsumeHudMarkerLocked(t.seqBuf[2:]); stripped { if cb != nil && ev.lineCount > 0 { evs = append(evs, ev) } } else { out = append(append(out, t.seqBuf...), 0x1b, '\\') }; t.seqBuf, t.state = t.seqBuf[:0], stNormal } else { out = append(out, t.seqBuf...); t.seqBuf, t.state = append(t.seqBuf[:0], 0x1b), stEsc; t.handleEscByteLocked(b, &out, &sawEraseOrJump) }
+		case stOSCEsc: if b == '\\' { if ev, stripped := t.tryConsumeHudMarkerLocked(t.seqBuf[2:]); stripped { if cb != nil && ev.lineCount > 0 { evs = append(evs, ev) } } else { out = append(append(out, t.seqBuf...), 0x1b, '\\') }; t.seqBuf, t.state = t.seqBuf[:0], stNormal } else { out = append(out, t.seqBuf...); t.seqBuf, t.state = append(t.seqBuf[:0], 0x1b), stEsc; t.curCol, t.rowLen[p], t.rowHasWide[p], t.utf8Len = c0+1, rl, hasWide, u8; t.handleEscByteLocked(b, &out, &sawEraseOrJump); maxC, p = t.termCols, t.physRow(t.curRow-1); row = t.cells[p*maxC : p*maxC+maxC]; rl, hasWide, c0, u8 = t.rowLen[p], t.rowHasWide[p], t.curCol-1, t.utf8Len }
 		case stOSCPass: out = append(out, b); if b == 0x07 { t.state = stNormal } else if b == 0x1b { t.state = stOSCPassEsc }; case stOSCPassEsc: out = append(out, b); if b == '\\' { t.state = stNormal } else if b != 0x1b { t.state = stOSCPass }; case stStr: out = append(out, b); if b == 0x1b { t.state = stStrEsc }; case stStrEsc: out = append(out, b); if b == '\\' { t.state = stNormal } else if b != 0x1b { t.state = stStr }
 		}
 		if t.state == stNormal { copyFrom = i }
 	}
-	if out == nil { out = chunk } else if t.state == stNormal && copyFrom < n { out = append(out, chunk[copyFrom:n]...) }
+	t.curCol, t.rowLen[p], t.rowHasWide[p], t.utf8Len = c0+1, rl, hasWide, u8
+	if out == nil { out = chunk } else { if t.state == stNormal && copyFrom < n { out = append(out, chunk[copyFrom:n]...) }; if cap(out) > frameMaxBytes*2 { t.outBuf = nil } else { t.outBuf = out } }
 	inSync = t.syncOutput; t.mu.Unlock(); if cb != nil { for _, ev := range evs { cb(ev.sessionID, ev.topRow, ev.lineCount) } }; return out, sawEraseOrJump, inSync
 }
 
@@ -225,7 +242,7 @@ func (t *OutputTracker) consumeNormalByteLocked(b byte) {
 	if utf8.FullRune(t.utf8Buf[:t.utf8Len]) { r, sz := utf8.DecodeRune(t.utf8Buf[:t.utf8Len]); t.utf8Len = 0; if r != utf8.RuneError || sz > 1 { t.putRuneLocked(r) } } else if t.utf8Len >= 4 { t.utf8Len = 0 }
 }
 func (t *OutputTracker) putRuneLocked(r rune) {
-	if r < 0x20 || (r >= 0x7f && r < 0xa0) { return }; w := 1; if r >= 0x80 { if (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3040 && r <= 0x33BF) || (r >= 0xAC00 && r <= 0xD7A3) { w = 2 } else if (r >= 0x2500 && r <= 0x25FC) || (r >= 0x2010 && r <= 0x2319) || (r >= 0x2800 && r <= 0x28FF) || r == 0x2726 { w = 1 } else if w = width.RuneWidth(r); w <= 0 { return } }
+	if r < 0x20 || (r >= 0x7f && r < 0xa0) { return }; w := 1; if r >= 0x80 { if w = runeWidthFast(r); w <= 0 { return } }
 	t.lastRune = r; p, c0, maxC := t.physRow(t.curRow-1), t.curCol-1, t.termCols; row, rl := t.cells[p*maxC:p*maxC+maxC], t.rowLen[p]
 	if c0 > rl { for g := rl; g < c0; g++ { row[g] = ' ' } }; if t.rowHasWide[p] && c0 < rl && row[c0] == 0 && c0 > 0 { row[c0-1] = ' ' }; row[c0] = r
 	if w >= 2 { t.rowHasWide[p] = true; if c0+1 < maxC { if c0+2 < rl && row[c0+2] == 0 { row[c0+2] = ' ' }; row[c0+1] = 0; if c0+2 > rl { t.rowLen[p] = c0 + 2 } } else if c0+1 > rl { t.rowLen[p] = c0 + 1 }; t.curCol = clamp1(t.curCol+2, maxC) } else { if t.rowHasWide[p] && c0+1 < rl && row[c0+1] == 0 { row[c0+1] = ' ' }; if c0+1 > rl { t.rowLen[p] = c0 + 1 }; t.curCol = clamp1(t.curCol+1, maxC) }

@@ -1,4 +1,4 @@
-//go:build darwin || linux
+//go:build darwin || linux || freebsd || openbsd || netbsd
 
 package actions
 import ("os"; "path/filepath"; "strconv"; "syscall"; "testing"; "time"; "github.com/redpeak5421/antigravity-hud/internal/core")

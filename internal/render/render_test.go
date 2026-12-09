@@ -171,6 +171,27 @@ func TestV066BarsIconsQuotaVarsAndOpenDir(t *testing.T) {
 	if strings.Contains(l0, "│  │") || !strings.Contains(l0, "[Ultra]") || !strings.Contains(l0, "[XHigh]") || !strings.Contains(l1, "24%") || !strings.Contains(l1, "Gem 5h:85.8%") || !strings.Contains(l1, "[≡]") {
 		t.Fatalf("custom lines output unexpected:\nL0: %s\nL1: %s", l0, l1)
 	}
+
+	// 6. All atomic & composite custom-line variables, aliases, literals & cache determinism
+	sAll := makeRichSnapshot(); sAll.TerminalWidth, sAll.Config = 220, core.PresetConfig(core.PresetFull)
+	sAll.Config.Display.ShowClipboard, sAll.Config.Display.ShowRecentScreenshots = true, true
+	sAll.Status.Product = "GeminiCLI"
+	sAll.Status.Quota["3p-5h"] = core.StatusLineQuotaBucket{RemainingFraction: f32(0.75)}
+	sAll.Status.Quota["credits"] = core.StatusLineQuotaBucket{RemainingAmount: i64(250)}
+	sAll.Config.Lines = []string{
+		"HUD | {model-name} {effort} {provider} {mode} {vim} | {session} | {git_branch} {git_ahead_behind} {git_stats} {git_files} {git_stash} {undo}",
+		"{context_bar} {context_pct} ({context_tokens}) {context_remaining} {cache} {compact_eta} | {plan_tier} {usage_bar} {gemini_quota} {claude_quota} {credits} {quota_pace} {banked_resets}",
+		"{tps} {sparkline} {cost} {sandbox} {customizations} {timer} | {active_tool} {tool_counts} | {clipboard} {screenshot} {attachments} | {preset} {theme} {dashboard} | drop {nonexistent}",
+		"{media} | {agents} | {todos} | {stash} | {ports}",
+	}
+	a1, a2 := Render(sAll), Render(sAll)
+	checkOut("all-vars", a1, 220)
+	if a1.Text != a2.Text || len(a1.Rects) != len(a2.Rects) { t.Fatal("cached custom lines render not deterministic") }
+	ap := width.StripANSI(a1.Text)
+	for _, want := range []string{"HUD", "[High]", "(GeminiCLI)", "[Auto]", "[NORMAL]", "+148/-23", "(4f", "{stash:1}", "Undo", "68%", "144k/200k", "32% left", "In:42k", "~9t", "Cr:250", "+3↻", "86 tok/s", "$0.18", "Sandbox", "2 rules", "18m", "edit_file", "read_file×6", "Clip", "Shot", "#1 bug.png"} {
+		if !strings.Contains(ap, want) { t.Fatalf("all-vars missing %q in:\n%s", want, ap) }
+	}
+	if strings.Contains(ap, "drop") { t.Fatalf("unknown var clause should collapse: %s", ap) }
 }
 
 func TestV067ToastBubbleLineAndInlineModes(t *testing.T) {
@@ -252,6 +273,72 @@ func TestV067ToastBubbleLineAndInlineModes(t *testing.T) {
 	narBase.Config.Display.ToastStyle = "inline"
 	narToast := *narBase; narToast.UI.ToastMessage, narToast.UI.ToastExpiresAt = "Opened in Finder: project", &exp
 	if len(Render(&narToast).Lines) != len(Render(narBase).Lines) { t.Fatal("narrow inline toast caused extra row wrap") }
+
+	// Regression: custom `lines` with `{toast}` and custom `elementOrder` with `"toast"` must obey ToastStyle
+	// and NEVER leak inline toast or shift controls when floating bubble mode is active inside wrap.
+	customLines := []string{"{model} | {project} | {toast} {preset} {theme} {dashboard}", "{context} | {quota}"}
+	for _, tc := range []struct {
+		name string
+		cfg  func(*core.Config)
+	}{
+		{"custom-lines", func(c *core.Config) { c.Lines = append([]string(nil), customLines...) }},
+		{"custom-element-order", func(c *core.Config) { c.ElementOrder = []string{core.ElementModel, core.ElementProject, "toast", core.ElementControls, core.ElementContext, core.ElementQuota} }},
+	} {
+		t.Setenv("AGY_HUD_PTY_ACTIVE", "1")
+		cBase := makeRichSnapshot(); cBase.GeneratedAt, cBase.TerminalWidth, cBase.Config = now, 160, core.PresetConfig(core.PresetFull)
+		tc.cfg(&cBase.Config)
+		baseOut := Render(cBase)
+		baseCtrl := map[string]core.Rect{}
+		for _, r := range baseOut.Rects {
+			if r.ID == "ctrl.preset" || r.ID == "ctrl.theme" || r.ID == "ctrl.dashboard" { baseCtrl[r.ID] = r }
+		}
+		if len(baseCtrl) != 3 { t.Fatalf("[%s] expected 3 control rects, got %+v", tc.name, baseCtrl) }
+
+		// 1. Default ToastStyle="bubble" inside wrap: zero inline toast text & zero shift on controls
+		cBub := *cBase; cBub.UI.ToastMessage, cBub.UI.ToastExpiresAt = "Preset: full", &exp
+		bubOut := Render(&cBub)
+		if strings.Contains(width.StripANSI(bubOut.Text), "Preset: full") {
+			t.Fatalf("[%s] bubble mode leaked inline {toast}: %s", tc.name, width.StripANSI(bubOut.Text))
+		}
+		for _, r := range bubOut.Rects {
+			if br, ok := baseCtrl[r.ID]; ok && (br.X != r.X || br.Y != r.Y || br.W != r.W) {
+				t.Fatalf("[%s] bubble mode shifted %q: before=%+v after=%+v", tc.name, r.ID, br, r)
+			}
+		}
+
+		// 2. ToastStyle="line" with {toast}: Row 0 & Row 1 unshifted, toast only on standalone bottom row
+		t.Setenv("AGY_HUD_PTY_ACTIVE", "")
+		cLine := cBub; cLine.Config.Display.ToastStyle = "line"
+		lineOut := Render(&cLine)
+		if len(lineOut.Lines) != len(baseOut.Lines)+1 {
+			t.Fatalf("[%s] line mode expected %d lines, got %d", tc.name, len(baseOut.Lines)+1, len(lineOut.Lines))
+		}
+		for i := range baseOut.Lines {
+			if lineOut.Lines[i] != baseOut.Lines[i] { t.Fatalf("[%s] line mode mutated row %d", tc.name, i) }
+		}
+		if !strings.Contains(width.StripANSI(lineOut.Lines[len(lineOut.Lines)-1]), "Preset: full") {
+			t.Fatalf("[%s] line mode missing standalone bottom toast: %q", tc.name, width.StripANSI(lineOut.Lines[len(lineOut.Lines)-1]))
+		}
+
+		// 3. ToastStyle="inline" with {toast}: renders exactly once (no duplicate from renderToast)
+		cIn := cBub; cIn.Config.Display.ToastStyle = "inline"
+		inPlain := width.StripANSI(Render(&cIn).Text)
+		if n := strings.Count(inPlain, "Preset: full"); n != 1 {
+			t.Fatalf("[%s] inline mode expected toast count=1, got %d in %q", tc.name, n, inPlain)
+		}
+
+		// 4. ToastStyle="off" and ShowToast=false with {toast}: zero toast text renders
+		for _, offFn := range []func(*core.Config){
+			func(c *core.Config) { c.Display.ToastStyle = "off" },
+			func(c *core.Config) { c.Display.ShowToast = false },
+		} {
+			cOff := cIn
+			offFn(&cOff.Config)
+			if txt := width.StripANSI(Render(&cOff).Text); strings.Contains(txt, "Preset: full") {
+				t.Fatalf("[%s] suppressed {toast} leaked: %q", tc.name, txt)
+			}
+		}
+	}
 }
 
 func BenchmarkRenderStandard(b *testing.B) { b.Setenv("NO_COLOR", ""); b.Setenv("AGY_HUD_COLOR_TIER", "truecolor"); s := makeRichSnapshot(); s.TerminalWidth, s.Config = 120, core.PresetConfig(core.PresetStandard); b.ReportAllocs(); b.ResetTimer(); for range b.N { _ = Render(s) } }
@@ -259,3 +346,12 @@ func BenchmarkRenderFull180(b *testing.B) { b.Setenv("NO_COLOR", ""); b.Setenv("
 func BenchmarkRenderNarrowFold72(b *testing.B) { b.Setenv("NO_COLOR", ""); b.Setenv("AGY_HUD_COLOR_TIER", "truecolor"); s := makeRichSnapshot(); s.TerminalWidth, s.Config = 72, core.PresetConfig(core.PresetFull); s.Config.LineWrap = core.LineWrapHybrid; b.ReportAllocs(); b.ResetTimer(); for range b.N { _ = Render(s) } }
 func BenchmarkRenderDrawerContext(b *testing.B) { b.Setenv("NO_COLOR", ""); b.Setenv("AGY_HUD_COLOR_TIER", "truecolor"); s := makeRichSnapshot(); b.ReportAllocs(); b.ResetTimer(); for range b.N { _ = RenderDrawer(s, core.DrawerContext, 120) } }
 func BenchmarkRenderDrawerQuota(b *testing.B) { b.Setenv("NO_COLOR", ""); b.Setenv("AGY_HUD_COLOR_TIER", "truecolor"); s := makeRichSnapshot(); b.ReportAllocs(); b.ResetTimer(); for range b.N { _ = RenderDrawer(s, core.DrawerQuota, 120) } }
+func BenchmarkRenderCustomLines(b *testing.B) {
+	b.Setenv("NO_COLOR", ""); b.Setenv("AGY_HUD_COLOR_TIER", "truecolor")
+	s := makeRichSnapshot(); s.TerminalWidth, s.Config = 160, core.PresetConfig(core.PresetFull)
+	s.Config.Lines = []string{
+		"{model_name} {effort} | {project} | {git_branch} {git_ahead_behind} {git_diff} | {preset} {theme} {dashboard}",
+		"{context_bar} {context_pct} ({context_tokens}) | {quota_bar} {quota_gem} | {tok_rate} {sparkline} {cost} | {active_tool} {duration}",
+	}
+	b.ReportAllocs(); b.ResetTimer(); for range b.N { _ = Render(s) }
+}

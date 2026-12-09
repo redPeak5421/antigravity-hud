@@ -92,3 +92,59 @@ func TestUpdaterCoreSecurityAndEndToEnd(t *testing.T) {
 	if n := NotifyActiveSessions(); n != 2 || len(signaled) != 2 || isReg(filepath.Join(stDir, "dock-0.pid")) { t.Fatalf("notify: n=%d sigs=%v", n, signaled) }
 	InvalidateSnapshotCaches(); called := false; if sr, e := Run(context.Background(), Options{ExecutablePath: gExe, Force: true, Fetcher: ft, OnUpdated: func(*Result) { called = true }}); e != nil || !sr.Updated || !called || isReg(core.SnapshotCachePath("s1")) { t.Fatalf("OnUpdated: %+v %v %v", sr, e, called) }
 }
+
+func TestUpdaterFetcherFallbackAndWindowsCmdPreservation(t *testing.T) {
+	// 1. Verify wget header parser & curl -> wget -> pwsh fallback chain.
+	if c, l := parseWgetHeaders("  HTTP/1.1 302 Found\r\n  Location: https://cdn.example/a.zip\r\n"); c != 302 || l != "https://cdn.example/a.zip" { t.Fatalf("parseWgetHeaders: %d %q", c, l) }
+	if runtime.GOOS != "windows" {
+		tmp := t.TempDir()
+		fakeWget := filepath.Join(tmp, "wget")
+		_ = os.WriteFile(fakeWget, []byte("#!/bin/sh\nout=''\nwhile [ $# -gt 0 ]; do case \"$1\" in -O) out=\"$2\"; shift ;; esac; shift; done\nprintf 'WGET_BODY' > \"$out\"\nprintf '  HTTP/1.1 200 OK\\r\\n' >&2\n"), 0o755)
+		fakePwsh := filepath.Join(tmp, "pwsh")
+		_ = os.WriteFile(fakePwsh, []byte("#!/bin/sh\nprintf 'PWSH_BODY:%s' \"$AGY_FETCH_URL\" > \"$AGY_FETCH_OUT\"\nprintf '200\\n\\n'\n"), 0o755)
+		origLP := lookPathFn; t.Cleanup(func() { lookPathFn = origLP })
+		lookPathFn = func(name string) (string, error) { if name == "wget" { return fakeWget, nil }; return "", exec.ErrNotFound }
+		resp, err := defaultFetch(context.Background(), FetchRequest{URL: "https://example.invalid/a", Headers: map[string]string{"Accept": "application/json"}, MaxBytes: 1024})
+		if err != nil || resp.StatusCode != 200 || string(resp.Body) != "WGET_BODY" { t.Fatalf("wget fallback: %+v %v", resp, err) }
+		lookPathFn = func(name string) (string, error) { if name == "pwsh" { return fakePwsh, nil }; return "", exec.ErrNotFound }
+		resp, err = defaultFetch(context.Background(), FetchRequest{URL: "https://example.invalid/b", Headers: map[string]string{"User-Agent": "hud/0.6.7"}, MaxBytes: 1024})
+		if err != nil || resp.StatusCode != 200 || string(resp.Body) != "PWSH_BODY:https://example.invalid/b" { t.Fatalf("pwsh fallback: %+v %v", resp, err) }
+		lookPathFn = func(string) (string, error) { return "", exec.ErrNotFound }
+		if _, err := defaultFetch(context.Background(), FetchRequest{URL: "https://example.invalid/c"}); err == nil { t.Fatal("expected error when no HTTP client exists") }
+	}
+
+	// 2. Verify Windows plugin update preserves bin/antigravity-hud.cmd alongside bin/antigravity-hud.exe.
+	r := t.TempDir(); cfg := filepath.Join(r, "cfg"); plug := filepath.Join(cfg, "plugins", core.PluginName); data := filepath.Join(cfg, "data")
+	for _, d := range []string{filepath.Join(plug, "bin"), filepath.Join(data, "bin")} { _ = os.MkdirAll(d, 0o755) }
+	for _, kv := range [][2]string{{"HOME", r}, {"AGY_GEMINI_CONFIG_DIR", cfg}, {"AGY_HUD_DATA_DIR", data}, {"PLUGIN_DATA", data}, {"AGY_HUD_GITHUB_API_URL", ""}, {"AGY_HUD_RELEASE_BASE_URL", ""}} { t.Setenv(kv[0], kv[1]) }
+	origV := core.Version; core.Version = "0.1.0"; t.Cleanup(func() { core.Version = origV })
+	cmdContent := "@echo off\r\nrem Antigravity HUD portable Windows launcher\r\n"
+	_ = os.WriteFile(filepath.Join(plug, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.1.0"}`), 0o644)
+	_ = os.WriteFile(filepath.Join(plug, "bin", "antigravity-hud.cmd"), []byte(cmdContent), 0o644)
+	_ = os.WriteFile(filepath.Join(plug, "bin", "antigravity-hud.exe"), []byte("MZ-OLD"), 0o755)
+	mkZip := func(fs map[string][]byte) []byte {
+		var b bytes.Buffer; zw := zip.NewWriter(&b)
+		for k, d := range fs { w, _ := zw.Create(k); _, _ = w.Write(d) }
+		_ = zw.Close(); return b.Bytes()
+	}
+	sha := func(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+	winBinArc := arcName("0.2.0", "windows", "amd64")
+	winBinZip := mkZip(map[string][]byte{"antigravity-hud.exe": []byte("MZ-NEW")})
+	// Plugin zip intentionally omits bin/antigravity-hud.cmd to prove preservation fallback works too.
+	plugZip := mkZip(map[string][]byte{"plugin.json": []byte(`{"name":"antigravity-hud","version":"0.2.0"}`), "hooks.json": []byte(`{"antigravity-hud":{}}`), "bin/antigravity-hud": []byte("#!/bin/sh\n")})
+	cs := fmt.Sprintf("%s  %s\n%s  %s\n", sha(winBinZip), winBinArc, sha(plugZip), PluginArchiveName)
+	ft := func(_ context.Context, req FetchRequest) (*FetchResponse, error) {
+		switch req.URL {
+		case "https://api.github.com/repos/redpeak5421/antigravity-hud/releases/latest": return &FetchResponse{StatusCode: 200, Body: []byte(`{"tag_name":"v0.2.0"}`)}, nil
+		case "https://github.com/redpeak5421/antigravity-hud/releases/download/v0.2.0/checksums.txt": return &FetchResponse{StatusCode: 200, Body: []byte(cs)}, nil
+		case "https://github.com/redpeak5421/antigravity-hud/releases/download/v0.2.0/" + winBinArc: return &FetchResponse{StatusCode: 200, Body: winBinZip}, nil
+		case "https://github.com/redpeak5421/antigravity-hud/releases/download/v0.2.0/" + PluginArchiveName: return &FetchResponse{StatusCode: 200, Body: plugZip}, nil
+		default: return &FetchResponse{StatusCode: 404}, nil
+		}
+	}
+	res, err := Run(context.Background(), Options{GOOS: "windows", GOARCH: "amd64", Fetcher: ft})
+	if err != nil || !res.Updated || !res.PluginUpdated { t.Fatalf("win update: %+v %v", res, err) }
+	if b, e := os.ReadFile(filepath.Join(plug, "bin", "antigravity-hud.exe")); e != nil || string(b) != "MZ-NEW" { t.Fatalf("win exe: %q %v", b, e) }
+	if b, e := os.ReadFile(filepath.Join(plug, "bin", "antigravity-hud.cmd")); e != nil || string(b) != cmdContent { t.Fatalf("win cmd not preserved: %q %v", b, e) }
+	if !isLauncherFile(filepath.Join(plug, "bin", "antigravity-hud.cmd")) { t.Fatal("expected .cmd recognized by isLauncherFile") }
+}

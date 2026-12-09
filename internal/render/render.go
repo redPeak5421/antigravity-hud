@@ -1,7 +1,7 @@
 package render
 
 import (
-	"math"; "net/url"; "os"; "strconv"; "strings"; "sync"; "sync/atomic"; "time"; "unicode/utf8"; "unsafe"
+	"math"; "net/url"; "os"; "strconv"; "strings"; "sync"; "sync/atomic"; "time"; "unsafe"
 	"github.com/redpeak5421/antigravity-hud/internal/config"; "github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/i18n"; "github.com/redpeak5421/antigravity-hud/internal/term"; "github.com/redpeak5421/antigravity-hud/internal/theme"; "github.com/redpeak5421/antigravity-hud/internal/width"
 )
 
@@ -80,12 +80,19 @@ func langIdx(s string) int             { switch s { case "en": return 0; case "z
 func buildCachedPal(p theme.Palette) cachedPal { cp := cachedPal{p: p, dim: computeDimSeq(p)}; var b [24]byte; for i := range cNone { if out, ok := appFGSeq(b[:0], p.Tier, cp.specOf(i)); ok { cp.seq[i] = string(out) } }; return cp }
 func (cp *cachedPal) specOf(ci int) theme.ColorSpec { specs := [cNone]theme.ColorSpec{cp.p.Model, cp.p.Effort, cp.p.Project, cp.p.GitBranch, cp.p.GitDirty, cp.p.GitAdded, cp.p.GitDeleted, cp.p.OK, cp.p.Warning, cp.p.CompactSoon, cp.p.Critical, cp.p.Muted, cp.p.Accent, cp.p.ToolRunning, cp.p.ToolDone, cp.p.ToolError, cp.p.Agent, cp.p.Media, cp.p.Stash}; if ci >= 0 && ci < cNone { return specs[ci] }; return theme.ColorSpec{} }
 func getConvURIs(escC string) *convURIs { if cur := lastURIs.Load(); cur != nil && cur.escC == escC { return cur }; cu := &convURIs{escC: escC}; suf := pick(escC != "", "?s="+escC, ""); for i, p := range uriPaths { cu.u[i] = "agy-hud://" + p + suf }; lastURIs.Store(cu); return cu }
-func visW(s string) int { for i := 0; i < len(s); i++ { if s[i] < 0x20 || s[i] > 0x7E { return visWSlow(s, i) } }; return len(s) }
+func barStyleOK(b core.BarStyle) bool { switch b { case core.BarStyleSmooth, core.BarStyleBlock, core.BarStyleShaded, core.BarStyleParallelogram, core.BarStylePill, core.BarStylePipe, core.BarStyleSegmented, core.BarStyleDiamond, core.BarStyleDot, core.BarStyleStar, core.BarStyleThin, core.BarStyleBraille, core.BarStyleASCII: return true }; return false }
+func visW(s string) int { for i := 0; i < len(s); i++ { if uint8(s[i]-0x20) >= 0x5f { return visWSlow(s, i) } }; return len(s) }
 func visWSlow(s string, i int) int {
-	w := i; for i < len(s) {
-		if c := s[i]; c >= 0x20 && c <= 0x7E { w++; i++; continue }; if s[i] == '\x1b' { return width.VisibleWidth(s) }
-		r, sz := utf8.DecodeRuneInString(s[i:]); if r == utf8.RuneError && sz <= 1 { return width.VisibleWidth(s) }
-		switch { case (r >= 0x00A1 && r <= 0x02FF && r != 0x00AD) || (r >= 0x2010 && r <= 0x2027) || (r >= 0x2190 && r <= 0x2319) || r == 0x23F1 || (r >= 0x2500 && r <= 0x25FC) || r == 0x2611 || r == 0x26A0 || (r >= 0x2713 && r <= 0x2726) || (r >= 0x2800 && r <= 0x28FF) || (r >= 0xE000 && r <= 0xF8FF): w++; case r == 0x26A1 || (r >= 0x1F300 && r <= 0x1F64F && !(r >= 0x1F3FB && r <= 0x1F3FF)) || (r >= 0x1F680 && r <= 0x1F6FF) || (r >= 0x1F900 && r <= 0x1F9FF) || (r >= 0x1FA70 && r <= 0x1FAFF): w += 2; default: return width.VisibleWidth(s) }; i += sz
+	w, n := i, len(s); for i < n {
+		c := s[i]; if uint8(c-0x20) < 0x5f { w++; i++; continue }; if c == '\x1b' { return width.VisibleWidth(s) }
+		if c >= 0xC2 && c <= 0xDF && i+1 < n && s[i+1]&0xC0 == 0x80 { if r := rune(c&0x1F)<<6 | rune(s[i+1]&0x3F); r >= 0x00A1 && r <= 0x02FF && r != 0x00AD { w++; i += 2; continue } } else if c >= 0xE1 && c <= 0xEF && c != 0xED && i+2 < n && s[i+1]&0xC0 == 0x80 && s[i+2]&0xC0 == 0x80 {
+			r := rune(c&0x0F)<<12 | rune(s[i+1]&0x3F)<<6 | rune(s[i+2]&0x3F)
+			if (r >= 0x2010 && r <= 0x2027) || (r >= 0x2190 && r <= 0x2319) || r == 0x23F1 || (r >= 0x2500 && r <= 0x25FC) || r == 0x2611 || r == 0x26A0 || (r >= 0x2713 && r <= 0x2726) || (r >= 0x2800 && r <= 0x28FF) || (r >= 0xE000 && r <= 0xF8FF) { w++; i += 3; continue }
+			if r == 0x26A1 { w += 2; i += 3; continue }
+		} else if c == 0xF0 && i+3 < n && s[i+1] >= 0x90 && s[i+1] <= 0xBF && s[i+2]&0xC0 == 0x80 && s[i+3]&0xC0 == 0x80 {
+			if r := rune(c&0x07)<<18 | rune(s[i+1]&0x3F)<<12 | rune(s[i+2]&0x3F)<<6 | rune(s[i+3]&0x3F); (r >= 0x1F300 && r <= 0x1F64F && !(r >= 0x1F3FB && r <= 0x1F3FF)) || (r >= 0x1F680 && r <= 0x1F6FF) || (r >= 0x1F900 && r <= 0x1F9FF) || (r >= 0x1FA70 && r <= 0x1FAFF) { w += 2; i += 4; continue }
+		}
+		return width.VisibleWidth(s)
 	}; return w
 }
 func truncTo(dst []byte, s string, maxW int) string { if maxW <= 0 || s == "" { return "" }; for i := 0; i < len(s); i++ { if s[i] < 0x20 || s[i] > 0x7E { if len(s) <= maxW && strings.IndexByte(s, '\t') < 0 { return s }; return width.Truncate(s, maxW, "…") } }; if len(s) <= maxW { return s }; if maxW == 1 { return "…" }; return b2s(append(append(dst, s[:maxW-1]...), "…"...)) }
@@ -196,7 +203,7 @@ type renderCtx struct {
 	snap *core.HudSnapshot; cfg *core.Config; cfgBuf core.Config; cp *cachedPal; cpBuf cachedPal; ic *IconSet; icBuf IconSet; cu *convURIs
 	preset core.Preset; stage, eff, icIdx int; escC, hov string; oscOK bool; now time.Time
 	buf, lineBuf, meta, tmp []byte; spans []spanRef; bars []barRef; placedBars []placedBar; segs []segment; rects []rectRef; lines []lineRef
-	rows [3][16]segment; seg0, sp0, bar0, segW int; sb1, sb2 [512]byte; sb3, lkBuf [256]byte; qa QuotaAnalysis; qwBuf [4]QuotaWindow; qgBuf [2]QuotaGroup; qcBuf int64; qaReady, patchedLines bool
+	rows [3][16]segment; seg0, sp0, bar0, segW int; sb1, sb2 [512]byte; sb3, lkBuf [256]byte; qa QuotaAnalysis; qwBuf [4]QuotaWindow; qgBuf [2]QuotaGroup; qcBuf int64; qaReady, patchedLines, toastEmitted bool
 }
 
 func (rc *renderCtx) refView(r strRef) string { if r.s >= 0 && r.e > r.s { return b2s(rc.meta[r.s:r.e]) }; if r.e == -1 { return rc.cu.u[-r.s-1] }; if r.e == -2 { return litTab[-r.s-1] }; return "" }
@@ -204,7 +211,7 @@ func (rc *renderCtx) initConfig(snap *core.HudSnapshot) {
 	c := &snap.Config; empty := c.Preset == "" && len(c.ElementOrder) == 0 && len(c.Lines) == 0 && !c.Display.ShowModel && c.Theme == ""
 	qdOK := c.Display.QuotaDisplay == "summary" || c.Display.QuotaDisplay == "bar" || c.Display.QuotaDisplay == "bar-only" || c.Display.QuotaDisplay == "bar-percent" || c.Display.QuotaDisplay == "percent"
 	tsOK := c.Display.ToastStyle == "" || c.Display.ToastStyle == "bubble" || c.Display.ToastStyle == "line" || c.Display.ToastStyle == "inline" || c.Display.ToastStyle == "off"
-	valid := !empty && (c.Preset == core.PresetZen || c.Preset == core.PresetCompact || c.Preset == core.PresetStandard || c.Preset == core.PresetFull) && (c.LineLayout == core.LineLayoutExpanded || c.LineLayout == core.LineLayoutCompact) && (c.LineWrap == core.LineWrapFold || c.LineWrap == core.LineWrapShed || c.LineWrap == core.LineWrapHybrid) && (c.IconMode == core.IconModeUnicode || c.IconMode == core.IconModeNerdFont || c.IconMode == core.IconModeASCII) && core.IsValidBarStyle(c.Display.BarStyle) && (c.Display.QuotaBarStyle == "" || core.IsValidBarStyle(c.Display.QuotaBarStyle)) && qdOK && tsOK && (c.Display.ModelFormat == "full" || c.Display.ModelFormat == "compact" || c.Display.ModelFormat == "short") && (c.Display.ContextValue == "percent" || c.Display.ContextValue == "tokens" || c.Display.ContextValue == "remaining" || c.Display.ContextValue == "both") && c.Separator != "" && c.PathLevels >= 0 && c.PathLevels <= 6 && c.Display.BarWidth >= 0 && c.Display.BarWidth <= 40 && c.Display.BarHeight >= 1 && c.Display.BarHeight <= 3 && c.Display.QuotaBarWidth >= 1 && c.Display.QuotaBarWidth <= 40 && themeIdx(c.Theme) >= 0 && langIdx(c.Language) >= 0 && len(c.ElementOrder) > 0 && c.Thresholds.ContextWarning > 0 && c.Thresholds.ContextWarning <= c.Thresholds.ContextCompactSoon && c.Thresholds.ContextCompactSoon <= c.Thresholds.ContextCritical && c.Thresholds.ContextCritical <= 100 && c.Thresholds.QuotaLowCritical > 0 && c.Thresholds.QuotaLowCritical <= c.Thresholds.QuotaLowWarning && c.Thresholds.QuotaLowWarning < 100 && c.Thresholds.CostMinUSD >= 0
+	valid := !empty && (c.Preset == core.PresetZen || c.Preset == core.PresetCompact || c.Preset == core.PresetStandard || c.Preset == core.PresetFull) && (c.LineLayout == core.LineLayoutExpanded || c.LineLayout == core.LineLayoutCompact) && (c.LineWrap == core.LineWrapFold || c.LineWrap == core.LineWrapShed || c.LineWrap == core.LineWrapHybrid) && (c.IconMode == core.IconModeUnicode || c.IconMode == core.IconModeNerdFont || c.IconMode == core.IconModeASCII) && barStyleOK(c.Display.BarStyle) && (c.Display.QuotaBarStyle == "" || barStyleOK(c.Display.QuotaBarStyle)) && qdOK && tsOK && (c.Display.ModelFormat == "full" || c.Display.ModelFormat == "compact" || c.Display.ModelFormat == "short") && (c.Display.ContextValue == "percent" || c.Display.ContextValue == "tokens" || c.Display.ContextValue == "remaining" || c.Display.ContextValue == "both") && c.Separator != "" && c.PathLevels >= 0 && c.PathLevels <= 6 && c.Display.BarWidth >= 0 && c.Display.BarWidth <= 40 && c.Display.BarHeight >= 1 && c.Display.BarHeight <= 3 && c.Display.QuotaBarWidth >= 1 && c.Display.QuotaBarWidth <= 40 && themeIdx(c.Theme) >= 0 && langIdx(c.Language) >= 0 && len(c.ElementOrder) > 0 && c.Thresholds.ContextWarning > 0 && c.Thresholds.ContextWarning <= c.Thresholds.ContextCompactSoon && c.Thresholds.ContextCompactSoon <= c.Thresholds.ContextCritical && c.Thresholds.ContextCritical <= 100 && c.Thresholds.QuotaLowCritical > 0 && c.Thresholds.QuotaLowCritical <= c.Thresholds.QuotaLowWarning && c.Thresholds.QuotaLowWarning < 100 && c.Thresholds.CostMinUSD >= 0
 	if valid && strings.TrimSpace(string(snap.UI.ActivePreset)) == "" && strings.TrimSpace(snap.UI.ActiveTheme) == "" && !((c.OSC8Actions || c.OSC8Links) && (snap.UI.DockActive || os.Getenv("AGY_HUD_DOCK_ACTIVE") == "1" || os.Getenv("AGY_HUD_PTY_ACTIVE") == "1")) { rc.cfg = c; return }
 	if empty { rc.cfgBuf = core.DefaultConfig() } else { rc.cfgBuf = config.Validate(*c) }; if p := strings.TrimSpace(string(snap.UI.ActivePreset)); p != "" { rc.cfgBuf = core.ApplyPreset(rc.cfgBuf, core.NormalizePreset(p)) }; if t := strings.TrimSpace(snap.UI.ActiveTheme); t != "" { rc.cfgBuf.Theme = theme.NormalizeThemeName(t) }; if (rc.cfgBuf.OSC8Actions || rc.cfgBuf.OSC8Links) && (snap.UI.DockActive || os.Getenv("AGY_HUD_DOCK_ACTIVE") == "1" || os.Getenv("AGY_HUD_PTY_ACTIVE") == "1") { rc.cfgBuf.OSC8Actions, rc.cfgBuf.OSC8Links = false, false }; rc.cfg = &rc.cfgBuf
 }
@@ -217,7 +224,7 @@ func acquireCtx(snap *core.HudSnapshot, effW int) *renderCtx {
 	rc.icIdx = iconIdx(rc.cfg.IconMode); if rc.cfg.Icons == (core.IconsConfig{}) { rc.ic = &iconSets[rc.icIdx] } else { rc.icBuf = iconSets[rc.icIdx]; applyIconOverrides(&rc.icBuf, &rc.cfg.Icons); rc.ic = &rc.icBuf }
 	cid := strings.TrimSpace(snap.ConversationID); if cid == "" && snap.Status != nil { cid = snap.Status.EffectiveSessionID() }; if cid == "" { cid = strings.TrimSpace(snap.SessionID) }
 	now := snap.GeneratedAt; if now.IsZero() { now = time.Now() }; rc.preset, rc.stage, rc.eff, rc.escC = rc.cfg.Preset, pick(effW >= 120, 0, pick(effW >= 85, 1, pick(effW >= 55, 2, 3))), effW, escFast(cid)
-	rc.cu, rc.hov, rc.oscOK, rc.now, rc.qaReady, rc.patchedLines = getConvURIs(rc.escC), strings.TrimSpace(snap.UI.HoveredID), (rc.cfg.OSC8Actions || rc.cfg.OSC8Links) && theme.SupportsOSC8(), now, false, false
+	rc.cu, rc.hov, rc.oscOK, rc.now, rc.qaReady, rc.patchedLines, rc.toastEmitted = getConvURIs(rc.escC), strings.TrimSpace(snap.UI.HoveredID), (rc.cfg.OSC8Actions || rc.cfg.OSC8Links) && theme.SupportsOSC8(), now, false, false, false
 	rc.buf, rc.lineBuf, rc.meta, rc.tmp, rc.spans, rc.bars, rc.placedBars, rc.segs, rc.rects, rc.lines = rc.buf[:0], rc.lineBuf[:0], rc.meta[:0], rc.tmp[:0], rc.spans[:0], rc.bars[:0], rc.placedBars[:0], rc.segs[:0], rc.rects[:0], rc.lines[:0]; return rc
 }
 func (rc *renderCtx) release()                             { rc.snap, rc.cfg, rc.cp, rc.ic, rc.cu, rc.qa.Groups = nil, nil, nil, nil, nil, nil; ctxPool.Put(rc) }
@@ -258,12 +265,6 @@ func (rc *renderCtx) materialize() core.RenderOutput {
 	outText := blob[:tLen]; if rc.patchedLines { outText = strings.Join(lines, "\n") }
 	return core.RenderOutput{Lines: lines, Text: outText, Rects: rects, Width: rc.eff}
 }
-func linesHasToastVar(lines []string) bool {
-	for _, ln := range lines {
-		if strings.Contains(strings.ToLower(ln), "{toast}") { return true }
-	}
-	return false
-}
 func (rc *renderCtx) formatToastStyled(msg string, maxMsgW int) (string, int) {
 	ic := rc.ic.ToolDone
 	disp := truncTo(rc.sb3[:0], msg, maxMsgW)
@@ -283,15 +284,26 @@ func (rc *renderCtx) formatToastStyled(msg string, maxMsgW int) (string, int) {
 	if rc.oscOK { styled = theme.WrapOSC8("pill.toast", rc.refView(uRef(uToastClear)), styled, *rc.cfg) }
 	return styled, tw
 }
-func (rc *renderCtx) renderToast(sepB []byte, sepW int) {
-	if !rc.cfg.Display.ShowToast || len(rc.lines) == 0 { return }
+func (rc *renderCtx) effectiveToastRenderMode() string {
+	if !rc.cfg.Display.ShowToast { return "off" }
 	style := rc.cfg.Display.ToastStyle
 	if style == "" { style = "bubble" }
-	if style == "off" { return }
+	if style == "off" { return "off" }
+	if style == "bubble" {
+		if os.Getenv("AGY_HUD_PTY_ACTIVE") == "1" && os.Getenv("AGY_HUD_DOCK_ACTIVE") != "1" && !rc.snap.UI.DockActive && rc.cp.p.Tier != theme.TierNone {
+			return "off"
+		}
+		return "line"
+	}
+	return style
+}
+func (rc *renderCtx) renderToast(sepB []byte, sepW int) {
+	if rc.toastEmitted || len(rc.lines) == 0 { return }
+	mode := rc.effectiveToastRenderMode()
+	if mode == "off" { return }
 	msg := strings.TrimSpace(rc.snap.UI.ToastMessage)
 	if msg == "" || (rc.snap.UI.ToastExpiresAt != nil && !rc.snap.UI.ToastExpiresAt.After(rc.now)) { return }
-	if style == "bubble" && os.Getenv("AGY_HUD_PTY_ACTIVE") == "1" { return }
-	if style == "inline" { rc.appendTrailingToast(msg, sepB, sepW); return }
+	if mode == "inline" { rc.appendTrailingToast(msg, sepB, sepW); return }
 	rc.appendStandaloneToastLine(msg)
 }
 func (rc *renderCtx) appendStandaloneToastLine(msg string) {
@@ -348,7 +360,7 @@ func Render(snap *core.HudSnapshot) core.RenderOutput {
 	if len(rc.cfg.Lines) > 0 {
 		rc.renderCustomLines(sepB, sepW)
 		if len(rc.lines) == 0 { fb := width.Truncate(rc.cp.p.FG(rc.cp.p.Model, strings.TrimSpace(rc.ic.Model+" Antigravity HUD")), effW, "…"); return core.RenderOutput{Lines: []string{fb}, Text: fb, Width: effW} }
-		if !linesHasToastVar(rc.cfg.Lines) { rc.renderToast(sepB, sepW) }
+		rc.renderToast(sepB, sepW)
 		return rc.materialize()
 	}
 	rc.buildAll()
@@ -440,10 +452,8 @@ func (rc *renderCtx) wGit() {
 	if hasChk { lt := rc.snap.Checkpoints[len(rc.snap.Checkpoints)-1]; rc.spIf(); ts := b2s(strconv.AppendInt(rc.sb1[:0], int64(lt.Turn), 10)); rc.btn(lRef(lChkUndo), pick(rc.cfg.IconMode == core.IconModeASCII, "Undo", pick(rc.stage >= 2, rc.ic.Checkpoint, rc.ic.Checkpoint+" Undo")), cAccent, rc.putAct("checkpoint/undo/", ts), uRef(uDrChk), rc.put("Undo to Checkpoint #", ts, " (", lt.CommitSHA, ")")) }; rc.endSeg(elGit, 1, rc.rowFor(elGit))
 }
 func (rc *renderCtx) wContext() {
-	usedPct, usedTok, maxTok := 0.0, 0, 200_000; var cur *core.StatusLineCurrentUsage
-	if rc.snap.Status != nil && rc.snap.Status.ContextWindow != nil { cw := rc.snap.Status.ContextWindow; if cw.ContextWindowSize > 0 { maxTok = cw.ContextWindowSize }; cur = cw.CurrentUsage; if cur != nil && cur.InputTokens+cur.CacheReadInputTokens+cur.CacheCreationInputTokens+cur.OutputTokens > 0 { usedTok = cur.InputTokens + cur.CacheReadInputTokens + cur.CacheCreationInputTokens + cur.OutputTokens } else { usedTok = cw.TotalInputTokens + cw.TotalOutputTokens }; if cw.UsedPercentage != nil { usedPct = *cw.UsedPercentage; if usedTok == 0 && maxTok > 0 && usedPct > 0 { usedTok = int((usedPct / 100) * float64(maxTok)) } } else if maxTok > 0 && usedTok > 0 { usedPct = float64(usedTok) / float64(maxTok) * 100 } }
-	usedPct = max(0.0, min(100.0, usedPct)); ci, cells := rc.ctxCol(usedPct), 0; if rc.cfg.Display.ShowContextBar && rc.stage < 3 { bw := pick(rc.cfg.Display.BarWidth > 0, rc.cfg.Display.BarWidth, 8); cells = min(bw, pick(rc.stage == 1, 16, pick(rc.stage == 2, 8, 40))) }
-	t0 := int32(len(rc.meta)); rc.meta = append(strconv.AppendInt(append(strconv.AppendInt(append(strconv.AppendFloat(append(rc.meta, "Context "...), usedPct, 'f', 1, 64), "% ("...), int64(usedTok), 10), " / "...), int64(maxTok), 10), " tokens)"...); tip := strRef{t0, int32(len(rc.meta))}; copyR := rc.putCopy(b2s(rc.meta[t0:tip.e]))
+	usedPct, usedTok, maxTok, cur := rc.contextStats(); ci, cells := rc.ctxCol(usedPct), 0; if rc.cfg.Display.ShowContextBar && rc.stage < 3 { bw := pick(rc.cfg.Display.BarWidth > 0, rc.cfg.Display.BarWidth, 8); cells = min(bw, pick(rc.stage == 1, 16, pick(rc.stage == 2, 8, 40))) }
+	tip, copyR := rc.ctxMeta(usedPct, usedTok, maxTok)
 	rc.begin(); b0, w0, sq, dm := len(rc.buf), rc.segW, rc.cp.seq[ci], rc.cp.dim; if rc.ic.Context != "" { rc.fg(ci, rc.ic.Context) }; if cells > 0 { rc.spIf(); rc.emitBar(usedPct, cells, rc.cfg.Display.BarStyle, sq, dm, lRef(lPillCtx), uRef(uDrCtx), copyR, tip) }; rc.spIf()
 	switch pick(rc.stage >= 1 && rc.cfg.Display.ContextValue == "both", "percent", rc.cfg.Display.ContextValue) {
 	case "tokens": s := appTok(append(appTok(rc.sb1[:0], usedTok), '/'), maxTok); rc.buf = appSeqWrap(rc.buf, sq, b2s(s)); rc.segW += len(s)
@@ -485,7 +495,7 @@ func (rc *renderCtx) wQuota() {
 	var bw *QuotaWindow; bp := 100.0; if len(rc.qa.Groups) > 0 { if bw = rc.qa.Groups[0].BindingWindow(); bw != nil { bp = bw.Pct } }
 	qci, zenU := rc.quotaCol(bp), rc.preset == core.PresetZen || rc.stage == 3; nar := !zenU && rc.stage == 2; medC := !zenU && !nar && (rc.stage == 1 || rc.preset == core.PresetCompact); fullS := !zenU && !nar && !medC
 	qCells, qStyle := rc.quotaBarSpec(); disp := rc.cfg.Display.QuotaDisplay; if disp == "" { disp = "summary" }
-	t0 := int32(len(rc.meta)); rc.meta = rc.qa.appendSummary(rc.meta); tip := strRef{t0, int32(len(rc.meta))}; copyR := rc.putCopy(b2s(rc.meta[t0:tip.e]))
+	tip, copyR := rc.quotaMeta()
 	rc.begin(); b0, w0, sq, dm := len(rc.buf), rc.segW, &rc.cp.seq, rc.cp.dim; if rc.ic.Quota != "" { rc.fg(qci, rc.ic.Quota) }
 	if (fullS || medC) && rc.cfg.Display.ShowPlanTier && rc.qa.PlanLabel != "" { rc.spIf(); rc.dm(b2s(append(append(append(rc.sb1[:0], '['), rc.qa.PlanLabel...), ']'))) }
 	if disp == "bar-only" {

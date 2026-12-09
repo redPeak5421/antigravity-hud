@@ -21,6 +21,7 @@ var (
 	ansi16RGB    = [16][3]uint8{{0, 0, 0}, {205, 49, 49}, {13, 188, 121}, {229, 229, 16}, {36, 114, 200}, {188, 63, 188}, {17, 168, 205}, {229, 229, 229}, {102, 102, 102}, {241, 76, 76}, {35, 209, 139}, {245, 245, 67}, {59, 142, 234}, {214, 112, 214}, {41, 184, 219}, {255, 255, 255}}
 	ansi16Match  = [16][4]int{{30, 0, 0, 0}, {31, 190, 40, 40}, {32, 20, 180, 100}, {33, 215, 180, 30}, {34, 45, 110, 205}, {35, 185, 65, 190}, {36, 30, 175, 205}, {37, 210, 215, 220}, {90, 105, 112, 125}, {91, 245, 80, 90}, {92, 55, 220, 145}, {93, 250, 220, 80}, {94, 90, 160, 248}, {95, 215, 135, 245}, {96, 65, 215, 245}, {97, 250, 252, 255}}
 	namedIdx     = map[string]uint8{"black": 0, "red": 1, "green": 2, "yellow": 3, "amber": 3, "orange": 3, "blue": 4, "magenta": 5, "purple": 5, "cyan": 6, "white": 7, "brightblack": 8, "gray": 8, "grey": 8, "brightred": 9, "brightgreen": 10, "brightyellow": 11, "brightblue": 12, "brightmagenta": 13, "brightcyan": 14, "brightwhite": 15}
+	trueColorEnv = [...]string{"WT_SESSION", "KITTY_WINDOW_ID", "WEZTERM_PANE", "WEZTERM_EXECUTABLE", "GHOSTTY_RESOURCES_DIR", "ITERM_SESSION_ID", "ALACRITTY_WINDOW_ID", "ALACRITTY_SOCKET", "ALACRITTY_LOG", "WARP_IS_LOCAL_SHELL_SESSION", "KONSOLE_VERSION", "KONSOLE_DBUS_SESSION", "VTE_VERSION", "VSCODE_IPC_HOOK_CLI", "VSCODE_GIT_IPC_HANDLE", "CURSOR_TRACE_ID", "ZED_TERM"}
 )
 func init() {
 	for i := 0; i < 256; i++ { s := strconv.Itoa(i); fg256[i], bg256[i] = "\x1b[38;5;"+s+"m", "\x1b[48;5;"+s+"m" }
@@ -36,14 +37,20 @@ func init() {
 func palSlots(p *Palette) [24]*ColorSpec { return [24]*ColorSpec{&p.Model, &p.Effort, &p.Project, &p.GitBranch, &p.GitDirty, &p.GitAdded, &p.GitDeleted, &p.OK, &p.Warning, &p.CompactSoon, &p.Critical, &p.Muted, &p.Border, &p.Accent, &p.PillBg, &p.PillFg, &p.HoverBg, &p.HoverFg, &p.ToolRunning, &p.ToolDone, &p.ToolError, &p.Agent, &p.Media, &p.Stash} }
 func themeIdx(name string) int { switch name { case "antigravity", "", "default": return 0; case "grok-neon": return 1; case "catppuccin": return 2; case "tokyo-night": return 3; case "nord": return 4; case "gruvbox": return 5; case "zen-mono": return 6; case "light": return 7 }; switch strings.ToLower(strings.TrimSpace(name)) { case "grok-neon": return 1; case "catppuccin": return 2; case "tokyo-night": return 3; case "nord": return 4; case "gruvbox": return 5; case "zen-mono": return 6; case "light": return 7; default: return 0 } }
 func NormalizeThemeName(name string) string { return core.BuiltInThemes[themeIdx(name)] }
+func envLow(k string) string { return strings.ToLower(strings.TrimSpace(os.Getenv(k))) }
 func DetectColorTier() ColorTier {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGY_HUD_COLOR_TIER"))) { case "none", "0", "off": return TierNone; case "16", "ansi16": return TierANSI16; case "256", "ansi256": return TierANSI256; case "truecolor", "24bit": return TierTrueColor }
-	term := strings.ToLower(strings.TrimSpace(os.Getenv("TERM"))); if strings.TrimSpace(os.Getenv("NO_COLOR")) != "" || term == "dumb" { return TierNone }
-	if ct := strings.ToLower(strings.TrimSpace(os.Getenv("COLORTERM"))); strings.Contains(ct, "truecolor") || strings.Contains(ct, "24bit") { return TierTrueColor }
-	tp := strings.TrimSpace(os.Getenv("TERM_PROGRAM")); if tp == "Apple_Terminal" { return TierANSI256 }
-	switch strings.ToLower(tp) { case "ghostty", "iterm.app", "wezterm", "vscode", "cursor", "zed", "warpterminal", "alacritty", "hyper", "rio": return TierTrueColor }
-	if os.Getenv("KITTY_WINDOW_ID") != "" || os.Getenv("WT_SESSION") != "" || os.Getenv("WEZTERM_PANE") != "" || os.Getenv("GHOSTTY_RESOURCES_DIR") != "" { return TierTrueColor }
-	if strings.Contains(term, "256color") { return TierANSI256 }; if strings.Contains(term, "kitty") || strings.Contains(term, "ghostty") || strings.Contains(term, "wezterm") { return TierTrueColor }; return TierANSI16
+	switch envLow("AGY_HUD_COLOR_TIER") { case "none", "0", "off": return TierNone; case "16", "ansi16": return TierANSI16; case "256", "ansi256": return TierANSI256; case "truecolor", "24bit": return TierTrueColor }
+	term := envLow("TERM"); if strings.TrimSpace(os.Getenv("NO_COLOR")) != "" || term == "dumb" { return TierNone }
+	if ct := envLow("COLORTERM"); strings.Contains(ct, "truecolor") || strings.Contains(ct, "24bit") { return TierTrueColor }
+	switch tp := envLow("TERM_PROGRAM"); tp {
+	case "apple_terminal": return TierANSI256
+	case "ghostty", "iterm.app", "kitty", "wezterm", "alacritty", "warpterminal", "rio", "foot", "contour", "tabby", "hyper", "konsole", "vscode", "cursor", "zed": return TierTrueColor
+	}
+	for _, k := range trueColorEnv { if os.Getenv(k) != "" { return TierTrueColor } }
+	if envLow("ConEmuANSI") == "on" || envLow("LC_TERMINAL") == "iterm2" || envLow("TERMINAL_NAME") == "contour" || strings.Contains(envLow("TERMINAL_EMULATOR"), "jetbrains") { return TierTrueColor }
+	if term == "foot" || strings.HasPrefix(term, "foot-") || term == "rio" || strings.HasPrefix(term, "rio-") { return TierTrueColor }
+	for _, tok := range [...]string{"direct", "kitty", "ghostty", "wezterm", "alacritty", "contour"} { if strings.Contains(term, tok) { return TierTrueColor } }
+	if strings.Contains(term, "256color") { return TierANSI256 }; return TierANSI16
 }
 func Resolve(themeName string, overrides core.ColorsConfig) Palette { return ResolveWithTier(themeName, overrides, DetectColorTier()) }
 func ResolveForSnapshot(snap *core.HudSnapshot) Palette { if snap == nil { return Resolve("antigravity", core.ColorsConfig{}) }; n := snap.Config.Theme; if strings.TrimSpace(snap.UI.ActiveTheme) != "" { n = snap.UI.ActiveTheme }; return Resolve(n, snap.Config.Colors) }
@@ -89,8 +96,8 @@ func (p Palette) Pill(fg ColorSpec, text string, hovered bool) string {
 func (p Palette) ContextColor(usedPct float64, th core.ThresholdsConfig) ColorSpec { crit, comp, warn := th.ContextCritical, th.ContextCompactSoon, th.ContextWarning; if crit <= 0 { crit = 90 }; if comp <= 0 { comp = 80 }; if warn <= 0 { warn = 60 }; if usedPct >= crit { return p.Critical }; if usedPct >= comp { return p.CompactSoon }; if usedPct >= warn { return p.Warning }; return p.OK }
 func (p Palette) QuotaRemainingColor(remPct float64, th core.ThresholdsConfig) ColorSpec { crit, warn := th.QuotaLowCritical, th.QuotaLowWarning; if crit <= 0 { crit = 10 }; if warn <= 0 { warn = 30 }; if remPct <= crit { return p.Critical }; if remPct <= warn { return p.Warning }; return p.OK }
 func SupportsOSC8() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGY_HUD_OSC8"))) { case "0", "false", "off", "no": return false; case "1", "true", "on", "yes": return true }
-	term := strings.ToLower(strings.TrimSpace(os.Getenv("TERM")))
+	switch envLow("AGY_HUD_OSC8") { case "0", "false", "off", "no": return false; case "1", "true", "on", "yes": return true }
+	term := envLow("TERM")
 	if strings.TrimSpace(os.Getenv("NO_COLOR")) != "" || term == "dumb" || strings.HasPrefix(term, "screen") || strings.TrimSpace(os.Getenv("STY")) != "" { return false }
 	return os.Getenv("TERM_PROGRAM") != "Apple_Terminal" || (strings.TrimSpace(os.Getenv("SSH_CONNECTION")) == "" && strings.TrimSpace(os.Getenv("SSH_CLIENT")) == "" && strings.TrimSpace(os.Getenv("SSH_TTY")) == "")
 }
@@ -103,8 +110,8 @@ func WrapOSC8(id, uri, text string, cfg core.Config) string {
 }
 func DetectEditor(preferred string) string {
 	switch p := strings.ToLower(strings.TrimSpace(preferred)); p { case "cursor", "vscode", "zed", "idea", "file": return p; case "code": return "vscode"; case "jetbrains": return "idea" }
-	tp := strings.ToLower(strings.TrimSpace(os.Getenv("TERM_PROGRAM")))
-	switch { case os.Getenv("CURSOR_TRACE_ID") != "" || tp == "cursor": return "cursor"; case os.Getenv("VSCODE_IPC_HOOK_CLI") != "" || tp == "vscode": return "vscode"; case os.Getenv("ZED_TERM") != "" || tp == "zed": return "zed"; case strings.Contains(strings.ToLower(os.Getenv("TERMINAL_EMULATOR")), "jetbrains"): return "idea"; default: return "file" }
+	tp := envLow("TERM_PROGRAM")
+	switch { case os.Getenv("CURSOR_TRACE_ID") != "" || tp == "cursor": return "cursor"; case os.Getenv("VSCODE_IPC_HOOK_CLI") != "" || tp == "vscode": return "vscode"; case os.Getenv("ZED_TERM") != "" || tp == "zed": return "zed"; case strings.Contains(envLow("TERMINAL_EMULATOR"), "jetbrains"): return "idea"; default: return "file" }
 }
 func EditorFileURI(editor, path string, line int) string {
 	abs := strings.TrimSpace(path); if abs == "" { return "" }; if !filepath.IsAbs(abs) { if r, err := filepath.Abs(abs); err == nil { abs = r } }

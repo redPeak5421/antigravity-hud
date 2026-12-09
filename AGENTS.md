@@ -40,7 +40,7 @@ Whenever updating the version or cutting a release, keep all of the following sy
 
 1. `plugin.json`: `"version": "x.y.z"` (single source of truth; strictly validated by CI and `.github/workflows/release.yml`)
 2. `internal/core/core.go`: `Version = "x.y.z"` (default compiled version when built without `-ldflags`)
-3. `bin/antigravity-hud`: fallback version `V="x.y.z"` (used only when `plugin.json` is unavailable)
+3. `bin/antigravity-hud` and `bin/antigravity-hud.cmd`: fallback version `V="x.y.z"` / `set "V=x.y.z"` (used only when `plugin.json` is unavailable)
 4. `internal/updater/updater.go`: fallback version literal `"x.y.z"` (ultimate fallback when manifest and binary version are empty)
 5. Git Release Tag: `vx.y.z` (must exactly match `"version"` in `plugin.json`)
 
@@ -88,7 +88,7 @@ Project-level Markdown documentation (`README.md`, `ARCHITECTURE.md`, `docs/CONF
 
 1. `plugin.json`：`"version": "x.y.z"`（版本唯一真源；CI 与 `.github/workflows/release.yml` 强制校验）
 2. `internal/core/core.go`：`Version = "x.y.z"`（无 `-ldflags` 构建时的默认版本号）
-3. `bin/antigravity-hud`：缺少 `plugin.json` 时的回退版本号 `V="x.y.z"`
+3. `bin/antigravity-hud` 与 `bin/antigravity-hud.cmd`：缺少 `plugin.json` 时的回退版本号 `V="x.y.z"` / `set "V=x.y.z"`
 4. `internal/updater/updater.go`：兜底回退版本号 `"x.y.z"`（仅在 manifest 与二进制版本均为空时生效）
 5. Git Release Tag：`vx.y.z`（必须与 `plugin.json` 中的 `"version"` 完全匹配）
 

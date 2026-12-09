@@ -34,12 +34,12 @@ Configuration is resolved from **lowest to highest precedence** across 4 layers 
 | Precedence / 优先级 | Layer / 层级 | Path / Source / 路径与来源 | Notes / 说明 |
 | :---: | :--- | :--- | :--- |
 | **1 (Lowest)** | **Built-in Defaults**<br>内置默认值 | `core.DefaultConfig()` | Hardcoded zero-config `standard` preset defaults.<br>开箱即用的内置 `standard` 默认值。 |
-| **2** | **User Config**<br>用户级全局配置 | 1. `~/.gemini/config/plugin_data/antigravity-hud/config.json` *(primary save target, or `$AGY_HUD_DATA_DIR/config.json` / `$PLUGIN_DATA/config.json`)*<br>2. `~/.gemini/antigravity-cli/hud/config.json` *(or `$ANTIGRAVITY_APP_DATA_DIR/hud/config.json`)* | Written atomically (`0600`) by `antigravity-hud config set`, Dashboard Tab 4 (`4: Global Settings`), and `/hud`.<br>由 `antigravity-hud config set`、控制面板 Tab 4（`4: 全局设置`）与 `/hud` 自动原子写入。 |
+| **2** | **User Config**<br>用户级全局配置 | 1. `~/.gemini/config/plugin_data/antigravity-hud/config.json` *(Windows: `%USERPROFILE%\.gemini\config\plugin_data\antigravity-hud\config.json`; primary save target, or `$AGY_HUD_DATA_DIR/config.json` / `$PLUGIN_DATA/config.json`)*<br>2. `~/.gemini/antigravity-cli/hud/config.json` *(or `$ANTIGRAVITY_APP_DATA_DIR/hud/config.json`)* | Written atomically (`0600`) by `antigravity-hud config set`, Dashboard Tab 4 (`4: Global Settings`), and `/hud`.<br>由 `antigravity-hud config set`、控制面板 Tab 4（`4: 全局设置`）与 `/hud` 自动原子写入。 |
 | **3** | **Project Override**<br>项目与工作区覆盖 | 1. `<workspace>/.agents/antigravity-hud.json` *(team/repo config)*<br>2. `<workspace>/.antigravity-hud.json` *(workspace root override)* | Scoped to the active project directory; overrides user defaults cleanly.<br>仅作用于当前工作区项目，便于团队共享或单仓库定制。 |
 | **4 (Highest)** | **Explicit File & Environment Overrides**<br>显式路径与环境变量覆盖 | `$AGY_HUD_CONFIG` *(explicit JSON path, also overrides save target)* + Env vars below:<br>`AGY_HUD_PRESET`, `AGY_HUD_THEME`, `AGY_HUD_LANGUAGE`, `AGY_HUD_LANG`, `NO_COLOR`, `AGY_HUD_WIDTH` | Highest-precedence session overrides without modifying saved JSON files.<br>临时会话级最高优先级覆盖，不污染已保存的配置文件。 |
 
-> **Tip / 提示:** If you keep a personal config at another path (for example `~/.gemini/antigravity-hud/config.json`), set `export AGY_HUD_CONFIG="$HOME/.gemini/antigravity-hud/config.json"` so both reads and `antigravity-hud config set` writes target that file.  
-> 若希望将全局配置放在自定义路径（例如 `~/.gemini/antigravity-hud/config.json`），设置 `export AGY_HUD_CONFIG="$HOME/.gemini/antigravity-hud/config.json"` 即可统一读写位置。
+> **Tip / 提示:** If you keep a personal config at another path (for example `~/.gemini/antigravity-hud/config.json`), set `export AGY_HUD_CONFIG="$HOME/.gemini/antigravity-hud/config.json"` (PowerShell: `$env:AGY_HUD_CONFIG = "$HOME\.gemini\antigravity-hud\config.json"`) so both reads and `antigravity-hud config set` writes target that file.  
+> 若希望将全局配置放在自定义路径（例如 `~/.gemini/antigravity-hud/config.json`），设置 `export AGY_HUD_CONFIG="$HOME/.gemini/antigravity-hud/config.json"`（PowerShell：`$env:AGY_HUD_CONFIG = "$HOME\.gemini\antigravity-hud\config.json"`）即可统一读写位置。
 
 ### Partial JSON Deep-Merge & Fault-Tolerant Validation / 局部 JSON 深度合并与容错校验
 
@@ -64,15 +64,28 @@ Configuration is resolved from **lowest to highest precedence** across 4 layers 
 | `AGY_HUD_OSC8` | OSC 8 probe | Force OSC 8 terminal capability probe: `1`/`true`/`on`/`yes` or `0`/`false`/`off`/`no`.<br>强制覆盖终端 OSC 8 能力探测结果。 |
 | `AGY_HUD_REPO` | Updater repository | Default GitHub `owner/repo` used by `antigravity-hud update` (default `redpeak5421/antigravity-hud`; overridden by `--repo`).<br>`antigravity-hud update` 使用的默认 GitHub 仓库（默认 `redpeak5421/antigravity-hud`，可由 `--repo` 覆盖）。 |
 | `AGY_HUD_GITHUB_API_URL` | Updater API base | Overrides the GitHub API base URL used by `antigravity-hud update` (default `https://api.github.com`; accepts `file:///...` JSON file or directory for offline/sandbox testing).<br>覆盖 `antigravity-hud update` 的 GitHub API 基地址（支持 `file:///...` 离线或沙箱测试）。 |
-| `AGY_HUD_RELEASE_BASE_URL` | Release download base | Overrides the base URL used by `bin/antigravity-hud` (bootstrap hydration) and `antigravity-hud update` to fetch release archives and `checksums.txt` (supports `file:///...`).<br>覆盖 `bin/antigravity-hud` 首次水合与 `antigravity-hud update` 拉取发布包和 `checksums.txt` 的基地址（支持 `file:///...`）。 |
+| `AGY_HUD_RELEASE_BASE_URL` | Release download base | Overrides the base URL used by `bin/antigravity-hud`, `bin/antigravity-hud.cmd`, and `antigravity-hud update` to fetch release archives and `checksums.txt` (supports `file:///...`).<br>覆盖 `bin/antigravity-hud`、`bin/antigravity-hud.cmd` 与 `antigravity-hud update` 拉取发布包和 `checksums.txt` 的基地址（支持 `file:///...`）。 |
 | `AGY_HUD_MAIN_TARBALL_URL` | Updater `main` tarball | Overrides the `main` branch source tarball URL for `antigravity-hud update --main` (supports `file:///...`).<br>覆盖 `antigravity-hud update --main` 的源码压缩包地址（支持 `file:///...`）。 |
-| `GITHUB_TOKEN` / `GH_TOKEN` | GitHub API auth | Optional Bearer token sent by `antigravity-hud update` to raise GitHub API rate limits (automatically stripped on cross-origin redirects).<br>可选 GitHub Bearer 令牌，用于提高 `antigravity-hud update` 速率限制（跨站重定向时自动剥离）。 |
+| `GITHUB_TOKEN` / `GH_TOKEN` | GitHub API auth | Optional Bearer token sent by `antigravity-hud update` (via zero-`net/http` `curl`/`wget`/`PowerShell` fetcher) to raise GitHub API rate limits (automatically stripped on cross-origin redirects).<br>可选 GitHub Bearer 令牌，用于提高 `antigravity-hud update` 速率限制（跨站重定向时自动剥离）。 |
 | `AGY_HUD_FORCE_REBUILD` | Bootstrap rebuild | Set to `1` to force `bin/antigravity-hud` to re-hydrate (installed mode) or recompile `bin/.antigravity-hud-<os>-<arch>` (git-checkout mode).<br>设为 `1` 时强制重新水合或重新编译本机原生二进制。 |
 | `AGY_HUD_DEV_MODE` | Bootstrap mode | Set to `1` to force developer git-checkout build mode (`bin/.antigravity-hud-<os>-<arch>`, never self-replacing `bin/antigravity-hud`).<br>设为 `1` 时强制启用开发者源码构建模式（不替换 `bin/antigravity-hud`）。 |
-| `AGY_HUD_AUTO_INSTALL` | Zero-touch auto-install | Set to `1` to enable `installer.EnsureInstalled()` auto-wiring outside `<PluginInstallDir>`.<br>设为 `1` 时允许在插件安装目录之外触发 `installer.EnsureInstalled()` 自动安装。 |
-| `AGY_HUD_BIN_LINK_DIR` | CLI `$PATH` symlink dir | Overrides the target directory for the managed `antigravity-hud` symlink (default `~/.local/bin` or first user-writable `$PATH` dir under `$HOME`).<br>覆盖托管软链接目录（默认优先 `~/.local/bin`）。 |
+| `AGY_HUD_AUTO_INSTALL` | Zero-touch auto-install | Set to `1` to enable `installer.EnsureInstalled()` auto-wiring outside `<PluginInstallDir>` (set `0` to disable).<br>设为 `1` 时允许在插件安装目录之外触发 `installer.EnsureInstalled()` 自动安装（设为 `0` 关闭）。 |
+| `AGY_HUD_SKIP_SHELL_RC` | Multi-shell PTY hook | Set to `1` to skip automatic `agy` PTY wrapper hook installation across `zsh`, `bash`, `fish`, and Windows `PowerShell` profiles.<br>设为 `1` 时跳过向 `zsh`、`bash`、`fish` 与 Windows `PowerShell` 配置文件自动写入 `agy` PTY 封装钩子。 |
+| `AGY_HUD_NO_WRAP` | Single-run PTY bypass | Set to `1` to bypass the `agy` PTY/ConPTY wrapper hook for a single invocation and run `agy` directly.<br>设为 `1` 时单次跳过 `agy` PTY/ConPTY 封装钩子并直接运行原生 `agy`。 |
+| `AGY_HUD_BIN_LINK_DIR` | CLI `$PATH` link / shim dir | Overrides the target directory for the managed `antigravity-hud` symlink on Unix or the no-admin `antigravity-hud.cmd` PATH shim on Windows (default `~/.local/bin` or first user-writable `PATH` dir under home).<br>覆盖托管 CLI 入口目录：Unix 为 `antigravity-hud` 软链接，Windows 无管理员权限时自动写入 `antigravity-hud.cmd` PATH 垫片。 |
 | `AGY_HUD_BG_HYDRATE` | Background hydration | Internal marker (`1`) for non-blocking background binary hydration during upgrades.<br>内部标记（`1`）：升级已有二进制时的非阻塞后台水合标记。 |
 | `AGY_HUD_MODAL_CHILD` | Hot-delegated modal child | Internal marker (`1`) for hot-delegated `Alt+h` Dashboard / `Alt+i` Image Viewer child modals inside `wrap`.<br>内部标记（`1`）：`wrap` 热委派新版弹窗子进程时使用。 |
+
+### Multi-Shell Auto-Hooks & Windows No-Admin PATH Shim / 多 Shell 自动钩子与 Windows 免管理员 PATH 垫片
+
+During zero-touch auto-bootstrap (or `antigravity-hud install`), `antigravity-hud` idempotently wires the dynamic path-free `agy` PTY/ConPTY wrapper across all detected shells (`antigravity-hud uninstall` cleans every managed entry):
+- **`zsh`:** `~/.zshrc` (and `$ZDOTDIR/.zshrc`)
+- **`bash`:** `~/.bashrc` (and `~/.bash_profile` if already present, pure bash syntax)
+- **`fish`:** `~/.config/fish/conf.d/antigravity-hud.fish` (managed when `~/.config/fish` exists or `$SHELL` ends with `/fish`)
+- **Windows `PowerShell`:** `Documents\PowerShell\Microsoft.PowerShell_profile.ps1` (PowerShell 7+) and `Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1` (Windows PowerShell 5.1)
+- **CLI `PATH` Access:** Atomic symlink (`antigravity-hud`) on macOS/Linux/WSL2; automatic no-admin `antigravity-hud.cmd` shim on Windows when `os.Symlink` is unavailable.
+
+在零接触自举（或运行 `antigravity-hud install`）期间，会自动幂等配置全部已检测 Shell 的动态无路径 `agy` PTY/ConPTY 钩子（`zsh`、`bash`、`fish` 与 Windows PowerShell 7 / 5.1），并在 Unix 下创建 `PATH` 软链接、在 Windows 无管理员权限/开发者模式时自动降级写入轻量 `antigravity-hud.cmd` PATH 垫片；运行 `antigravity-hud uninstall` 会一键完整清理上述所有托管项。
 
 ---
 
@@ -134,7 +147,7 @@ All 13 scalar/slice top-level keys (plus the 6 nested object sections documented
 
 ### Built-In Themes (`theme`) / 内置纯前景色主题
 
-All 8 built-in themes in `core.BuiltInThemes` use **pure foreground styling with zero UI background fills** (`pillBg: ""`, `hoverBg: ""`) so your terminal's native background and transparency stay spotless. Hovering any clickable pill applies **bold + underline (`\x1b[1;4m`)** in `hoverFg`.
+All 8 built-in themes in `core.BuiltInThemes` use **pure foreground styling with zero UI background fills** (`pillBg: ""`, `hoverBg: ""`) so your terminal's native background and transparency stay spotless. Hovering any clickable pill applies **bold + underline (`\x1b[1;4m`)** in `hoverFg`. Color tiers (`TrueColor` → `256` → `ANSI-16` → `NO_COLOR`) are auto-detected across **Windows Terminal (`WT_SESSION`), Ghostty, iTerm2, Kitty, WezTerm, Alacritty, Warp, Rio, Foot, Konsole, Hyper, macOS Terminal.app, VS Code, Cursor, Zed, JetBrains (`JediTerm`), VTE/GNOME Terminal, Contour, Tabby, and ConEmu/Cmder** on Windows, macOS, Linux, and WSL2.
 
 | Theme / 主题名 | Aesthetic / 视觉风格 | Best For / 适用场景 |
 | :--- | :--- | :--- |
@@ -164,8 +177,8 @@ Default order (`core.DefaultElementOrder()`):
 
 ## 3. Free Layout Composition & `{variable}` Reference (`lines`) / 全元素变量与自由组合布局
 
-Set top-level `"lines"` to an array of template strings to freely compose **which HUD elements appear, in what order, and on which line**!  
-设置顶层 `"lines"` 字符串数组，即可像搭积木一样**自由决定展示哪些元素、先后顺序、以及分布在哪些行**！
+Set top-level `"lines"` to an array of template strings to freely compose **which HUD elements appear, in what order, and on which line**! Templates are compiled once into a cached AST (`sync.Map`) for near zero-allocation rendering.  
+设置顶层 `"lines"` 字符串数组，即可像搭积木一样**自由决定展示哪些元素、先后顺序、以及分布在哪些行**（模板经 `sync.Map` 一次编译缓存 AST，渲染期近零内存分配）！
 
 ### Template Rules / 模板语法规则
 
@@ -234,7 +247,7 @@ Set top-level `"lines"` to an array of template strings to freely compose **whic
 | | `{clipboard}` | — | OS clipboard image guard pill with `[🔍][⚡][×]` / 剪贴板图片检测胶囊 |
 | | `{screenshot}` | — | Recent screenshot pill with `[+Stage]` / 近期截图胶囊 |
 | | `{staged}` | `{attachments}` | Pre-send pasted/staged media pills `[#1 name 🔍 ×]` / 待发送图片托盘 |
-| | `{toast}` | — | Transient action confirmation toast (`[✓ Copied...]`) / 操作结果提示条 |
+| | `{toast}` | — | Transient inline action confirmation toast (`✓ Copied...`). Renders inline **only** when `display.toastStyle` is `"inline"`; automatically suppressed in `"bubble"` (default floating popover), `"line"`, and `"off"` modes so widgets never shift / 操作结果提示条（仅当 `display.toastStyle` 为 `"inline"` 时在行内渲染；默认 `"bubble"` 悬浮气泡、`"line"` 及 `"off"` 模式下自动隐藏，避免挤占控件位置） |
 | | `{preset}` | — | Clickable `[◈ Std ▾]` preset cycler button / 预设切换按钮 |
 | | `{theme}` | — | Clickable `[🎨]` theme cycler button / 主题切换按钮 |
 | | `{dashboard}` | — | Clickable `[≡]` 4-Tab Dashboard button / 控制中心按钮 |
@@ -258,7 +271,7 @@ Set top-level `"lines"` to an array of template strings to freely compose **whic
   "lines": [
     "{model_name} {effort} {mode} | {project} | {git_branch} {git_ahead_behind} {git_diff} {undo}",
     "{context_bar} {context_pct} ({context_tokens}) {forecast} | {plan} {quota_bar} {quota_gem} {quota_3p} {pace} | {tok_rate} {cost} {duration}",
-    "{active_tool} | {agents} | {todos} | {staged} | {stash} | {ports} | {toast} {preset} {theme} {dashboard}"
+    "{active_tool} | {agents} | {todos} | {staged} | {stash} | {ports} | {preset} {theme} {dashboard}"
   ]
 }
 ```

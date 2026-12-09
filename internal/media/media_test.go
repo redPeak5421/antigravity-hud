@@ -108,9 +108,83 @@ func TestClipboardStagedScreenshotsAndSession(t *testing.T) {
 	if req := <-reqCh; !strings.Contains(req, "x-codeium-csrf-token: csrf-hdr") || !strings.Contains(req, "Connect-Protocol-Version: 1") || !strings.Contains(req, `{"uri":"file:///x"}`) { t.Fatalf("bad RPC req: %q", req) }
 }
 
+func TestWindowsWSLClipboardCrossPlatformScreenshotsAndMemo(t *testing.T) {
+	d := setupEnv(t); pb, _ := mkTestPNG(240, 120, false); b64 := base64.StdEncoding.EncodeToString(pb)
+
+	// 1. Windows/WSL2 PowerShell clipboard probe, read, write, and clear roundtrip via stubbed winPSRunFn.
+	origRun := winPSRunFn; t.Cleanup(func() { winPSRunFn = origRun })
+	var wroteB64, wroteTxt string; hasImg, hasTxt := true, true
+	winPSRunFn = func(_ time.Duration, stdin []byte, env []string, script string) ([]byte, error) {
+		switch script {
+		case psClipRead:
+			p := psClipPayload{HasText: hasTxt, HasImage: hasImg}
+			if hasImg { p.Width, p.Height, p.Bytes, p.B64 = 240, 120, int64(len(pb)), b64 }
+			return json.Marshal(p)
+		case psClipWrite:
+			wroteB64 = string(stdin)
+			for _, kv := range env { if strings.HasPrefix(kv, "AGY_CLIP_TEXT=") { wroteTxt = strings.TrimPrefix(kv, "AGY_CLIP_TEXT=") } }
+			return nil, nil
+		case psClipClear:
+			hasImg = false
+			return json.Marshal(map[string]bool{"has_text": hasTxt})
+		}
+		return nil, fmt.Errorf("unexpected script")
+	}
+	clip, err := probePSClipboard()
+	if err != nil || !clip.HasImage || !clip.HasText || clip.Width != 240 || clip.Height != 120 || clip.SHA256 != SHA256Hex(pb) { t.Fatalf("probePSClipboard: %+v %v", clip, err) }
+	gotBytes, _, gotMime, err := readPSClipboardImage()
+	if err != nil || gotMime != "image/png" || !bytes.Equal(gotBytes, pb) { t.Fatalf("readPSClipboardImage: mime=%s len=%d err=%v", gotMime, len(gotBytes), err) }
+	if err := writePSClipboardImage(pb, "keep-text"); err != nil || wroteB64 != b64 || wroteTxt != "keep-text" { t.Fatalf("writePSClipboardImage: err=%v txt=%q", err, wroteTxt) }
+	if keptTxt, err := clearPSClipboardImage(); err != nil || !keptTxt { t.Fatalf("clearPSClipboardImage: %v %v", keptTxt, err) }
+	if clip2, err := probePSClipboard(); err != nil || clip2.HasImage || !clip2.HasText { t.Fatalf("post-clear probe: %+v %v", clip2, err) }
+
+	// 2. Cross-platform screenshot discovery: Windows (USERPROFILE + OneDrive) & Linux XDG (env + user-dirs.dirs).
+	t.Setenv("AGY_HUD_SCREENSHOT_DIR", "")
+	od := filepath.Join(d, "OneDrive"); t.Setenv("OneDrive", od); t.Setenv("OneDriveConsumer", ""); t.Setenv("OneDriveCommercial", "")
+	wDirs := screenshotDirsForOS("windows")
+	hasPath := func(ds []shotDirSpec, want string) bool {
+		cw := filepath.Clean(want)
+		for _, x := range ds { if x.path == cw { return true } }
+		return false
+	}
+	if !hasPath(wDirs, filepath.Join(d, "Pictures", "Screenshots")) || !hasPath(wDirs, filepath.Join(od, "Pictures", "Screenshots")) || !hasPath(wDirs, filepath.Join(d, "Desktop")) {
+		t.Fatalf("windows screenshot dirs missing expected entries: %+v", wDirs)
+	}
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(d, ".config")); t.Setenv("XDG_PICTURES_DIR", ""); t.Setenv("XDG_DESKTOP_DIR", "")
+	_ = os.MkdirAll(filepath.Join(d, ".config"), 0o755)
+	_ = os.WriteFile(filepath.Join(d, ".config", "user-dirs.dirs"), []byte("# comment\nXDG_PICTURES_DIR=\"$HOME/MyPhotos\"\nXDG_DESKTOP_DIR=\"$HOME/MyDesk\"\n"), 0o644)
+	lDirs := screenshotDirsForOS("linux")
+	if !hasPath(lDirs, filepath.Join(d, "MyPhotos", "Screenshots")) || !hasPath(lDirs, filepath.Join(d, "MyDesk")) || !hasPath(lDirs, filepath.Join(d, "Pictures", "Screenshots")) {
+		t.Fatalf("linux user-dirs screenshot dirs mismatch: %+v", lDirs)
+	}
+	t.Setenv("XDG_PICTURES_DIR", filepath.Join(d, "EnvPics"))
+	if !hasPath(screenshotDirsForOS("linux"), filepath.Join(d, "EnvPics", "Screenshots")) { t.Fatal("linux XDG_PICTURES_DIR env not picked up") }
+
+	// 3. Directory-mtime memoization in DetectRecentScreenshots (zero redundant reads when dir mtime unchanged; invalidates on dir mtime change).
+	shotDir := filepath.Join(d, "memo-shots"); _ = os.MkdirAll(shotDir, 0o700); t.Setenv("AGY_HUD_SCREENSHOT_DIR", shotDir)
+	s1 := filepath.Join(shotDir, "Screenshot 1.png"); _ = os.WriteFile(s1, pb, 0o600)
+	items1, err := DetectRecentScreenshots(time.Minute, "memo-c")
+	if err != nil || len(items1) != 1 || items1[0].SHA256 != SHA256Hex(pb) { t.Fatalf("first shot scan: %+v %v", items1, err) }
+	// Overwrite file contents in place (dir mtime unchanged) -> cache MUST hit without re-reading file.
+	origDirInfo, _ := os.Stat(shotDir)
+	_ = os.WriteFile(s1, []byte("not-a-png"), 0o600)
+	_ = os.Chtimes(shotDir, origDirInfo.ModTime(), origDirInfo.ModTime())
+	items2, err := DetectRecentScreenshots(time.Minute, "memo-c")
+	if err != nil || len(items2) != 1 || items2[0].SHA256 != items1[0].SHA256 { t.Fatalf("expected dir-mtime cache hit: %+v %v", items2, err) }
+	// Add a new screenshot (advancing dir mtime) -> cache MUST invalidate and discover Screenshot 2.png.
+	pb2, _ := mkTestPNG(100, 80, false); s2 := filepath.Join(shotDir, "Screenshot 2.png"); _ = os.WriteFile(s2, pb2, 0o600)
+	bumped := origDirInfo.ModTime().Add(2 * time.Second); _ = os.Chtimes(shotDir, bumped, bumped)
+	items3, err := DetectRecentScreenshots(time.Minute, "memo-c")
+	if err != nil || len(items3) != 1 || items3[0].Name != "Screenshot 2.png" { t.Fatalf("expected cache invalidation on dir mtime change: %+v %v", items3, err) }
+	// Staging Screenshot 2 hides it even on cache hit.
+	if _, err := StageFile("memo-c", s2, "screenshot"); err != nil { t.Fatal(err) }
+	if items4, err := DetectRecentScreenshots(time.Minute, "memo-c"); err != nil || len(items4) != 0 { t.Fatalf("staged shot not filtered on memo hit: %+v %v", items4, err) }
+}
+
 func BenchmarkMediaHotPaths(b *testing.B) {
 	d := setupEnv(b); pb2560, img2560 := mkTestPNG(2560, 1600, true); pb640, _ := mkTestPNG(640, 480, false); pbWide, _ := mkTestPNG(2322, 444, true)
 	wideP, medP := filepath.Join(d, "wide.png"), filepath.Join(d, "med.png"); _ = os.WriteFile(wideP, pbWide, 0o600); _ = os.WriteFile(medP, pb640, 0o600)
+	shotDir := filepath.Join(d, "bench-shots"); _ = os.MkdirAll(shotDir, 0o700); _ = os.WriteFile(filepath.Join(shotDir, "Screenshot 1.png"), pb640, 0o600); b.Setenv("AGY_HUD_SCREENSHOT_DIR", shotDir)
 	for i := 0; i < 6; i++ { pb, _ := mkTestPNG(160+i*10, 120, false); _, _ = StageBytes("bc", fmt.Sprintf("s%d.png", i), "image/png", pb, "file"); _ = core.WriteBytesAtomic(filepath.Join(core.BrainDir("bc"), "scratch", fmt.Sprintf("a%d.png", i)), pb, 0o600) }
 	b.Run("Scale_2560x1600_to_1280x800", func(b *testing.B) { for i := 0; i < b.N; i++ { _ = ScaleImage(img2560, 1280, 800) } })
 	b.Run("Scale_2560x1600_to_100x60", func(b *testing.B) { for i := 0; i < b.N; i++ { _ = ScaleImage(img2560, 100, 60) } })
@@ -118,5 +192,6 @@ func BenchmarkMediaHotPaths(b *testing.B) {
 	b.Run("HiRes_HalfBlock", func(b *testing.B) { sp := HiResPlacementSpec{Path: medP, Protocol: "halfblock", CanvasCols: 100, CanvasRows: 30, Zoom: 1}; for i := 0; i < b.N; i++ { _, _ = BuildHiResPlacement(sp) } })
 	b.Run("ListStaged", func(b *testing.B) { for i := 0; i < b.N; i++ { _, _ = ListStaged("bc") } })
 	b.Run("ListSessionMedia", func(b *testing.B) { for i := 0; i < b.N; i++ { _, _ = ListSessionMedia("bc") } })
+	b.Run("DetectRecentScreenshotsMemo", func(b *testing.B) { for i := 0; i < b.N; i++ { _, _ = DetectRecentScreenshots(time.Minute, "bc") } })
 	b.Run("InspectPNG", func(b *testing.B) { for i := 0; i < b.N; i++ { _, _ = InspectImageBytes(pb2560) } })
 }

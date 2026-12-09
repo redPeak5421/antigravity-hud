@@ -81,3 +81,65 @@ func TestZeroTouchAutoInstallSymlinkMarkerAndDynamicShell(t *testing.T) {
 	pathBin := filepath.Join(home, "my-path-bin"); _ = os.MkdirAll(pathBin, 0o755); t.Setenv("AGY_HUD_BIN_LINK_DIR", ""); t.Setenv("PATH", pathBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if runtime.GOOS != "windows" { if lp, chg, err := ManagePathSymlink(plugBin, false); err != nil || !chg || filepath.Dir(lp) != pathBin { t.Fatalf("PATH dir pick: %q %v %v", lp, chg, err) } }
 }
+
+func TestMultiShellHooksAndWindowsPathShim(t *testing.T) {
+	home := t.TempDir(); cfgDir := filepath.Join(home, ".gemini", "config")
+	for _, kv := range [][2]string{{"HOME", home}, {"AGY_GEMINI_CONFIG_DIR", cfgDir}, {"ZDOTDIR", ""}, {"XDG_CONFIG_HOME", ""}, {"SHELL", "/bin/zsh"}, {"AGY_HUD_SKIP_SHELL_RC", ""}} { t.Setenv(kv[0], kv[1]) }
+
+	// 1. bash (~/.bashrc + existing ~/.bash_profile) & fish (only when ~/.config/fish exists or SHELL ends with /fish).
+	bp := filepath.Join(home, ".bash_profile"); _ = os.WriteFile(bp, []byte("# user bash profile\n"), 0o644)
+	fishFile := filepath.Join(home, ".config", "fish", "conf.d", core.PluginName+".fish")
+	if _, chg, err := manageAllShellHooks(false, "linux"); err != nil || !chg { t.Fatalf("linux install hooks: %v %v", chg, err) }
+	if _, err := os.Stat(fishFile); !os.IsNotExist(err) { t.Fatalf("fish hook must not be created when ~/.config/fish absent and SHELL!=fish") }
+	for _, p := range []string{filepath.Join(home, ".bashrc"), bp} {
+		raw, err := os.ReadFile(p); if err != nil { t.Fatalf("read %s: %v", p, err) }
+		s := string(raw)
+		if !strings.Contains(s, shellHookStartMarker) || !strings.Contains(s, "agy()") || strings.Contains(s, "$+functions[agy]") || strings.Contains(s, "typeset -g") { t.Fatalf("invalid bash hook in %s: %s", p, s) }
+		if bb, err := exec.LookPath("bash"); err == nil { if out, e := exec.Command(bb, "-n", p).CombinedOutput(); e != nil { t.Fatalf("bash -n %s: %v %s", p, e, out) } }
+	}
+	// Idempotent re-apply must report no change.
+	if _, chg, err := manageAllShellHooks(false, "linux"); err != nil || chg { t.Fatalf("expected idempotent bash/zsh hooks: %v %v", chg, err) }
+
+	// Enable fish via SHELL=/usr/bin/fish (and test fish dir detection).
+	t.Setenv("SHELL", "/usr/bin/fish")
+	if _, chg, err := manageAllShellHooks(false, "linux"); err != nil || !chg { t.Fatalf("fish install hook: %v %v", chg, err) }
+	fraw, err := os.ReadFile(fishFile); if err != nil || !strings.Contains(string(fraw), "function agy --wraps=agy") || !strings.Contains(string(fraw), "uninstalled.marker") { t.Fatalf("fish hook invalid: %v %s", err, fraw) }
+	if fb, err := exec.LookPath("fish"); err == nil { if out, e := exec.Command(fb, "-n", fishFile).CombinedOutput(); e != nil { t.Fatalf("fish -n: %v %s", e, out) } }
+	if _, chg, err := manageAllShellHooks(false, "linux"); err != nil || chg { t.Fatalf("expected idempotent fish hook: %v %v", chg, err) }
+
+	// Clean removal restores user ~/.bash_profile content and removes standalone antigravity-hud.fish.
+	if _, chg, err := manageAllShellHooks(true, "linux"); err != nil || !chg { t.Fatalf("remove unix hooks: %v %v", chg, err) }
+	if raw, _ := os.ReadFile(bp); strings.TrimSpace(string(raw)) != "# user bash profile" || strings.Contains(string(raw), shellHookStartMarker) { t.Fatalf("bash_profile not cleanly restored: %q", raw) }
+	if _, err := os.Stat(fishFile); !os.IsNotExist(err) { t.Fatalf("fish hook file should be deleted on uninstall") }
+
+	// 2. Windows PowerShell profiles (PowerShell 7 + WindowsPowerShell 5.1).
+	ps7 := filepath.Join(home, "Documents", "PowerShell", "Microsoft.PowerShell_profile.ps1")
+	ps5 := filepath.Join(home, "Documents", "WindowsPowerShell", "Microsoft.PowerShell_profile.ps1")
+	_ = os.MkdirAll(filepath.Dir(ps5), 0o755); _ = os.WriteFile(ps5, []byte("# existing ps5 profile\n"), 0o644)
+	if _, chg, err := manageAllShellHooks(false, "windows"); err != nil || !chg { t.Fatalf("windows ps hooks: %v %v", chg, err) }
+	for _, p := range []string{ps7, ps5} {
+		raw, err := os.ReadFile(p); if err != nil { t.Fatalf("read %s: %v", p, err) }
+		s := string(raw)
+		if !strings.Contains(s, shellHookStartMarker) || !strings.Contains(s, "function agy {") || !strings.Contains(s, "antigravity-hud.exe") || !strings.Contains(s, "wrap @args") { t.Fatalf("invalid PowerShell hook in %s: %s", p, s) }
+	}
+	if _, chg, err := manageAllShellHooks(false, "windows"); err != nil || chg { t.Fatalf("expected idempotent windows ps hooks: %v %v", chg, err) }
+	if _, chg, err := manageAllShellHooks(true, "windows"); err != nil || !chg { t.Fatalf("remove windows ps hooks: %v %v", chg, err) }
+	if raw, _ := os.ReadFile(ps5); strings.TrimSpace(string(raw)) != "# existing ps5 profile" || strings.Contains(string(raw), shellHookStartMarker) { t.Fatalf("ps5 profile not restored: %q", raw) }
+	if raw, _ := os.ReadFile(ps7); strings.Contains(string(raw), shellHookStartMarker) { t.Fatalf("ps7 marker left behind: %q", raw) }
+
+	// 3. Windows no-admin PATH shim fallback when os.Symlink fails.
+	shimDir := filepath.Join(home, "win-bin"); _ = os.MkdirAll(shimDir, 0o755); t.Setenv("AGY_HUD_BIN_LINK_DIR", shimDir)
+	winBin := filepath.Join(home, ".gemini", "config", "plugins", core.PluginName, "bin", "antigravity-hud.exe")
+	origSym := symlinkFn; symlinkFn = func(string, string) error { return os.ErrPermission }; t.Cleanup(func() { symlinkFn = origSym })
+	// Must not clobber user-owned non-HUD antigravity-hud.cmd.
+	customCmd := filepath.Join(shimDir, "antigravity-hud.cmd"); _ = os.WriteFile(customCmd, []byte("@echo custom\r\n"), 0o644)
+	if lp, chg, err := managePathLink(winBin, false, "windows"); err != nil || chg || lp != "" { t.Fatalf("clobbered custom cmd: %q %v %v", lp, chg, err) }
+	_ = os.Remove(customCmd)
+	lp, chg, err := managePathLink(winBin, false, "windows")
+	if err != nil || !chg || lp != customCmd { t.Fatalf("win shim create: %q %v %v", lp, chg, err) }
+	if raw, _ := os.ReadFile(lp); !strings.Contains(string(raw), cmdShimMarker) || !strings.Contains(string(raw), winBin) || !strings.Contains(string(raw), "%*") { t.Fatalf("bad win shim: %q", raw) }
+	if lp2, chg2, err2 := managePathLink(winBin, false, "windows"); err2 != nil || chg2 || lp2 != customCmd { t.Fatalf("win shim idempotent: %q %v %v", lp2, chg2, err2) }
+	if remP, remChg, remErr := managePathLink("", true, "windows"); remErr != nil || !remChg || remP != customCmd { t.Fatalf("win shim remove: %q %v %v", remP, remChg, remErr) }
+	if _, err := os.Stat(customCmd); !os.IsNotExist(err) { t.Fatal("win shim still exists after remove") }
+	if !isBootstrapLauncher(filepath.Join("..", "..", "bin", "antigravity-hud.cmd")) { t.Fatal("expected bin/antigravity-hud.cmd recognized as bootstrap launcher") }
+}

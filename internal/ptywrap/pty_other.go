@@ -1,12 +1,10 @@
-//go:build !darwin && !linux
+//go:build !darwin && !linux && !windows
 
 package ptywrap
 
-import ("os"; "syscall")
+import "os"
 
 var sigWINCH os.Signal
-func openPTY(_, _, _, _ uint16) (*os.File, *os.File, error)        { return nil, nil, ErrUnsupported }
-func setPTYSize(_ uintptr, _, _, _, _ uint16) error                { return ErrUnsupported }
+
+func openPTYSession(_, _, _, _ uint16) (ptySession, error)         { return nil, ErrUnsupported }
 func getTTYSize(_ uintptr) (uint16, uint16, uint16, uint16, error) { return 0, 0, 0, 0, ErrUnsupported }
-func childSysProcAttr() *syscall.SysProcAttr                       { return nil }
-func signalChildWinch(int)                                         {}

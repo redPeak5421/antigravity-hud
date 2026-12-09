@@ -60,6 +60,22 @@ func IsTerminal(fd int) bool         { _, err := getTermios(fd); return err == n
 func GetWinSize(fd int) (int, int, error) { if ws, err := ioctlGetWinSize(fd); err == nil && ws.Cols > 0 && ws.Rows > 0 { return ws.Cols, ws.Rows, nil } else { return envInt("AGY_HUD_WIDTH", envInt("COLUMNS", 120)), envInt("AGY_HUD_HEIGHT", envInt("LINES", 24)), err } }
 func GetTerminalSize(fd int) WinSize { if ws, err := ioctlGetWinSize(fd); err == nil && ws.Cols > 0 && ws.Rows > 0 { return ws }; c, r, _ := GetWinSize(fd); return WinSize{Cols: max(1, c), Rows: max(1, r)} }
 func uniqueWatchDirs(paths []string) []string { seen, out := make(map[string]struct{}, len(paths)), make([]string, 0, len(paths)); for _, p := range paths { if p == "" { continue }; d := filepath.Clean(p); if info, e := os.Stat(d); e != nil || !info.IsDir() { d = filepath.Dir(d) }; if _, ok := seen[d]; !ok { seen[d] = struct{}{}; out = append(out, d) } }; return out }
+func watchPathsPoll(ctx context.Context, paths []string, interval time.Duration) (<-chan struct{}, error) {
+	snap := func() uint64 {
+		h := uint64(14695981039346656037)
+		mix := func(v uint64) { h ^= v; h *= 1099511628211 }
+		mixStr := func(s string) { for i := range len(s) { mix(uint64(s[i])) } }
+		for _, p := range paths {
+			mixStr(p); info, err := os.Stat(p); if err != nil { mix(0); continue }
+			mix(uint64(info.ModTime().UnixNano())); mix(uint64(info.Size()))
+			if info.IsDir() { if es, err := os.ReadDir(p); err == nil { mix(uint64(len(es))); for _, e := range es { mixStr(e.Name()); if fi, err := e.Info(); err == nil { mix(uint64(fi.ModTime().UnixNano())); mix(uint64(fi.Size())) } } } }
+		}
+		return h
+	}
+	out := make(chan struct{}, 1)
+	go func() { defer close(out); prev, tk := snap(), time.NewTicker(interval); defer tk.Stop(); for { select { case <-ctx.Done(): return; case <-tk.C: if cur := snap(); cur != prev { prev = cur; nonBlockSend(out) } } } }()
+	return out, nil
+}
 
 func NewScreen(w io.Writer) *Screen { return &Screen{w: iff[io.Writer](w != nil, w, io.Discard)} }
 func (s *Screen) Enter(alt, mouse, hide bool) error { s.mu.Lock(); defer s.mu.Unlock(); var b strings.Builder; if alt { b.WriteString(SeqAltScreenEnter + SeqClearScreen); s.altScreen = true }; if hide { b.WriteString(SeqCursorHide); s.cursorHid = true }; if mouse { b.WriteString(SeqMouseEnableAll); s.mouse = true }; s.done = false; if b.Len() == 0 { return nil }; _, err := io.WriteString(s.w, b.String()); return err }
@@ -67,12 +83,34 @@ func (s *Screen) Cleanup() error { if s == nil { return nil }; s.mu.Lock(); defe
 func (s *Screen) WriteSyncFrame(raw string) error { s.mu.Lock(); defer s.mu.Unlock(); buf := make([]byte, 0, len(SeqSyncBegin)+len(raw)+len(SeqSyncEnd)); _, err := s.w.Write(append(append(append(buf, SeqSyncBegin...), raw...), SeqSyncEnd...)); return err }
 func (s *Screen) RenderLinesSync(lines []string, cols, rows int) error { return s.WriteSyncFrame(BuildSyncLinesFrame(lines, cols, rows)) }
 func BuildSyncLinesFrame(lines []string, cols, rows int) string { cols, rows = iff(cols > 0, cols, 120), iff(rows > 0, rows, max(1, len(lines))); var b strings.Builder; b.Grow(rows * (cols + 24)); var num [16]byte; for r := range rows { b.WriteString("\x1b["); b.Write(strconv.AppendInt(num[:0], int64(r+1), 10)); b.WriteString(";1H"); if r < len(lines) { b.WriteString(TruncateANSI(lines[r], cols)); b.WriteString(SeqResetSGR) }; b.WriteString("\x1b[K") }; return b.String() }
-func EncodeOSC52(text string) string { osc := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x07"; return iff(os.Getenv("TMUX") != "", "\x1bPtmux;\x1b"+osc+"\x1b\\", osc) }
+func EncodeOSC52(text string) string {
+	osc := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x07"
+	if os.Getenv("TMUX") != "" { return "\x1bPtmux;\x1b" + osc + "\x1b\\" }
+	if os.Getenv("STY") != "" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(os.Getenv("TERM"))), "screen") {
+		if len(osc) <= 76 { return "\x1bP" + osc + "\x1b\\" }
+		var b strings.Builder; b.Grow(len(osc) + (len(osc)/76+1)*4)
+		for i := 0; i < len(osc); i += 76 { b.WriteString("\x1bP"); b.WriteString(osc[i:min(i+76, len(osc))]); b.WriteString("\x1b\\") }
+		return b.String()
+	}
+	return osc
+}
+func clipboardCmds(goos string, getenv func(string) string) [][]string {
+	switch goos {
+	case "darwin": return [][]string{{"pbcopy"}}
+	case "windows": return [][]string{{"clip.exe"}}
+	default:
+		var cmds [][]string
+		if getenv("WAYLAND_DISPLAY") != "" { cmds = append(cmds, []string{"wl-copy"}) }
+		cmds = append(cmds, []string{"xclip", "-selection", "clipboard"}, []string{"xsel", "--clipboard", "--input"})
+		if getenv("WSL_DISTRO_NAME") != "" || getenv("WSL_INTEROP") != "" { cmds = append(cmds, []string{"clip.exe"}, []string{"/mnt/c/Windows/System32/clip.exe"}) }
+		return append(cmds, []string{"pbcopy"})
+	}
+}
 func CopyToClipboard(text string, ttyOut io.Writer) error {
 	oscOK := ttyOut != nil && func() bool { _, e := io.WriteString(ttyOut, EncodeOSC52(text)); return e == nil }()
+	if copyClipboardNative(text) == nil { return nil }
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond); defer cancel()
-	cmds := iff(runtime.GOOS == "darwin", [][]string{{"pbcopy"}}, iff(runtime.GOOS == "windows", [][]string{{"clip.exe"}}, append(iff(os.Getenv("WAYLAND_DISPLAY") != "", [][]string{{"wl-copy"}}, nil), [][]string{{"xclip", "-selection", "clipboard"}, {"xsel", "--clipboard", "--input"}, {"pbcopy"}}...)))
-	for _, c := range cmds { if bin, err := exec.LookPath(c[0]); err == nil { cmd := exec.CommandContext(ctx, bin, c[1:]...); cmd.Stdin = strings.NewReader(text); if cmd.Run() == nil { return nil } } }
+	for _, c := range clipboardCmds(runtime.GOOS, os.Getenv) { if bin, err := exec.LookPath(c[0]); err == nil { cmd := exec.CommandContext(ctx, bin, c[1:]...); cmd.Stdin = strings.NewReader(text); if cmd.Run() == nil { return nil } } }
 	return iff[error](oscOK, nil, errors.New("term: no clipboard utility available"))
 }
 func StripANSI(s string) string                 { return width.StripANSI(s) }

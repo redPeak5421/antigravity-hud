@@ -52,6 +52,26 @@ func TestCLIEndToEndFastPathAndZeroNetHTTP(t *testing.T) {
 	if !isNonInteractiveAgyArgs([]string{"--version"}) || isNonInteractiveAgyArgs([]string{"--model", "pro"}) { t.Error("isNonInteractiveAgyArgs") }
 	t.Setenv("GEMINI_TEST_VAR", "1"); if len(collectWrapForwardEnv()) == 0 { t.Error("collectWrapForwardEnv") }
 
+	// Windows agy.exe / agy.cmd resolution across %LOCALAPPDATA%, %USERPROFILE%\.local\bin, %APPDATA%\npm, PATHEXT
+	winRoot := t.TempDir()
+	localApp, appData, userProf := filepath.Join(winRoot, "LocalAppData"), filepath.Join(winRoot, "AppData"), filepath.Join(winRoot, "UserProf")
+	t.Setenv("AGY_BIN", ""); t.Setenv("PATH", ""); t.Setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD;.PS1")
+	t.Setenv("LOCALAPPDATA", localApp); t.Setenv("APPDATA", appData); t.Setenv("USERPROFILE", userProf)
+	npmCmd := filepath.Join(appData, "npm", "agy.cmd"); _ = os.MkdirAll(filepath.Dir(npmCmd), 0o755); _ = os.WriteFile(npmCmd, []byte("@echo off\r\n"), 0o755)
+	if got := resolveAgyBinary("", "windows"); got != npmCmd { t.Fatalf("windows npm agy.cmd = %q, want %q", got, npmCmd) }
+	laExe := filepath.Join(localApp, "Programs", "Antigravity", "agy.exe"); _ = os.MkdirAll(filepath.Dir(laExe), 0o755); _ = os.WriteFile(laExe, []byte("MZ"), 0o755)
+	if got := resolveAgyBinary("", "windows"); got != laExe { t.Fatalf("windows localappdata agy.exe = %q, want %q", got, laExe) }
+	upExe := filepath.Join(userProf, ".local", "bin", "agy.exe"); _ = os.MkdirAll(filepath.Dir(upExe), 0o755); _ = os.WriteFile(upExe, []byte("MZ"), 0o755)
+	if got := resolveAgyBinary("", "windows"); got != upExe { t.Fatalf("windows userprofile agy.exe = %q, want %q", got, upExe) }
+	if got := resolveAgyBinary(upExe, "windows"); got != laExe { t.Fatalf("windows skip-self = %q, want %q", got, laExe) }
+
+	// Directory-mtime memoized screenshot detection (zero redundant ReadDir when unchanged, detects new screenshot)
+	shotDir := filepath.Join(home, "Pictures", "Screenshots"); _ = os.MkdirAll(shotDir, 0o755)
+	if s := fastLatestRecentScreenshot("s-shot"); s != nil { t.Fatalf("expected nil screenshot initially, got %+v", s) }
+	if s := fastLatestRecentScreenshot("s-shot"); s != nil { t.Fatalf("expected cached nil screenshot, got %+v", s) }
+	shotFile := filepath.Join(shotDir, "capture.png"); _ = os.WriteFile(shotFile, pb.Bytes(), 0o644)
+	if s := fastLatestRecentScreenshot("s-shot"); s == nil || s.Name != "capture.png" { t.Fatalf("expected capture.png after dir mtime change, got %+v", s) }
+
 	checkAST := func(path string, forbid ...string) {
 		f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly); if err != nil { t.Fatal(err) }
 		for _, imp := range f.Imports { p := strings.Trim(imp.Path.Value, `"`); for _, fb := range forbid { if p == fb || strings.HasSuffix(p, "/"+fb) { t.Errorf("%s forbids import %q", path, p) } } }

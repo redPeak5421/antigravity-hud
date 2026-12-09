@@ -11,7 +11,7 @@ const (
 	MaxArchiveBytes, MaxExtractedFileBytes, MaxTotalExtractedBytes, MaxChecksumBytes, maxAPIBodyBytes int64 = 128 << 20, 128 << 20, 256 << 20, 1 << 20, 4 << 20
 )
 
-var renameDirFunc, PostUpdateSync = os.Rename, func(string) {}
+var renameDirFunc, PostUpdateSync, lookPathFn = os.Rename, func(string) {}, exec.LookPath
 
 type SemVer struct{ Major, Minor, Patch int; Prerelease, Build string }
 type FetchRequest struct{ URL, DestPath string; Headers map[string]string; FollowRedirects bool; MaxBytes int64 }
@@ -175,17 +175,41 @@ func ValidateRepo(repo string) (string, error) {
 	return r, nil
 }
 func ResolveRepo(explicit string) (string, error) { return ValidateRepo(firstNE(explicit, os.Getenv("AGY_HUD_REPO"), DefaultRepo)) }
-func curlFetch(ctx context.Context, req FetchRequest) (*FetchResponse, error) {
-	cb, err := exec.LookPath("curl"); if err != nil { return nil, err }; outP, tmp := req.DestPath, false
-	if outP == "" { f, err := os.CreateTemp("", "agy-*"); if err != nil { return nil, err }; outP = f.Name(); _ = f.Close(); tmp = true } else if err := os.MkdirAll(filepath.Dir(outP), 0o755); err != nil { return nil, err }
-	defer func() { if tmp { _ = os.Remove(outP) } }(); var cfg bytes.Buffer
-	for k, v := range req.Headers { cfg.WriteString("header = \"" + strings.NewReplacer("\r", "", "\n", "", `\`, `\\`, `"`, `\"`).Replace(k+": "+v) + "\"\n") }
-	mt := "120"; if req.DestPath == "" { mt = "30" }; cmd := exec.CommandContext(ctx, cb, "-sS", "--connect-timeout", "10", "--max-time", mt, "-K", "-", "-o", outP, "-w", "%{http_code}\n%{redirect_url}", "--", req.URL)
-	cmd.Stdin = &cfg; var out, eb bytes.Buffer; cmd.Stdout, cmd.Stderr = &out, &eb; if err := cmd.Run(); err != nil { return nil, fmt.Errorf("curl %s: %w (%s)", req.URL, err, strings.TrimSpace(eb.String())) }
-	lines := strings.Split(strings.TrimRight(out.String(), "\r\n"), "\n"); code, err := strconv.Atoi(strings.TrimSpace(lines[0])); if err != nil { return nil, err }; loc := ""; if len(lines) > 1 { loc = strings.TrimSpace(lines[1]) }
+const psFetchScript = `$ProgressPreference='SilentlyContinue';try{[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12 -bor 3072}catch{};$h=@{};$ua='';if($env:AGY_FETCH_HDRS){$o=$env:AGY_FETCH_HDRS|ConvertFrom-Json;foreach($p in $o.PSObject.Properties){if($p.Name -ieq 'User-Agent'){$ua=[string]$p.Value}else{$h[$p.Name]=[string]$p.Value}}};$p=@{UseBasicParsing=$true;Uri=$env:AGY_FETCH_URL;Headers=$h;OutFile=$env:AGY_FETCH_OUT;PassThru=$true;MaximumRedirection=0;TimeoutSec=[int]$env:AGY_FETCH_TIMEOUT;ErrorAction='Stop'};if($ua){$p.UserAgent=$ua};$c=0;$l='';try{$r=Invoke-WebRequest @p;$c=[int]$r.StatusCode;try{$l=[string]$r.Headers['Location']}catch{};if(-not $l){try{$l=[string]$r.Headers.Location}catch{}}}catch{$e=$_.Exception.Response;if($null -ne $e){$c=[int]$e.StatusCode;if($e.Headers){try{$l=[string]$e.Headers['Location']}catch{};if(-not $l){try{$l=[string]$e.Headers.Location}catch{}}}}else{[Console]::Error.WriteLine($_.Exception.Message);exit 1}};[Console]::Out.WriteLine("$c` + "`n" + `$l")`
+func parseWgetHeaders(raw string) (code int, loc string) {
+	for _, ln := range strings.Split(raw, "\n") {
+		s := strings.TrimSpace(strings.TrimSuffix(ln, "\r"))
+		if strings.HasPrefix(s, "HTTP/") { if f := strings.Fields(s); len(f) >= 2 { if c, e := strconv.Atoi(f[1]); e == nil { code, loc = c, "" } } }
+		if len(s) > 9 && strings.EqualFold(s[:9], "location:") { loc = strings.TrimSpace(s[9:]) }
+	}; return code, loc
+}
+func defaultFetch(ctx context.Context, req FetchRequest) (*FetchResponse, error) {
+	outP, tmp := req.DestPath, false
+	if outP == "" { f, err := os.CreateTemp("", "agy-*"); if err != nil { return nil, err }; outP, tmp = f.Name(), true; _ = f.Close() } else if err := os.MkdirAll(filepath.Dir(outP), 0o755); err != nil { return nil, err }
+	defer func() { if tmp { _ = os.Remove(outP) } }()
+	mt, rep := "120", strings.NewReplacer("\r", "", "\n", ""); if req.DestPath == "" { mt = "30" }
+	parseCL := func(s string) (int, string, error) { ls := strings.Split(strings.TrimRight(s, "\r\n"), "\n"); c, e := strconv.Atoi(strings.TrimSpace(ls[0])); if e != nil { return 0, "", e }; l := ""; if len(ls) > 1 { l = strings.TrimSpace(ls[1]) }; return c, l, nil }
+	var code int; var loc string; var err error
+	if cb, e := lookPathFn("curl"); e == nil {
+		var cfg, out, eb bytes.Buffer; esc := strings.NewReplacer("\r", "", "\n", "", `\`, `\\`, `"`, `\"`)
+		for k, v := range req.Headers { cfg.WriteString("header = \"" + esc.Replace(k+": "+v) + "\"\n") }
+		cmd := exec.CommandContext(ctx, cb, "-sS", "--connect-timeout", "10", "--max-time", mt, "-K", "-", "-o", outP, "-w", "%{http_code}\n%{redirect_url}", "--", req.URL)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = &cfg, &out, &eb; if err = cmd.Run(); err != nil { return nil, fmt.Errorf("curl %s: %w (%s)", req.URL, err, strings.TrimSpace(eb.String())) }
+		if code, loc, err = parseCL(out.String()); err != nil { return nil, err }
+	} else if wb, e := lookPathFn("wget"); e == nil {
+		args := []string{"-q", "-S", "--tries=1", "--max-redirect=0", "-T", mt, "-O", outP}; for k, v := range req.Headers { args = append(args, "--header="+rep.Replace(k+": "+v)) }; args = append(args, "--", req.URL)
+		var eb bytes.Buffer; cmd := exec.CommandContext(ctx, wb, args...); cmd.Stderr = &eb; runErr := cmd.Run()
+		if code, loc = parseWgetHeaders(eb.String()); code == 0 { return nil, fmt.Errorf("wget %s: %w (%s)", req.URL, cmp.Or(runErr, errors.New("no HTTP status")), strings.TrimSpace(eb.String())) }
+	} else if psb := func() string { for _, n := range []string{"powershell.exe", "pwsh", "powershell"} { if p, e := lookPathFn(n); e == nil { return p } }; return "" }(); psb != "" {
+		ch := make(map[string]string, len(req.Headers)); for k, v := range req.Headers { ch[rep.Replace(k)] = rep.Replace(v) }; hb, _ := json.Marshal(ch)
+		var out, eb bytes.Buffer; cmd := exec.CommandContext(ctx, psb, "-NoProfile", "-NonInteractive", "-Command", psFetchScript)
+		cmd.Env, cmd.Stdout, cmd.Stderr = append(os.Environ(), "AGY_FETCH_URL="+req.URL, "AGY_FETCH_OUT="+outP, "AGY_FETCH_TIMEOUT="+mt, "AGY_FETCH_HDRS="+string(hb)), &out, &eb
+		if err = cmd.Run(); err != nil { return nil, fmt.Errorf("powershell fetch %s: %w (%s)", req.URL, err, strings.TrimSpace(eb.String())) }
+		if code, loc, err = parseCL(out.String()); err != nil { return nil, err }
+	} else { return nil, errors.New("no HTTP client found (need curl, wget, or PowerShell)") }
 	if i, se := os.Stat(outP); se == nil && req.MaxBytes > 0 && i.Size() > req.MaxBytes { _ = os.Remove(outP); return nil, errors.New("response exceeds limit") }
 	if req.DestPath != "" { if code != 200 { b, _ := os.ReadFile(outP); _ = os.Remove(outP); return &FetchResponse{StatusCode: code, Location: loc, Body: b[:min(len(b), 256)]}, nil }; return &FetchResponse{StatusCode: code, Location: loc}, nil }
-	b, err := os.ReadFile(outP); return &FetchResponse{StatusCode: code, Location: loc, Body: b}, err
+	b, rerr := os.ReadFile(outP); if rerr != nil && code != 200 { return &FetchResponse{StatusCode: code, Location: loc}, nil }; return &FetchResponse{StatusCode: code, Location: loc, Body: b}, rerr
 }
 
 func Run(ctx context.Context, opts Options) (*Result, error) {
@@ -208,7 +232,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			}
 			if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") { return nil, fmt.Errorf("unsupported scheme %q", u.Scheme) }
 			h := map[string]string{"User-Agent": core.PluginName + "/" + curVer}; if isAPI { h["Accept"], h["X-GitHub-Api-Version"] = "application/vnd.github+json", "2022-11-28" }; if tok != "" { if _, ok := authHosts[strings.ToLower(u.Host)]; ok { h["Authorization"] = "Bearer " + tok } }
-			fn := opts.Fetcher; if fn == nil { fn = curlFetch }; resp, err := fn(ctx, FetchRequest{URL: cur, Headers: h, MaxBytes: maxB, DestPath: dest}); if err != nil { return nil, err }
+			fn := opts.Fetcher; if fn == nil { fn = defaultFetch }; resp, err := fn(ctx, FetchRequest{URL: cur, Headers: h, MaxBytes: maxB, DestPath: dest}); if err != nil { return nil, err }
 			if follow && resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.Location != "" { if hop == 10 { return nil, errors.New("too many redirects") }; nxt, pe := u.Parse(resp.Location); if pe != nil { return nil, pe }; cur = nxt.String(); continue }; return resp, nil
 		}
 		return nil, errors.New("too many redirects")
@@ -218,7 +242,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		if dst != "" && len(r.Body) > 0 && !isReg(dst) { _ = os.MkdirAll(filepath.Dir(dst), 0o755); return nil, 200, os.WriteFile(dst, r.Body, 0o600) }; return r.Body, 200, nil
 	}
 	saveCache := func(cv, pv string) { ua := res.UpdateAvailable; if res.Updated { ua = false }; if WriteUpdateCheckCache(cachePath, UpdateCheckCache{CheckedAt: now, Repo: res.Repo, Source: res.Source, CurrentVersion: cv, PluginVersion: pv, LatestVersion: res.LatestVersion, ReleaseURL: res.ReleaseURL, UpdateAvailable: ua, NoReleasesYet: res.NoReleasesYet}) == nil { res.CachePath = cachePath } }
-	finishUpdate := func() { InvalidateSnapshotCaches(); _ = os.Remove(filepath.Join(core.DataDir(), "bin", ".prev-"+core.PluginName)); if PostUpdateSync != nil && (res.PluginUpdated || res.BinaryUpdated) { PostUpdateSync(res.BinaryPath) }; if opts.OnUpdated != nil { opts.OnUpdated(res) }; NotifyActiveSessions() }
+	finishUpdate := func() { InvalidateSnapshotCaches(); _ = os.Remove(filepath.Join(core.DataDir(), "bin", ".prev-"+core.PluginName)); _ = os.Remove(filepath.Join(core.DataDir(), "bin", ".prev-"+core.PluginName+".exe")); if PostUpdateSync != nil && (res.PluginUpdated || res.BinaryUpdated) { PostUpdateSync(res.BinaryPath) }; if opts.OnUpdated != nil { opts.OnUpdated(res) }; NotifyActiveSessions() }
 	standaloneTarget := func() (string, string) {
 		exe := strings.TrimSpace(opts.ExecutablePath); if exe == "" { var e error; if exe, e = os.Executable(); e != nil || exe == "" { return "", "no executable" } }
 		c := filepath.Clean(exe); if r, e := filepath.EvalSymlinks(c); e == nil && r != "" { c = filepath.Clean(r) }; if !isReg(c) { return "", "missing executable" }
@@ -231,7 +255,9 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			stage := filepath.Join(filepath.Dir(plugDir), fmt.Sprintf(".%s.stage-%d", core.PluginName, os.Getpid())); _ = os.RemoveAll(stage); defer os.RemoveAll(stage); if err := stageFn(stage); err != nil { return err }
 			raw, err := os.ReadFile(filepath.Join(stage, "plugin.json")); if err != nil { return fmt.Errorf("missing plugin.json: %w", err) }
 			var m pluginManifest; if json.Unmarshal(bytes.TrimPrefix(bytes.TrimSpace(raw), []byte{0xEF, 0xBB, 0xBF}), &m) != nil || strings.TrimSpace(m.Name) == "" { return errors.New("invalid plugin.json") }
-			if err = AtomicReplaceFile(binPath, filepath.Join(stage, "bin", bn), 0o755); err != nil { return err }; if err = AtomicSwapDir(stage, plugDir); err != nil { return err }
+			if err = AtomicReplaceFile(binPath, filepath.Join(stage, "bin", bn), 0o755); err != nil { return err }
+			if goos == "windows" { if dc := filepath.Join(stage, "bin", core.PluginName+".cmd"); !isReg(dc) { if pc := filepath.Join(plugDir, "bin", core.PluginName+".cmd"); isReg(pc) { if err = AtomicReplaceFile(pc, dc, 0o644); err != nil { return err } } } }
+			if err = AtomicSwapDir(stage, plugDir); err != nil { return err }
 			if ms, _ := filepath.Glob(filepath.Join(core.DataDir(), "bin", fmt.Sprintf("%s-v*-%s-%s*", core.PluginName, goos, goarch))); len(ms) > 0 { for _, x := range ms { _ = os.Remove(x) } }
 			res.PluginUpdated, res.BinaryUpdated, res.BinaryPath = true, true, filepath.Join(plugDir, "bin", bn)
 		}
@@ -254,10 +280,10 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		if plugExists && mainTB == "" && !opts.DisableAgyCLI && (opts.AgyPath != "" || (opts.Fetcher == nil && !apiF)) {
 			agy := opts.AgyPath; if agy == "" { for _, c := range []string{core.ExpandHome(strings.TrimSpace(os.Getenv("ANTIGRAVITY_AGENTAPI_EXE"))), filepath.Join(core.HomeDir(), ".local", "bin", "agy"), "/opt/homebrew/bin/agy", "/usr/local/bin/agy"} { if c != "" && isReg(c) { agy = c; break } }; if agy == "" { agy, _ = exec.LookPath("agy") } }
 			if agy != "" && isReg(agy) {
-				pb, prevB := filepath.Join(plugDir, "bin", binName(goos)), filepath.Join(core.DataDir(), "bin", ".prev-"+core.PluginName); staged := isReg(pb) && !isLauncherFile(pb) && AtomicReplaceFile(pb, prevB, 0o755) == nil
+				pb, prevB := filepath.Join(plugDir, "bin", binName(goos)), filepath.Join(core.DataDir(), "bin", ".prev-"+binName(goos)); staged := isReg(pb) && !isLauncherFile(pb) && AtomicReplaceFile(pb, prevB, 0o755) == nil
 				if exec.CommandContext(ctx, agy, "plugin", "install", fmt.Sprintf("%s/%s", web, repo)).Run() == nil {
-					if isLauncherFile(pb) { hc, hcancel := context.WithTimeout(ctx, 30*time.Second); _ = exec.CommandContext(hc, pb, "--version").Run(); hcancel() }
-					tv := firstNE(readManifestVer(filepath.Join(plugDir, "plugin.json")), curVer, "0.6.7"); res.Method, res.TargetVersion, res.LatestVersion, res.PluginUpdated, res.PluginDir, res.Updated, res.Message = "agy-plugin", tv, tv, true, plugDir, true, fmt.Sprintf("Updated %s via agy plugin install (v%s)", core.PluginName, tv); if isReg(pb) { res.BinaryPath, res.BinaryUpdated = pb, true }; saveCache(tv, tv); finishUpdate(); return res, nil
+					if isLauncherFile(pb) { hc, hcancel := context.WithTimeout(ctx, 30*time.Second); _ = exec.CommandContext(hc, pb, "--version").Run(); hcancel() } else if goos == "windows" && !isReg(pb) { if cl := filepath.Join(plugDir, "bin", core.PluginName+".cmd"); isReg(cl) { hc, hcancel := context.WithTimeout(ctx, 30*time.Second); _ = exec.CommandContext(hc, "cmd", "/c", cl, "--version").Run(); hcancel() } }
+					tv := firstNE(readManifestVer(filepath.Join(plugDir, "plugin.json")), curVer, "0.7.8"); res.Method, res.TargetVersion, res.LatestVersion, res.PluginUpdated, res.PluginDir, res.Updated, res.Message = "agy-plugin", tv, tv, true, plugDir, true, fmt.Sprintf("Updated %s via agy plugin install (v%s)", core.PluginName, tv); if isReg(pb) { res.BinaryPath, res.BinaryUpdated = pb, true }; saveCache(tv, tv); finishUpdate(); return res, nil
 				}
 				if staged { _ = os.Remove(prevB) }
 			}
@@ -265,8 +291,8 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		goBin, gerr := exec.LookPath("go"); if gerr != nil { return nil, errors.New("go toolchain not found") }; wd, werr := os.MkdirTemp("", "agy-main-*"); if werr != nil { return nil, werr }; defer os.RemoveAll(wd)
 		tbP := filepath.Join(wd, "main.tar.gz"); if _, _, err = fetchOK(firstNE(mainTB, fmt.Sprintf("%s/%s/archive/refs/heads/main.tar.gz", web, repo)), false, MaxArchiveBytes, tbP); err != nil { return nil, err }
 		srcRoot, serr := ExtractSourceTarGzStrict(tbP, filepath.Join(wd, "src")); if serr != nil { return nil, serr }; if !isReg(filepath.Join(srcRoot, "go.mod")) { return nil, errors.New("main tarball missing go.mod") }
-		tv, bn := firstNE(readManifestVer(filepath.Join(srcRoot, "plugin.json")), curVer, "0.6.7"), binName(goos); built := filepath.Join(wd, "built", bn); _ = os.MkdirAll(filepath.Dir(built), 0o755)
-		vf := NormalizeVersion(tv); if vf == "" || strings.ContainsAny(vf, " \t\r\n'\"$`\\;") { vf = "0.6.7" }
+		tv, bn := firstNE(readManifestVer(filepath.Join(srcRoot, "plugin.json")), curVer, "0.7.8"), binName(goos); built := filepath.Join(wd, "built", bn); _ = os.MkdirAll(filepath.Dir(built), 0o755)
+		vf := NormalizeVersion(tv); if vf == "" || strings.ContainsAny(vf, " \t\r\n'\"$`\\;") { vf = "0.7.8" }
 		cmd := exec.CommandContext(ctx, goBin, "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w -X github.com/redpeak5421/antigravity-hud/internal/core.Version="+vf, "-o", built, "./cmd/antigravity-hud")
 		cmd.Dir, cmd.Env = srcRoot, append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch); if out, berr := cmd.CombinedOutput(); berr != nil { return nil, fmt.Errorf("go build: %w (%s)", berr, strings.TrimSpace(string(out))) }; _ = os.Chmod(built, 0o755)
 		if err = installArt(built, tv, bn, standalone, func(stage string) error {
@@ -324,7 +350,7 @@ func filePathFromURL(raw string) (string, bool) { u, e := url.Parse(strings.Trim
 func fileURLToPath(u *url.URL) (string, error) { if u.Host != "" && !strings.EqualFold(u.Host, "localhost") { return "", fmt.Errorf("bad file host %q", u.Host) }; p := u.Path; if strings.ContainsRune(p, 0) { return "", errors.New("NUL in file URL") }; if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' { p = p[1:] }; return filepath.FromSlash(p), nil }
 func isWithinDir(target, dir string) bool { cd := filepath.Clean(dir); if r, err := filepath.EvalSymlinks(cd); err == nil && r != "" { cd = filepath.Clean(r) }; rel, err := filepath.Rel(cd, filepath.Clean(target)); return err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))) }
 func isInsideGit(p string) bool { for d, i := filepath.Dir(filepath.Clean(p)), 0; i < 64; i++ { if _, e := os.Stat(filepath.Join(d, ".git")); e == nil { return true }; if q := filepath.Dir(d); q == d { break } else { d = q } }; return false }
-func isLauncherFile(p string) bool { f, e := os.Open(p); if e != nil { return false }; defer f.Close(); var b [128]byte; n, _ := f.Read(b[:]); return n >= 2 && b[0] == '#' && b[1] == '!' && bytes.Contains(b[:n], []byte("Antigravity HUD")) }
+func isLauncherFile(p string) bool { f, e := os.Open(p); if e != nil { return false }; defer f.Close(); var b [160]byte; n, _ := f.Read(b[:]); if n >= 2 && b[0] == '#' && b[1] == '!' && bytes.Contains(b[:n], []byte("Antigravity HUD")) { return true }; return strings.HasSuffix(strings.ToLower(p), ".cmd") && bytes.Contains(b[:n], []byte("Antigravity HUD")) }
 func InvalidateSnapshotCaches() { sd := core.SessionStateDir(); es, err := os.ReadDir(sd); if err != nil { return }; for _, e := range es { if !e.IsDir() && strings.HasPrefix(e.Name(), "snapshot-") && strings.HasSuffix(e.Name(), ".json") { _ = os.Remove(filepath.Join(sd, e.Name())) } } }
 func NotifyActiveSessions() int {
 	if os.Getenv("AGY_HUD_DISABLE_SIGWINCH") == "1" { return 0 }; sd := core.SessionStateDir(); es, err := os.ReadDir(sd); if err != nil { return 0 }

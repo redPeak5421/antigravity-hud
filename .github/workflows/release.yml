@@ -87,6 +87,22 @@ jobs:
           go vet ./...
           go test -race -count=1 ./...
 
+      - name: Cross-OS compile and go vet verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            echo "Verifying ${os}/${arch} (go vet + go build)..."
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go vet ./...
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -buildvcs=false ./...
+            if CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go list -deps ./cmd/antigravity-hud | grep -Eq '^(net/http|crypto/tls)$'; then
+              echo "Forbidden net/http or crypto/tls dependency detected for ${os}/${arch}" >&2
+              exit 1
+            fi
+          done
+
       - name: Cross-compile and package release archives
         shell: bash
         env:
@@ -172,6 +188,10 @@ jobs:
           cp plugin.json hooks.json mcp_config.json LICENSE "${STAGE_DIR}/"
           cp bin/antigravity-hud "${STAGE_DIR}/bin/antigravity-hud"
           chmod 0755 "${STAGE_DIR}/bin/antigravity-hud"
+          if [ -f bin/antigravity-hud.cmd ]; then
+            cp bin/antigravity-hud.cmd "${STAGE_DIR}/bin/antigravity-hud.cmd"
+            chmod 0644 "${STAGE_DIR}/bin/antigravity-hud.cmd"
+          fi
           cp -R skills "${STAGE_DIR}/"
           cp assets/logo.svg "${STAGE_DIR}/assets/logo.svg"
           find "$STAGE_DIR" -name '.DS_Store' -delete
@@ -223,13 +243,37 @@ jobs:
             esac
           done < <(jq -r '.. | objects | .command? // empty' "${UNPACK_DIR}/hooks.json")
 
-          # Launcher must be portable POSIX sh with +x and zero non-runtime bloat
+          # Launchers must be portable (POSIX sh +x and Windows .cmd batch) with zero non-runtime bloat
           test -x "${UNPACK_DIR}/bin/antigravity-hud" || { echo "bin/antigravity-hud not executable in bundle" >&2; exit 1; }
           head -n 1 "${UNPACK_DIR}/bin/antigravity-hud" | grep -Eq '^#!(.*[/ ])?sh([[:space:]]|$)' || {
             echo "bin/antigravity-hud in plugin bundle must be a POSIX sh launcher" >&2
             exit 1
           }
           sh -n "${UNPACK_DIR}/bin/antigravity-hud"
+
+          if [ -f bin/antigravity-hud.cmd ]; then
+            test -s "${UNPACK_DIR}/bin/antigravity-hud.cmd" || { echo "Missing or empty bin/antigravity-hud.cmd in bundle" >&2; exit 1; }
+            nul_count="$(LC_ALL=C tr -cd '\000' < "${UNPACK_DIR}/bin/antigravity-hud.cmd" | wc -c | tr -d ' ')"
+            if [ "$nul_count" -ne 0 ]; then
+              echo "bin/antigravity-hud.cmd in plugin bundle must be a text batch launcher, not a binary" >&2
+              exit 1
+            fi
+            first_cmd_line="$(head -n 1 "${UNPACK_DIR}/bin/antigravity-hud.cmd" | tr -d '\r')"
+            case "$first_cmd_line" in
+              '#!'*)
+                echo "bin/antigravity-hud.cmd must be a Windows batch launcher, not a POSIX shebang script" >&2
+                exit 1
+                ;;
+            esac
+            grep -Eqi '(@echo[[:space:]]+off|setlocal)' "${UNPACK_DIR}/bin/antigravity-hud.cmd" || {
+              echo "bin/antigravity-hud.cmd in plugin bundle is missing expected Windows batch directives" >&2
+              exit 1
+            }
+            grep -qi 'antigravity-hud\.exe' "${UNPACK_DIR}/bin/antigravity-hud.cmd" || {
+              echo "bin/antigravity-hud.cmd in plugin bundle must reference antigravity-hud.exe" >&2
+              exit 1
+            }
+          fi
 
           for forbid in .git .github docs AGENTS.md README.md ARCHITECTURE.md cmd internal go.mod go.sum; do
             if [ -e "${UNPACK_DIR}/${forbid}" ]; then
@@ -239,6 +283,10 @@ jobs:
           done
           if find "$UNPACK_DIR" -name '.antigravity-hud-*' | grep -q .; then
             echo "Unexpected cached binary inside antigravity-hud-plugin.zip" >&2
+            exit 1
+          fi
+          if [ -e "${UNPACK_DIR}/bin/antigravity-hud.exe" ]; then
+            echo "Unexpected platform binary bin/antigravity-hud.exe inside antigravity-hud-plugin.zip" >&2
             exit 1
           fi
 

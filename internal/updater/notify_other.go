@@ -1,5 +1,8 @@
-//go:build !darwin && !linux
+//go:build !darwin && !linux && !freebsd && !openbsd && !netbsd
 
 package updater
-var sendSessionSIGWINCH = func(int) error { return nil }
-func isProcessGone(error) bool { return false }
+
+import "errors"
+
+var sendSessionSIGWINCH = func(int) error { return errors.ErrUnsupported }
+func isProcessGone(error) bool            { return false }

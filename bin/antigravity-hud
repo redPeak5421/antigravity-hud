@@ -14,10 +14,13 @@ SP="$0"; case "$SP" in */*) ;; *) r="$(command -v "$SP" 2>/dev/null)" && [ -e "$
 h=0; while [ -L "$SP" ] && [ "$h" -lt 16 ]; do d="$(cd "$(dirname "$SP")" 2>/dev/null && pwd -P)" || break; l="$(readlink "$SP" 2>/dev/null)" || break; case "$l" in /*) SP="$l" ;; *) SP="$d/$l" ;; esac; h=$((h+1)); done
 D="$(cd "$(dirname "$SP")" 2>/dev/null && pwd -P)" || fail "resolve dir"
 S="$D/$(basename "$SP")"; R="$(cd "$D/.." 2>/dev/null && pwd -P)" || fail "resolve root"
-case "$(uname -s 2>/dev/null)" in Darwin|darwin) OS=darwin ;; Linux|linux) OS=linux ;; *) fail "unsupported OS" ;; esac
-case "$(uname -m 2>/dev/null)" in arm64|aarch64) ARCH=arm64 ;; x86_64|amd64) ARCH=amd64 ;; *) fail "unsupported arch" ;; esac
+case "$(uname -s 2>/dev/null)" in Darwin|darwin) OS=darwin ;; Linux|linux) OS=linux ;; MINGW*|MSYS*|CYGWIN*|Windows_NT*) OS=windows ;; *) fail "unsupported OS" ;; esac
+case "$(uname -m 2>/dev/null)" in arm64|aarch64|ARM64) ARCH=arm64 ;; x86_64|amd64|AMD64) ARCH=amd64 ;; *) fail "unsupported arch" ;; esac
+EXT=""; [ "$OS" = windows ] && { EXT=".exe"; case "${PROCESSOR_ARCHITEW6432:-${PROCESSOR_ARCHITECTURE:-}}" in ARM64|arm64) ARCH=arm64 ;; esac; }
+BN="antigravity-hud$EXT"; WE="$D/antigravity-hud.exe"
+winp() { if [ "$OS" = windows ] && command -v cygpath >/dev/null 2>&1; then cygpath -w "$1" 2>/dev/null || printf '%s' "$1"; else printf '%s' "$1"; fi; }
 V=""; if [ -f "$R/plugin.json" ]; then while IFS= read -r l || [ -n "$l" ]; do case "$l" in *'"version"'*) t="${l#*\"version\"*:}"; t="${t#*\"}"; V="${t%%\"*}"; break ;; esac; done <"$R/plugin.json"; fi
-V="${V#v}"; case "$V" in ""|*[!0-9A-Za-z.+-]*) V="0.6.7" ;; esac
+V="${V#v}"; case "$V" in ""|*[!0-9A-Za-z.+-]*) V="0.7.8" ;; esac
 M=installed; F="${AGY_HUD_FORCE_REBUILD:-}"
 if [ "${AGY_HUD_DEV_MODE:-}" = 1 ]; then M=git
 elif [ "${AGY_HUD_INSTALL_MODE:-}" != 1 ] && [ -e "$R/.git" ]; then
@@ -95,7 +98,7 @@ sh_mcp() {
   bye 0
 }
 if [ "$M" = git ]; then
-  CB="$R/bin/.antigravity-hud-$OS-$ARCH"
+  CB="$R/bin/.antigravity-hud-$OS-$ARCH$EXT"
   stale() { [ -x "$CB" ] && [ "$F" != 1 ] || return 0; set --; for p in "$R/cmd" "$R/internal" "$R/go.mod" "$R/go.sum"; do [ -e "$p" ] && set -- "$@" "$p"; done; [ "$#" -gt 0 ] && [ -n "$(find "$@" -newer "$CB" -print 2>/dev/null | head -n 1)" ]; }
   stale || { [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}; }
   if [ "$P" -eq 1 ] && [ "$BG" != 1 ]; then
@@ -105,31 +108,32 @@ if [ "$M" = git ]; then
   lock "$R/bin/.antigravity-hud-build.lock"
   [ "$F" != 1 ] && ! stale && { [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}; }
   WD="$R/bin/.antigravity-hud-build.$$"; mkdir -p "$WD" 2>/dev/null || fail "mkdir"
-  bld "$WD/b" "$WD/e" || fail "go build: $(head -n 3 "$WD/e" 2>/dev/null | tr '\n' ' ')"
-  mv -f "$WD/b" "$CB" 2>/dev/null || fail "install"; [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}
+  bld "$WD/b$EXT" "$WD/e" || fail "go build: $(head -n 3 "$WD/e" 2>/dev/null | tr '\n' ' ')"
+  mv -f "$WD/b$EXT" "$CB" 2>/dev/null || fail "install"; [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}
 fi
+[ "$OS" = windows ] && [ "$F" != 1 ] && [ -x "$WE" ] && { [ "$BG" = 1 ] && bye 0; run "$WE" ${1+"$@"}; }
 DD="${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-${AGY_GEMINI_CONFIG_DIR:+$AGY_GEMINI_CONFIG_DIR/plugin_data/antigravity-hud}}}"
 CD="${DD:-${HOME:-/tmp}/.gemini/config/plugin_data/antigravity-hud}/bin"
 mkdir -p "$CD" 2>/dev/null || { CD="${TMPDIR:-/tmp}/antigravity-hud-bin"; mkdir -p "$CD" 2>/dev/null || fail "cache dir"; }
-CD="$(cd "$CD" 2>/dev/null && pwd -P)" || fail "cache dir"; CB="$CD/antigravity-hud-v$V-$OS-$ARCH"; PB="$CD/.prev-antigravity-hud"; LKD="$CD/.bootstrap-v$V-$OS-$ARCH.lock"
+CD="$(cd "$CD" 2>/dev/null && pwd -P)" || fail "cache dir"; CB="$CD/antigravity-hud-v$V-$OS-$ARCH$EXT"; PB="$CD/.prev-antigravity-hud$EXT"; LKD="$CD/.bootstrap-v$V-$OS-$ARCH.lock"
 post_ok() { [ "${2:-}" = install ] && [ "${3:-}" = --auto-silent ] && return 0; "$1" install --auto-silent </dev/null >/dev/null 2>&1 || true; }
 swap() {
-  src="$1"; shift
-  if [ -w "$D" ] && is_l "$S"; then
-    TS="$D/.antigravity-hud.tmp.$$"; TF="$TS"
-    if cp "$src" "$TS" 2>/dev/null && chmod 755 "$TS" 2>/dev/null && "$TS" --version >/dev/null 2>&1 && mv -f "$TS" "$S" 2>/dev/null; then
-      TF=""; rm -f "$CB" "$PB" "$CD"/antigravity-hud-v*-"$OS"-"$ARCH" "$CD"/.prev-antigravity-hud* 2>/dev/null
+  src="$1"; shift; dst="$S"; [ "$OS" = windows ] && dst="$WE"
+  if [ -w "$D" ] && { [ "$OS" = windows ] || is_l "$S"; }; then
+    TS="$D/.antigravity-hud.tmp.$$$EXT"; TF="$TS"
+    if cp "$src" "$TS" 2>/dev/null && chmod 755 "$TS" 2>/dev/null && "$TS" --version >/dev/null 2>&1 && mv -f "$TS" "$dst" 2>/dev/null; then
+      TF=""; rm -f "$CB" "$PB" "$CD"/antigravity-hud-v*-"$OS"-"$ARCH"* "$CD"/.prev-antigravity-hud* 2>/dev/null
       [ -f "$R/plugin.json" ] && rm -rf "$R/.git" "$R/.github" "$R/.gitignore" "$R/cmd" "$R/internal" "$R/docs" "$R/AGENTS.md" "$R/ARCHITECTURE.md" "$R/README.md" "$R/go.mod" "$R/go.sum" 2>/dev/null
-      cln; post_ok "$S" "${1:-}" "${2:-}"; wake_agy; [ "$BG" = 1 ] && bye 0; run "$S" ${1+"$@"}
+      cln; post_ok "$dst" "${1:-}" "${2:-}"; wake_agy; [ "$BG" = 1 ] && bye 0; run "$dst" ${1+"$@"}
     fi
     rm -f "$TS" 2>/dev/null; TF=""
-  elif [ -x "$S" ] && ! is_l "$S"; then rm -f "$CB" "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null; wake_agy; [ "$BG" = 1 ] && bye 0; run "$S" ${1+"$@"}; fi
-  if [ "$src" != "$CB" ]; then TB="$CD/.hud.tmp.$$"; TF="$TB"; cp "$src" "$TB" 2>/dev/null && chmod 755 "$TB" 2>/dev/null && mv -f "$TB" "$CB" 2>/dev/null || fail "cache"; TF=""; fi
+  elif [ "$OS" != windows ] && [ -x "$S" ] && ! is_l "$S"; then rm -f "$CB" "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null; wake_agy; [ "$BG" = 1 ] && bye 0; run "$S" ${1+"$@"}; fi
+  if [ "$src" != "$CB" ]; then TB="$CD/.hud.tmp.$$$EXT"; TF="$TB"; cp "$src" "$TB" 2>/dev/null && chmod 755 "$TB" 2>/dev/null && mv -f "$TB" "$CB" 2>/dev/null || fail "cache"; TF=""; fi
   rm -f "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null; cln; export PLUGIN_ROOT="${PLUGIN_ROOT:-$R}"; post_ok "$CB" "${1:-}" "${2:-}"; wake_agy; [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}
 }
-[ "$F" != 1 ] && [ -x "$CB" ] && { if [ -w "$D" ] && is_l "$S"; then "$CB" --version >/dev/null 2>&1 && swap "$CB" ${1+"$@"} || rm -f "$CB" 2>/dev/null; else [ "$BG" = 1 ] && bye 0; export PLUGIN_ROOT="${PLUGIN_ROOT:-$R}"; run "$CB" ${1+"$@"}; fi; }
+[ "$F" != 1 ] && [ -x "$CB" ] && { if [ -w "$D" ] && { [ "$OS" = windows ] || is_l "$S"; }; then "$CB" --version >/dev/null 2>&1 && swap "$CB" ${1+"$@"} || rm -f "$CB" 2>/dev/null; else [ "$BG" = 1 ] && bye 0; export PLUGIN_ROOT="${PLUGIN_ROOT:-$R}"; run "$CB" ${1+"$@"}; fi; }
 if [ "$P" -eq 1 ] && [ "$BG" != 1 ]; then
-  PREV=""; if [ -x "$PB" ]; then PREV="$PB"; else for c in "$CD"/antigravity-hud-v*-"$OS"-"$ARCH"; do [ -x "$c" ] && { PREV="$c"; break; }; done; fi
+  PREV=""; if [ -x "$PB" ]; then PREV="$PB"; else for c in "$CD"/antigravity-hud-v*-"$OS"-"$ARCH"*; do [ -x "$c" ] && { PREV="$c"; break; }; done; fi
   if [ -n "$PREV" ]; then
     WP=""; [ "$MCP" -eq 1 ] && WP="$(find_agy_pid || true)"
     if [ "$MCP" -eq 0 ] || "$PREV" help 2>/dev/null | grep -q mcp; then
@@ -150,24 +154,45 @@ if [ "$P" -eq 1 ] && [ "$BG" != 1 ]; then
 fi
 if [ -z "${AGY_HUD_WAKE_PID:-}" ]; then case "${1:-}" in [Mm][Cc][Pp]) AGY_HUD_WAKE_PID="$(find_agy_pid || true)" ;; esac; fi
 lock "$LKD"
-[ -x "$S" ] && ! is_l "$S" && { rm -f "$CB" "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null; [ "$BG" = 1 ] && bye 0; run "$S" ${1+"$@"}; }
+if [ "$OS" = windows ]; then [ "$F" != 1 ] && [ -x "$WE" ] && { rm -f "$CB" "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null; [ "$BG" = 1 ] && bye 0; run "$WE" ${1+"$@"}; }
+else [ -x "$S" ] && ! is_l "$S" && { rm -f "$CB" "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null; [ "$BG" = 1 ] && bye 0; run "$S" ${1+"$@"}; }; fi
 [ "$F" != 1 ] && [ -x "$CB" ] && { "$CB" --version >/dev/null 2>&1 && swap "$CB" ${1+"$@"} || rm -f "$CB" 2>/dev/null; }
 WD="$CD/.w.$$"; mkdir -p "$WD" 2>/dev/null || fail "work dir"
 BU="${AGY_HUD_RELEASE_BASE_URL:-https://github.com/redpeak5421/antigravity-hud/releases/download/v$V}"; BU="${BU%/}"
 HB=""; DE=""
-dl() { case "$1" in file://*) cp "${1#file://}" "$2" 2>/dev/null; return $? ;; esac; if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 3 --max-time 20 -o "$2" "$1" >/dev/null 2>&1; elif command -v wget >/dev/null 2>&1; then wget -q -T 20 -O "$2" "$1" >/dev/null 2>&1; else return 127; fi; }
+dl() {
+  case "$1" in file://*) cp "${1#file://}" "$2" 2>/dev/null; return $? ;; esac
+  if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 3 --max-time 20 -o "$2" "$1" >/dev/null 2>&1
+  elif command -v wget >/dev/null 2>&1; then wget -q -T 20 -O "$2" "$1" >/dev/null 2>&1
+  elif command -v powershell.exe >/dev/null 2>&1; then AGY_DL_U="$1" AGY_DL_O="$(winp "$2")" powershell.exe -NoProfile -NonInteractive -Command '$ProgressPreference="SilentlyContinue";[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Uri $env:AGY_DL_U -OutFile $env:AGY_DL_O' >/dev/null 2>&1
+  else return 127; fi
+}
+sha256_f() {
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print tolower($1)}'
+  elif command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print tolower($1)}'
+  elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 "$1" | awk '{print tolower($NF)}'
+  elif command -v certutil >/dev/null 2>&1; then certutil -hashfile "$(winp "$1")" SHA256 | awk 'NR==2{gsub(/[^0-9A-Fa-f]/,"");print tolower($0)}'
+  elif command -v powershell.exe >/dev/null 2>&1; then AGY_HF="$(winp "$1")" powershell.exe -NoProfile -NonInteractive -Command '(Get-FileHash -Algorithm SHA256 -LiteralPath $env:AGY_HF).Hash.ToLowerInvariant()' | tr -d '\r\n'
+  fi 2>/dev/null
+}
 dl_v() {
-  bu="$1"; vr="$2"; ar="antigravity-hud_${vr}_${OS}_${ARCH}.tar.gz"
+  bu="$1"; vr="$2"; if [ "$OS" = windows ]; then ar="antigravity-hud_${vr}_${OS}_${ARCH}.zip"; else ar="antigravity-hud_${vr}_${OS}_${ARCH}.tar.gz"; fi
   dl "$bu/$ar" "$WD/$ar" && dl "$bu/checksums.txt" "$WD/c" || { DE="download failed"; return 1; }
   EXP="$(awk -v t="$ar" '{sub(/\r$/,"");f=$2;sub(/^\*/,"",f);sub(/^\.\//,"",f);if(f==t){print tolower($1);exit}}' "$WD/c" 2>/dev/null)"
-  ACT="$(if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$WD/$ar" | awk '{print tolower($1)}'; elif command -v sha256sum >/dev/null 2>&1; then sha256sum "$WD/$ar" | awk '{print tolower($1)}'; elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 "$WD/$ar" | awk '{print tolower($NF)}'; fi 2>/dev/null)"
+  ACT="$(sha256_f "$WD/$ar")"
   case "$EXP:$ACT" in *[!0-9a-f:]*|:|*:) DE="bad SHA-256"; return 1 ;; esac
   if [ "${#EXP}" -ne 64 ] || [ "$ACT" != "$EXP" ]; then DE="SHA-256 mismatch"; return 1; fi
-  rm -rf "$WD/x" && mkdir -p "$WD/x" && tar -xzf "$WD/$ar" -C "$WD/x" >/dev/null 2>&1 && [ -f "$WD/x/antigravity-hud" ] && [ ! -L "$WD/x/antigravity-hud" ] && chmod 755 "$WD/x/antigravity-hud" && "$WD/x/antigravity-hud" --version >/dev/null 2>&1 && { HB="$WD/x/antigravity-hud"; return 0; }
+  rm -rf "$WD/x" && mkdir -p "$WD/x" || { DE="extract failed"; return 1; }
+  if [ "$OS" = windows ]; then
+    tar -xf "$WD/$ar" -C "$WD/x" >/dev/null 2>&1 || { command -v unzip >/dev/null 2>&1 && unzip -qo "$WD/$ar" -d "$WD/x" >/dev/null 2>&1; } || { command -v powershell.exe >/dev/null 2>&1 && AGY_ZP="$(winp "$WD/$ar")" AGY_XD="$(winp "$WD/x")" powershell.exe -NoProfile -NonInteractive -Command 'Expand-Archive -LiteralPath $env:AGY_ZP -DestinationPath $env:AGY_XD -Force' >/dev/null 2>&1; } || { DE="extract failed"; return 1; }
+  else
+    tar -xzf "$WD/$ar" -C "$WD/x" >/dev/null 2>&1 || { DE="extract failed"; return 1; }
+  fi
+  [ -f "$WD/x/$BN" ] && [ ! -L "$WD/x/$BN" ] && chmod 755 "$WD/x/$BN" && "$WD/x/$BN" --version >/dev/null 2>&1 && { HB="$WD/x/$BN"; return 0; }
   DE="extract failed"; return 1
 }
 dl_v "$BU" "$V" || true
-[ -n "$HB" ] || { bld "$WD/b" "$WD/e" && HB="$WD/b" || true; }
+[ -n "$HB" ] || { bld "$WD/b$EXT" "$WD/e" && HB="$WD/b$EXT" || true; }
 if [ -z "$HB" ] && [ -z "${AGY_HUD_RELEASE_BASE_URL:-}" ] && command -v curl >/dev/null 2>&1; then
   LU="$(curl -fsSL -o /dev/null -w '%{url_effective}' --connect-timeout 3 --max-time 10 "https://github.com/redpeak5421/antigravity-hud/releases/latest" 2>/dev/null || true)"
   case "$LU" in */releases/tag/v*) LV="${LU##*/releases/tag/v}"; LV="${LV%%/*}"; case "$LV" in ""|*[!0-9A-Za-z.+-]*|"$V") ;; *) dl_v "https://github.com/redpeak5421/antigravity-hud/releases/download/v$LV" "$LV" || true ;; esac ;; esac

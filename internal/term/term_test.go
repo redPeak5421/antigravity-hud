@@ -20,8 +20,19 @@ func TestTermCore(t *testing.T) {
 	if err := scr.Enter(true, true, true); err != nil { t.Fatal(err) }; if err := scr.RenderLinesSync([]string{"hi"}, 10, 2); err != nil { t.Fatal(err) }
 	_ = scr.Cleanup(); _ = scr.Cleanup()
 	if s := sb.String(); !strings.Contains(s, SeqSyncBegin) || !strings.Contains(s, SeqSyncEnd) || !strings.Contains(s, SeqAltScreenLeave) { t.Fatalf("screen=%q", s) }
-	t.Setenv("TMUX", ""); if o := EncodeOSC52("ok"); !strings.HasPrefix(o, "\x1b]52;c;") { t.Fatalf("osc52=%q", o) }
-	t.Setenv("TMUX", "/tmp/tmux"); if o := EncodeOSC52("ok"); !strings.HasPrefix(o, "\x1bPtmux;") { t.Fatalf("tmux osc52=%q", o) }
+	t.Setenv("TMUX", ""); t.Setenv("STY", ""); t.Setenv("TERM", "xterm-256color")
+	if o := EncodeOSC52("ok"); !strings.HasPrefix(o, "\x1b]52;c;") { t.Fatalf("osc52=%q", o) }
+	t.Setenv("TMUX", "/tmp/tmux"); t.Setenv("TERM", "screen-256color")
+	if o := EncodeOSC52("ok"); !strings.HasPrefix(o, "\x1bPtmux;\x1b\x1b]52;c;") { t.Fatalf("tmux osc52=%q", o) }
+	t.Setenv("TMUX", ""); t.Setenv("STY", "1234.pts-0")
+	if o := EncodeOSC52("ok"); !strings.HasPrefix(o, "\x1bP\x1b]52;c;") || !strings.HasSuffix(o, "\x07\x1b\\") { t.Fatalf("screen osc52=%q", o) }
+	if o := EncodeOSC52(strings.Repeat("a", 120)); strings.Count(o, "\x1bP") < 2 || !strings.HasSuffix(o, "\x1b\\") { t.Fatalf("screen chunked osc52=%q", o) }
+	t.Setenv("STY", ""); t.Setenv("TERM", "xterm-256color")
+	wslCmds := clipboardCmds("linux", func(k string) string { return map[string]string{"WSL_DISTRO_NAME": "Ubuntu"}[k] })
+	hasClip := false; for _, c := range wslCmds { if c[0] == "clip.exe" { hasClip = true } }
+	if !hasClip { t.Fatalf("wsl clipboardCmds=%v", wslCmds) }
+	if cmds := clipboardCmds("linux", func(string) string { return "" }); len(cmds) != 3 || cmds[0][0] != "xclip" { t.Fatalf("linux clipboardCmds=%v", cmds) }
+	if cmds := clipboardCmds("linux", func(k string) string { return map[string]string{"WAYLAND_DISPLAY": "wayland-0", "WSL_INTEROP": "/run/WSL/1"}[k] }); cmds[0][0] != "wl-copy" || cmds[3][0] != "clip.exe" { t.Fatalf("wsl+wayland=%v", cmds) }
 	tmp := t.TempDir(); t.Setenv("PLUGIN_DATA", tmp)
 	if IsSafePaneID(MuxTmux, "-t") || !IsSafePaneID(MuxTmux, "%5") || IsSafePaneID(MuxKitty, "abc") || !IsSafePaneID(MuxWezTerm, "12") { t.Fatal("safe pane id") }
 	pc := &PaneController{
@@ -34,6 +45,9 @@ func TestTermCore(t *testing.T) {
 	f := filepath.Join(tmp, "watch.json"); wCh, err := WatchPaths(ctx, f); if err != nil { t.Fatal(err) }
 	go func() { time.Sleep(30 * time.Millisecond); _ = os.WriteFile(f, []byte("{}"), 0o600) }()
 	select { case <-wCh: case <-time.After(2 * time.Second): t.Fatal("watch timeout") }
+	pDir := filepath.Join(tmp, "poll"); _ = os.MkdirAll(pDir, 0o700); pCh, err := watchPathsPoll(ctx, []string{pDir}, 15*time.Millisecond); if err != nil { t.Fatal(err) }
+	go func() { time.Sleep(25 * time.Millisecond); _ = os.WriteFile(filepath.Join(pDir, "s.json"), []byte("{}"), 0o600) }()
+	select { case <-pCh: case <-time.After(2 * time.Second): t.Fatal("poll watch timeout") }
 }
 
 func BenchmarkParseEvents(b *testing.B) {

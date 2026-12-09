@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bytes"; "context"; "encoding/json"; "errors"; "flag"; "fmt"; "io"; "net/url"; "os"; "os/exec"; "os/signal"; "path/filepath"; "slices"; "strconv"; "strings"; "time"
+	"bytes"; "context"; "encoding/json"; "errors"; "flag"; "fmt"; "io"; "net/url"; "os"; "os/exec"; "os/signal"; "path/filepath"; "runtime"; "slices"; "strconv"; "strings"; "time"
 	"github.com/redpeak5421/antigravity-hud/internal/actions"; "github.com/redpeak5421/antigravity-hud/internal/checkpoint"; "github.com/redpeak5421/antigravity-hud/internal/config"
 	"github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/dashboard"; "github.com/redpeak5421/antigravity-hud/internal/dock"
 	"github.com/redpeak5421/antigravity-hud/internal/imgviewer"; "github.com/redpeak5421/antigravity-hud/internal/installer"; "github.com/redpeak5421/antigravity-hud/internal/media"
@@ -23,24 +23,15 @@ func runWithIO(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	defer func() { if r := recover(); r != nil { _, _ = fmt.Fprintf(stderr, "antigravity-hud panic: %v\n", r); exitCode = 1 } }()
 	sa := args[1:]
 	switch first {
-	case "dock": return runDock(ctx, sa, stdin, stdout, stderr)
-	case "wrap", "start", "agy": return runWrap(ctx, sa, stdin, stdout, stderr)
-	case "dashboard", "dash": return runDashboard(ctx, sa, stdin, stdout, stderr)
-	case "media", "img", "image", "images": return runMedia(ctx, sa, stdin, stdout, stderr)
-	case "undo", "checkpoint", "checkpoints", "rewind": return runUndo(sa, stdout, stderr)
-	case "stash", "stashes": return runStash(sa, stdout, stderr)
-	case "config", "cfg": return runConfig(sa, stdout, stderr)
-	case "preset", "presets": return runPresetOrTheme(true, sa, stdout, stderr)
-	case "theme", "themes": return runPresetOrTheme(false, sa, stdout, stderr)
-	case "action", "act": return runAction(sa, stdout, stderr)
-	case "install": return runInstall(sa, stdout, stderr)
-	case "update", "upgrade", "self-update": return runUpdate(ctx, sa, stdout, stderr)
-	case "uninstall": return runUninstall(sa, stdout, stderr)
-	case "doctor", "diag": return runDoctor(sa, stdout, stderr)
-	case "setup-links", "links": return runSetupLinks(sa, stdout, stderr)
-	case "bench", "benchmark": return runBench(ctx, sa, stdout, stderr)
-	case "mcp": return runMCP(ctx, stdin, stdout)
-	case "version", "--version", "-v": _, _ = fmt.Fprintf(stdout, "%s %s\n", core.PluginName, core.Version); return 0
+	case "dock": return runDock(ctx, sa, stdin, stdout, stderr); case "wrap", "start", "agy": return runWrap(ctx, sa, stdin, stdout, stderr)
+	case "dashboard", "dash": return runDashboard(ctx, sa, stdin, stdout, stderr); case "media", "img", "image", "images": return runMedia(ctx, sa, stdin, stdout, stderr)
+	case "undo", "checkpoint", "checkpoints", "rewind": return runUndo(sa, stdout, stderr); case "stash", "stashes": return runStash(sa, stdout, stderr)
+	case "config", "cfg": return runConfig(sa, stdout, stderr); case "preset", "presets": return runPresetOrTheme(true, sa, stdout, stderr)
+	case "theme", "themes": return runPresetOrTheme(false, sa, stdout, stderr); case "action", "act": return runAction(sa, stdout, stderr)
+	case "install": return runInstall(sa, stdout, stderr); case "update", "upgrade", "self-update": return runUpdate(ctx, sa, stdout, stderr)
+	case "uninstall": return runUninstall(sa, stdout, stderr); case "doctor", "diag": return runDoctor(sa, stdout, stderr)
+	case "setup-links", "links": return runSetupLinks(sa, stdout, stderr); case "bench", "benchmark": return runBench(ctx, sa, stdout, stderr)
+	case "mcp": return runMCP(ctx, stdin, stdout); case "version", "--version", "-v": _, _ = fmt.Fprintf(stdout, "%s %s\n", core.PluginName, core.Version); return 0
 	case "help", "--help", "-h": _, _ = fmt.Fprintf(stdout, "%s v%s — Mouse-Interactive HUD for Antigravity CLI\nUsage: antigravity-hud [render|statusline|wrap|dock|dashboard|media|undo|stash|config|preset|theme|action|install|update|uninstall|setup-links|doctor|hook|mcp|bench|version]\n", core.PluginName, core.Version); return 0
 	default: _, _ = fmt.Fprintf(stderr, "antigravity-hud: unknown subcommand %q (run 'antigravity-hud help')\n", first); return 1
 	}
@@ -87,14 +78,7 @@ func runMedia(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		if len(pos) > 0 && pos[0] != "clip" && pos[0] != "clipboard" { dst := *op; if dst == "" && len(pos) > 1 { dst = pos[1] }; res, e := media.OptimizeImageFile(pos[0], dst, *me); if e != nil { return failCmd(stderr, "media optimize", e) }; if js { return encJSON(stdout, res) }; _, _ = fmt.Fprintf(stdout, "Optimized %s: %dx%d -> %dx%d\n", filepath.Base(res.Path), res.OrigWidth, res.OrigHeight, res.Width, res.Height); return 0 }
 		after, err := media.OptimizeClipboardImage(*me); if err != nil { return failCmd(stderr, "media optimize", err) }; if js { return encJSON(stdout, after) }; _, _ = fmt.Fprintf(stdout, "Optimized clipboard: %dx%d (%s)\n", after.Width, after.Height, render.FormatBytes(after.Bytes)); return 0
 	case "screenshots", "shots": fs := flag.NewFlagSet("media screenshots", flag.ContinueOnError); fs.SetOutput(stderr); wi := fs.Duration("within", media.DefaultScreenshotWindow, ""); if _, e := parseInterspersedFlags(fs, sa); e != nil { return 1 }; sh, err := media.DetectRecentScreenshots(*wi, cid); if err != nil { return failCmd(stderr, "media screenshots", err) }; if js { return encJSON(stdout, sh) }; for i, s := range sh { _, _ = fmt.Fprintf(stdout, "  %d. %s (%dx%d · %s · ~%d tok)\n     %s\n", i+1, s.Name, s.Width, s.Height, render.FormatBytes(s.Bytes), s.EstTokens, s.Path) }; return 0
-	case "stage", "add", "stage-clipboard", "stage-clip":
-		if sub == "stage-clipboard" || sub == "stage-clip" { sa = []string{"clip"} }; if len(sa) == 0 { sa = []string{"latest"} }; var staged []*core.StagedMediaItem
-		for _, rt := range sa {
-			t := strings.TrimSpace(rt); var it *core.StagedMediaItem; var err error
-			switch strings.ToLower(t) { case "clip", "clipboard": it, err = media.StageClipboard(cid); case "latest", "screenshot", "shot": if sh, se := media.LatestRecentScreenshot(media.DefaultScreenshotWindow, cid); se != nil { err = se } else if sh == nil { err = errors.New("no recent screenshot") } else { it, err = media.StageFile(cid, sh.Path, "screenshot") }; default: it, err = media.StageFile(cid, t, "file") }
-			if err != nil { return failCmd(stderr, "media stage", err) }; staged = append(staged, it)
-		}
-		if js { if len(staged) == 1 { return encJSON(stdout, staged[0]) }; return encJSON(stdout, staged) }; for _, it := range staged { _, _ = fmt.Fprintf(stdout, "Staged #%d [%s] %s\n", it.Index, it.ID, it.Name) }; return 0
+	case "stage", "add", "stage-clipboard", "stage-clip": if sub == "stage-clipboard" || sub == "stage-clip" { sa = []string{"clip"} }; if len(sa) == 0 { sa = []string{"latest"} }; var staged []*core.StagedMediaItem; for _, rt := range sa { t := strings.TrimSpace(rt); var it *core.StagedMediaItem; var err error; switch strings.ToLower(t) { case "clip", "clipboard": it, err = media.StageClipboard(cid); case "latest", "screenshot", "shot": if sh, se := media.LatestRecentScreenshot(media.DefaultScreenshotWindow, cid); se != nil { err = se } else if sh == nil { err = errors.New("no recent screenshot") } else { it, err = media.StageFile(cid, sh.Path, "screenshot") }; default: it, err = media.StageFile(cid, t, "file") }; if err != nil { return failCmd(stderr, "media stage", err) }; staged = append(staged, it) }; if js { if len(staged) == 1 { return encJSON(stdout, staged[0]) }; return encJSON(stdout, staged) }; for _, it := range staged { _, _ = fmt.Fprintf(stdout, "Staged #%d [%s] %s\n", it.Index, it.ID, it.Name) }; return 0
 	case "rm", "remove", "del", "delete": if len(sa) == 0 { return failCmd(stderr, "media rm", errors.New("missing target")) }; for _, t := range sa { if err := media.RemoveStaged(cid, t); err != nil { return failCmd(stderr, "media rm", err) } }; rem, _ := media.ListStaged(cid); if js { return encJSON(stdout, map[string]any{"removed": sa, "remaining": rem}) }; _, _ = fmt.Fprintf(stdout, "Removed %s (%d remaining).\n", strings.Join(sa, ", "), len(rem)); return 0
 	case "clear", "clean": if err := media.ClearStaged(cid); err != nil { return failCmd(stderr, "media clear", err) }; rem, _ := media.ListStaged(cid); if js { return encJSON(stdout, map[string]any{"cleared": true, "remaining_pinned": len(rem)}) }; _, _ = fmt.Fprintf(stdout, "Cleared staged (%d pinned).\n", len(rem)); return 0
 	case "pin", "unpin": if len(sa) == 0 { return failCmd(stderr, "media pin", errors.New("missing target")) }; it, err := media.TogglePin(cid, sa[0]); if err != nil { return failCmd(stderr, "media pin", err) }; if js { return encJSON(stdout, it) }; _, _ = fmt.Fprintf(stdout, "Attachment #%d %s pinned=%v\n", it.Index, it.Name, it.Pinned); return 0
@@ -170,11 +154,7 @@ func runPresetOrTheme(isPreset bool, args []string, stdout, stderr io.Writer) in
 	_, _ = actions.Dispatch(fmt.Sprintf("agy-hud://%s/set/%s?s=%s", kind, tgt, url.QueryEscape(cid)), buildActionDeps(nil)); installer.NotifyActiveSessions(); maybeSpawnToastExpiry(cid); if js { return encJSON(stdout, map[string]string{kind: tgt}) }; _, _ = fmt.Fprintf(stdout, "%s: %s\n", strings.ToUpper(kind[:1])+kind[1:], tgt); return 0
 }
 func runAction(args []string, stdout, stderr io.Writer) int {
-	if len(args) >= 2 && args[0] == "--expire-toast" {
-		time.Sleep(actions.DefaultToastTTL + 150*time.Millisecond)
-		if actions.ExpireToastIfDue(actions.ResolveSessionID(args[1]), time.Now().UTC()) { actions.NotifyActiveSessions() }
-		return 0
-	}
+	if len(args) >= 2 && args[0] == "--expire-toast" { time.Sleep(actions.DefaultToastTTL + 150*time.Millisecond); if actions.ExpireToastIfDue(actions.ResolveSessionID(args[1]), time.Now().UTC()) { actions.NotifyActiveSessions() }; return 0 }
 	_, _, js, rest := extractFlags(args); if len(rest) == 0 { return failCmd(stderr, "action", errors.New("missing URI")) }
 	var tty io.Writer; if f, ok := stdout.(*os.File); ok && term.IsTerminal(int(f.Fd())) { tty = f }
 	res, err := actions.NewDispatcher(buildActionDeps(tty)).Dispatch(rest[0]); if err != nil { return failCmd(stderr, "action", err) }
@@ -205,10 +185,26 @@ func runSetupLinks(args []string, stdout, stderr io.Writer) int { fs := flag.New
 func runUpdate(ctx context.Context, args []string, stdout, stderr io.Writer) int { fs := flag.NewFlagSet("update", flag.ContinueOnError); fs.SetOutput(stderr); chk, ver, mn, frc, repo, js := fs.Bool("check", false, ""), fs.String("version", "", ""), fs.Bool("main", false, ""), fs.Bool("force", false, ""), fs.String("repo", "", ""), fs.Bool("json", false, ""); pos, err := parseInterspersedFlags(fs, args); if err != nil { if errors.Is(err, flag.ErrHelp) { return 0 }; return 1 }; if len(pos) > 0 { return failCmd(stderr, "update", fmt.Errorf("unexpected args: %s", strings.Join(pos, " "))) }; res, err := updater.Run(ctx, updater.Options{Repo: strings.TrimSpace(*repo), CheckOnly: *chk, Version: strings.TrimSpace(*ver), Main: *mn, Force: *frc}); if err != nil { return failCmd(stderr, "update", err) }; if *js { enc := json.NewEncoder(stdout); enc.SetIndent("", "  "); _ = enc.Encode(res); return 0 }; _, _ = fmt.Fprintf(stdout, "✓ %s\n  Repo: %s (%s) Current: v%s Target: v%s\n", res.Message, res.Repo, res.Source, res.CurrentVersion, res.TargetVersion); return 0 }
 func isNonInteractiveAgyArgs(args []string) bool { fp := ""; for _, r := range args { a := strings.TrimSpace(r); if a == "" { continue }; if a == "-p" || a == "--print" || a == "-h" || a == "--help" || a == "-v" || a == "--version" || strings.HasPrefix(a, "--print=") || strings.HasPrefix(a, "-p=") { return true }; if fp == "" && !strings.HasPrefix(a, "-") { fp = strings.ToLower(a) } }; switch fp { case "plugin", "plugins", "conversations", "usage", "acp", "auth", "login", "logout", "doctor", "version", "help": return true }; return false }
 func collectWrapForwardEnv() [][2]string { var out [][2]string; for _, e := range os.Environ() { k, v, ok := strings.Cut(e, "="); if !ok || v == "" || k == "" || k == "AGY_HUD_DOCK_ACTIVE" || k == "AGY_HUD_WRAP_ID" { continue }; switch k { case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "PATH", "COLORTERM", "TERM_PROGRAM", "SECURITYSESSIONID", "SSH_AUTH_SOCK": out = append(out, [2]string{k, v}); continue }; for _, p := range []string{"GEMINI_", "GOOGLE_", "ANTIGRAVITY_", "CLOUDSDK_"} { if strings.HasPrefix(k, p) { out = append(out, [2]string{k, v}); break } } }; slices.SortFunc(out, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) }); return out }
+func windowsAgyNames(pathext string) []string {
+	out, seen := []string{"agy.exe", "agy.cmd", "agy.bat"}, map[string]struct{}{".exe": {}, ".cmd": {}, ".bat": {}}
+	for _, raw := range strings.Split(pathext, ";") { if ext := strings.ToLower(strings.TrimSpace(raw)); len(ext) > 1 && ext[0] == '.' { if _, ok := seen[ext]; !ok { seen[ext] = struct{}{}; out = append(out, "agy"+ext) } } }; return append(out, "agy")
+}
+func resolveAgyBinary(self, goos string) string {
+	same := func(a, b string) bool { if a == "" || b == "" { return false }; ca, cb := filepath.Clean(a), filepath.Clean(b); if ca == cb || (goos == "windows" && strings.EqualFold(ca, cb)) { return true }; ia, ea := os.Stat(a); ib, eb := os.Stat(b); return ea == nil && eb == nil && os.SameFile(ia, ib) }
+	if eb := strings.TrimSpace(os.Getenv("AGY_BIN")); eb != "" { c := core.ExpandHome(eb); if !strings.ContainsAny(c, `/\`) { if p, e := exec.LookPath(c); e == nil { c = p } }; if !same(c, self) { return c } }
+	names := []string{"agy"}; if goos == "windows" { names = windowsAgyNames(os.Getenv("PATHEXT")) }; for _, nm := range names { if p, e := exec.LookPath(nm); e == nil && !same(p, self) { return p } }
+	dirs, home := filepath.SplitList(os.Getenv("PATH")), core.HomeDir()
+	if goos == "windows" {
+		if up := strings.TrimSpace(os.Getenv("USERPROFILE")); up != "" { dirs = append(dirs, filepath.Join(up, ".local", "bin"), filepath.Join(up, "scoop", "shims")) }
+		dirs = append(dirs, filepath.Join(home, ".local", "bin"))
+		if la := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); la != "" { dirs = append(dirs, filepath.Join(la, "Programs", "Antigravity"), filepath.Join(la, "Programs", "agy"), filepath.Join(la, "Antigravity"), filepath.Join(la, "Microsoft", "WinGet", "Links"), filepath.Join(la, "bin"), la) }
+		if ad := strings.TrimSpace(os.Getenv("APPDATA")); ad != "" { dirs = append(dirs, filepath.Join(ad, "npm")) }
+	} else { dirs = append(dirs, filepath.Join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin") }
+	for _, d := range dirs { if d = strings.TrimSpace(d); d != "" { for _, nm := range names { if c := filepath.Join(d, nm); func() bool { i, e := os.Stat(c); return e == nil && !i.IsDir() && !same(c, self) }() { return c } } } }; return ""
+}
 func runWrap(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	self := installer.ResolveBinaryPath(""); if e, err := os.Executable(); err == nil && e != "" && !isTestExecutable(e) { self = filepath.Clean(e) }; same := func(a, b string) bool { ia, ea := os.Stat(a); ib, eb := os.Stat(b); return filepath.Clean(a) == filepath.Clean(b) || (ea == nil && eb == nil && os.SameFile(ia, ib)) }
-	agy := ""; if eb := strings.TrimSpace(os.Getenv("AGY_BIN")); eb != "" { c := core.ExpandHome(eb); if !strings.ContainsAny(c, `/\`) { if p, e := exec.LookPath(c); e == nil { c = p } }; if !same(c, self) { agy = c } }
-	if agy == "" { if p, e := exec.LookPath("agy"); e == nil && !same(p, self) { agy = p } }; if agy == "" { for _, d := range append(filepath.SplitList(os.Getenv("PATH")), filepath.Join(core.HomeDir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin") { c := filepath.Join(d, "agy"); if i, e := os.Stat(c); e == nil && !i.IsDir() && !same(c, self) { agy = c; break } } }; if agy == "" { return failCmd(stderr, "wrap", errors.New("could not find 'agy' binary")) }
+	self := installer.ResolveBinaryPath(""); if e, err := os.Executable(); err == nil && e != "" && !isTestExecutable(e) { self = filepath.Clean(e) }
+	agy := resolveAgyBinary(self, runtime.GOOS); if agy == "" { return failCmd(stderr, "wrap", errors.New("could not find 'agy' binary")) }
 	execDirect := func() int { c := exec.CommandContext(ctx, agy, args...); c.Stdin, c.Stdout, c.Stderr = stdin, stdout, stderr; sig := make(chan os.Signal, 1); signal.Notify(sig, os.Interrupt); defer signal.Stop(sig); if err := c.Run(); err != nil { var ee *exec.ExitError; if errors.As(err, &ee) { return ee.ExitCode() }; return failCmd(stderr, "wrap", err) }; return 0 }
 	if os.Getenv("AGY_HUD_PTY_ACTIVE") == "1" || os.Getenv("AGY_HUD_DOCK_ACTIVE") == "1" || !isTTY(stdin, stdout) || isNonInteractiveAgyArgs(args) { return execDirect() }
 	wid := fmt.Sprintf("agy-pty-%d", os.Getpid()); md := func(out io.Writer) actions.ActionDeps { d := buildActionDeps(out); d.DisableSIGWINCH, d.PreviewClipboard = true, nil; return d }
@@ -227,12 +223,7 @@ func runBench(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	rep := BenchReport{Preset: string(cfg.Preset), InProcess: stats("in-process (CollectSnapshot + Render)", xs)}
 	if !*inOnly {
 		bc := strings.TrimSpace(*bo); if bc == "" { if e, err := os.Executable(); err == nil && !isTestExecutable(e) { bc = e } else { bc = installer.ResolveBinaryPath("") } }
-		if i, e := os.Stat(bc); e == nil && !i.IsDir() {
-			rep.BinaryPath = bc; env := append(os.Environ(), "AGY_HUD_PRESET="+string(cfg.Preset), "AGY_HUD_DISABLE_BG_REFRESH=1"); shCmd := "'" + strings.ReplaceAll(bc, "'", `'\''`) + "' render"
-			measure := func(name string, mk func() *exec.Cmd) (*BenchStats, bool) { for i := 0; i < w; i++ { c := mk(); c.Env, c.Stdin = env, bytes.NewReader(pl); _, _ = c.Output() }; ys := make([]float64, 0, n); for i := 0; i < n; i++ { t0 := time.Now(); c := mk(); c.Env, c.Stdin = env, bytes.NewReader(pl); o, err := c.Output(); if err != nil || len(bytes.TrimSpace(o)) == 0 { return nil, false }; ys = append(ys, float64(time.Since(t0).Nanoseconds())/1e6) }; s := stats(name, ys); return &s, true }
-			var ok bool; if rep.DirectExec, ok = measure("direct exec (antigravity-hud render)", func() *exec.Cmd { return exec.CommandContext(ctx, bc, "render") }); !ok { return failCmd(stderr, "bench", errors.New("direct exec failed")) }
-			if rep.Subprocess, ok = measure("subprocess (sh -c 'antigravity-hud render')", func() *exec.Cmd { return exec.CommandContext(ctx, "/bin/sh", "-c", shCmd) }); !ok { return failCmd(stderr, "bench", errors.New("subprocess failed")) }
-		}
+		if i, e := os.Stat(bc); e == nil && !i.IsDir() { rep.BinaryPath = bc; env := append(os.Environ(), "AGY_HUD_PRESET="+string(cfg.Preset), "AGY_HUD_DISABLE_BG_REFRESH=1"); shCmd := "'" + strings.ReplaceAll(bc, "'", `'\''`) + "' render"; measure := func(name string, mk func() *exec.Cmd) (*BenchStats, bool) { for i := 0; i < w; i++ { c := mk(); c.Env, c.Stdin = env, bytes.NewReader(pl); _, _ = c.Output() }; ys := make([]float64, 0, n); for i := 0; i < n; i++ { t0 := time.Now(); c := mk(); c.Env, c.Stdin = env, bytes.NewReader(pl); o, err := c.Output(); if err != nil || len(bytes.TrimSpace(o)) == 0 { return nil, false }; ys = append(ys, float64(time.Since(t0).Nanoseconds())/1e6) }; s := stats(name, ys); return &s, true }; var ok bool; if rep.DirectExec, ok = measure("direct exec (antigravity-hud render)", func() *exec.Cmd { return exec.CommandContext(ctx, bc, "render") }); !ok { return failCmd(stderr, "bench", errors.New("direct exec failed")) }; if runtime.GOOS != "windows" { if rep.Subprocess, ok = measure("subprocess (sh -c 'antigravity-hud render')", func() *exec.Cmd { return exec.CommandContext(ctx, "/bin/sh", "-c", shCmd) }); !ok { return failCmd(stderr, "bench", errors.New("subprocess failed")) } } }
 	}
 	if *js { return encJSON(stdout, rep) }; _, _ = fmt.Fprintf(stdout, "Antigravity HUD v%s — Latency Benchmark (%d runs, preset=%s)\n%s\n", core.Version, n, rep.Preset, strings.Repeat("─", 78))
 	prRow := func(s BenchStats) { _, _ = fmt.Fprintf(stdout, "  %-44s\n    min: %6.3f ms │ mean: %6.3f ms │ p50: %6.3f ms │ p95: %6.3f ms │ p99: %6.3f ms │ max: %6.3f ms\n", s.Name, s.MinMs, s.MeanMs, s.P50Ms, s.P95Ms, s.P99Ms, s.MaxMs) }

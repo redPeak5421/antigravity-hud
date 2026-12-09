@@ -70,6 +70,38 @@ func TestViewerInteractionsProtocolsAndRun(t *testing.T) {
 	if err := Run(context.Background(), Options{SessionID: "s2", Protocol: "halfblock", In: pr, Out: &outBuf}); err != nil || !strings.Contains(outBuf.String(), "150%") || !strings.Contains(outBuf.String(), "\x1b[22;1H") || strings.Contains(outBuf.String(), "\x1b[23;1H") { t.Fatalf("modal child: %v", err) }
 }
 
+func TestGraphicsProtocolAutoDetection(t *testing.T) {
+	allKeys := []string{"AGY_HUD_IMAGE_PROTOCOL", "TMUX", "ZELLIJ", "ZELLIJ_SESSION_NAME", "TERM", "TERM_PROGRAM", "TERMINAL_EMULATOR", "LC_TERMINAL", "WT_SESSION", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "KONSOLE_VERSION", "KONSOLE_DBUS_SESSION", "ITERM_SESSION_ID", "WEZTERM_PANE", "WEZTERM_EXECUTABLE", "TABBY_CONFIG_DIRECTORY"}
+	clearEnv := func() { for _, k := range allKeys { t.Setenv(k, "") } }
+	cases := []struct { name, mode, want string; env map[string]string }{
+		{"kitty-win", "auto", "kitty", map[string]string{"KITTY_WINDOW_ID": "1", "TERM": "xterm-kitty"}},
+		{"ghostty-tp", "auto", "kitty", map[string]string{"TERM_PROGRAM": "ghostty"}},
+		{"ghostty-dir", "auto", "kitty", map[string]string{"GHOSTTY_RESOURCES_DIR": "/usr/share/ghostty"}},
+		{"konsole-ver", "auto", "kitty", map[string]string{"KONSOLE_VERSION": "240202"}},
+		{"iterm2-tp", "auto", "iterm2", map[string]string{"TERM_PROGRAM": "iTerm.app"}},
+		{"iterm2-lc", "auto", "iterm2", map[string]string{"LC_TERMINAL": "iTerm2"}},
+		{"wezterm-tp", "auto", "iterm2", map[string]string{"TERM_PROGRAM": "WezTerm"}},
+		{"wezterm-kitty-override", "kitty", "kitty", map[string]string{"TERM_PROGRAM": "WezTerm"}},
+		{"rio", "auto", "iterm2", map[string]string{"TERM_PROGRAM": "rio", "TERM": "rio"}},
+		{"tabby", "auto", "iterm2", map[string]string{"TERM_PROGRAM": "Tabby"}},
+		{"mintty", "auto", "iterm2", map[string]string{"TERM_PROGRAM": "mintty", "TERM": "mintty"}},
+		{"windows-terminal", "auto", "halfblock", map[string]string{"WT_SESSION": "abc-123"}},
+		{"alacritty", "auto", "halfblock", map[string]string{"TERM_PROGRAM": "Alacritty", "TERM": "alacritty"}},
+		{"vscode-over-kitty", "auto", "halfblock", map[string]string{"TERM_PROGRAM": "vscode", "KITTY_WINDOW_ID": "1"}},
+		{"cursor-over-iterm", "auto", "halfblock", map[string]string{"TERM_PROGRAM": "cursor", "ITERM_SESSION_ID": "w0"}},
+		{"zed", "auto", "halfblock", map[string]string{"TERM_PROGRAM": "zed"}},
+		{"jetbrains-over-kitty", "auto", "halfblock", map[string]string{"TERMINAL_EMULATOR": "JetBrains-JediTerm", "KITTY_WINDOW_ID": "1"}},
+		{"apple-terminal", "auto", "halfblock", map[string]string{"TERM_PROGRAM": "Apple_Terminal"}},
+		{"tmux-forces-halfblock", "auto", "halfblock", map[string]string{"TMUX": "/tmp/tmux-1000/default", "KITTY_WINDOW_ID": "1"}},
+		{"zellij-forces-halfblock", "auto", "halfblock", map[string]string{"ZELLIJ_SESSION_NAME": "dev", "TERM_PROGRAM": "ghostty"}},
+		{"env-override", "auto", "kitty", map[string]string{"AGY_HUD_IMAGE_PROTOCOL": "kitty", "WT_SESSION": "1"}},
+	}
+	for _, tc := range cases {
+		clearEnv(); for k, v := range tc.env { t.Setenv(k, v) }
+		if got := resolveGraphicsProtocol(tc.mode); got != tc.want { t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want) }
+	}
+}
+
 func BenchmarkRenderFrame(b *testing.B) {
 	setupViewerEnv(b); _, _ = media.StageBytes("sb", "shot.png", "image/png", mkPNG(640, 480, color.RGBA{56, 189, 248, 255}), "file")
 	st := NewState(Options{SessionID: "sb", Protocol: "halfblock"}); defer st.Close(); _ = RenderFrame(st, 120, 30, 20, 40)

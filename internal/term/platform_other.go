@@ -1,8 +1,8 @@
-//go:build !darwin && !linux
+//go:build !darwin && !linux && !freebsd && !openbsd && !netbsd && !windows
 
 package term
 
-import ("context"; "errors"; "maps"; "os"; "time")
+import ("context"; "errors"; "time")
 
 type platformTermios struct{}
 
@@ -13,7 +13,5 @@ func setTermios(int, *platformTermios) error          { return errUnsupportedRaw
 func ioctlGetWinSize(int) (WinSize, error)            { return WinSize{}, errUnsupportedRawTTY }
 func makeRawTermios(*platformTermios) platformTermios { return platformTermios{} }
 func WatchPaths(ctx context.Context, paths ...string) (<-chan struct{}, error) {
-	out, snap := make(chan struct{}, 1), func() map[string]int64 { m := make(map[string]int64, len(paths)); for _, p := range paths { if info, e := os.Stat(p); e == nil { m[p] = info.ModTime().UnixNano() ^ info.Size() } }; return m }
-	go func() { defer close(out); prev, tk := snap(), time.NewTicker(500*time.Millisecond); defer tk.Stop(); for { select { case <-ctx.Done(): return; case <-tk.C: if cur := snap(); !maps.Equal(cur, prev) { prev = cur; nonBlockSend(out) } } } }()
-	return out, nil
+	return watchPathsPoll(ctx, paths, 500*time.Millisecond)
 }

@@ -14,15 +14,20 @@ const (
 	jxaClear                                                         = `ObjC.import('AppKit');var pb=$.NSPasteboard.generalPasteboard,t=pb.stringForType($.NSPasteboardTypeString),h=!!(t&&!t.isNil()&&ObjC.unwrap(t).length>0),s=h?ObjC.unwrap(t):'';pb.clearContents;if(h)pb.setStringForType($(s),$.NSPasteboardTypeString);JSON.stringify({has_text:h})`
 	jxaRead                                                          = `ObjC.import('AppKit');ObjC.import('Foundation');var pb=$.NSPasteboard.generalPasteboard;if(!pb||pb.isNil()){JSON.stringify({ok:false})}else{var out={ok:false},fu=pb.stringForType('public.file-url');if(fu&&!fu.isNil()){var u=$.NSURL.URLWithString(fu);if(u&&!u.isNil()&&Boolean(u.isFileURL)){var fp=u.filePathURL;if(fp&&!fp.isNil())fu=fp.absoluteString}out.file_url=ObjC.unwrap(fu)}var png=pb.dataForType('public.png'),jpg=pb.dataForType('public.jpeg'),tif=pb.dataForType('public.tiff');if(png&&!png.isNil()&&Number(png.length)>0){out.ok=true;out.kind='png';out.mime='image/png';out.b64=ObjC.unwrap(png.base64EncodedStringWithOptions(0))}else if(jpg&&!jpg.isNil()&&Number(jpg.length)>0){out.ok=true;out.kind='jpeg';out.mime='image/jpeg';out.b64=ObjC.unwrap(jpg.base64EncodedStringWithOptions(0))}else{if(tif&&!tif.isNil()&&Number(tif.length)>0){var r=$.NSBitmapImageRep.imageRepWithData(tif),pd=r&&!r.isNil()?r.representationUsingTypeProperties($.NSBitmapImageFileTypePNG,$({})):null;if(pd&&!pd.isNil()){out.ok=true;out.kind='tiff';out.mime='image/png';out.b64=ObjC.unwrap(pd.base64EncodedStringWithOptions(0))}}if(!out.ok&&Boolean($.NSImage.canInitWithPasteboard(pb))){var im=$.NSImage.alloc.initWithPasteboard(pb),tr=im&&!im.isNil()?im.TIFFRepresentation:null,ir=tr&&!tr.isNil()&&Number(tr.length)>0?$.NSBitmapImageRep.imageRepWithData(tr):null,p2=ir&&!ir.isNil()?ir.representationUsingTypeProperties($.NSBitmapImageFileTypePNG,$({})):null;if(p2&&!p2.isNil()&&Number(p2.length)>0){out.ok=true;out.kind='nsimage';out.mime='image/png';out.b64=ObjC.unwrap(p2.base64EncodedStringWithOptions(0))}}}JSON.stringify(out)}`
 	jxaWrite                                                         = `ObjC.import('AppKit');ObjC.import('Foundation');var e=$.NSProcessInfo.processInfo.environment,p=ObjC.unwrap(e.objectForKey('AGY_CLIP_IMG_PATH')),t=ObjC.unwrap(e.objectForKey('AGY_CLIP_TYPE')),to=e.objectForKey('AGY_CLIP_TEXT'),tx=to&&!to.isNil()?ObjC.unwrap(to):'',d=$.NSData.dataWithContentsOfFile($(p));if(!d||d.isNil())throw new Error('read');var pb=$.NSPasteboard.generalPasteboard;pb.clearContents;var it=$.NSPasteboardItem.alloc.init;it.setDataForType(d,$(t));if(tx.length>0)it.setStringForType($(tx),$.NSPasteboardTypeString);pb.writeObjects($.NSArray.arrayWithObject(it))`
+	psClipRead                                                       = `Add-Type -AssemblyName System.Windows.Forms,System.Drawing;$o=@{has_text=[bool][Windows.Forms.Clipboard]::ContainsText();has_image=$false};if([Windows.Forms.Clipboard]::ContainsFileDropList()){$fl=[Windows.Forms.Clipboard]::GetFileDropList();if($fl -and $fl.Count -gt 0){$o.file_path=[string]$fl[0]}};if([Windows.Forms.Clipboard]::ContainsImage()){$im=[Windows.Forms.Clipboard]::GetImage();if($im){$w=$im.Width;$h=$im.Height;$ms=New-Object IO.MemoryStream;$im.Save($ms,[Drawing.Imaging.ImageFormat]::Png);$b=$ms.ToArray();$ms.Dispose();$im.Dispose();$o.has_image=$true;$o.width=$w;$o.height=$h;$o.bytes=$b.Length;$o.b64=[Convert]::ToBase64String($b)}};$o|ConvertTo-Json -Compress`
+	psClipWrite                                                      = `Add-Type -AssemblyName System.Windows.Forms,System.Drawing;$b=[Convert]::FromBase64String(([Console]::In.ReadToEnd()).Trim());$ms=New-Object IO.MemoryStream(,$b);$im=[Drawing.Image]::FromStream($ms);$bmp=New-Object Drawing.Bitmap($im);$im.Dispose();$ms.Dispose();$d=New-Object Windows.Forms.DataObject;$d.SetImage($bmp);if($env:AGY_CLIP_TEXT){$d.SetText($env:AGY_CLIP_TEXT)};[Windows.Forms.Clipboard]::SetDataObject($d,$true);$bmp.Dispose()`
+	psClipClear                                                      = `Add-Type -AssemblyName System.Windows.Forms;$h=[Windows.Forms.Clipboard]::ContainsText();$t=if($h){[Windows.Forms.Clipboard]::GetText()}else{''};[Windows.Forms.Clipboard]::Clear();if($h -and $t.Length -gt 0){[Windows.Forms.Clipboard]::SetText($t)};@{has_text=($h -and $t.Length -gt 0)}|ConvertTo-Json -Compress`
+	psClipReadText                                                   = `[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);Add-Type -AssemblyName System.Windows.Forms;if([Windows.Forms.Clipboard]::ContainsText()){[Console]::Out.Write([Windows.Forms.Clipboard]::GetText())}`
+	psClipWriteText                                                  = `[Console]::InputEncoding=[Text.UTF8Encoding]::new($false);Add-Type -AssemblyName System.Windows.Forms;$t=[Console]::In.ReadToEnd();if($t.Length -gt 0){[Windows.Forms.Clipboard]::SetText($t)}else{[Windows.Forms.Clipboard]::Clear()}`
 )
 
 var (
 	ErrUnsupportedImage, ErrNoClipboardImage, ErrStagedItemNotFound = errors.New("media: unsupported or corrupt image header"), errors.New("media: no image found on clipboard"), errors.New("media: staged item not found")
-	rpcPostFunc, rpcDial, cacheMu, decIdx                           = defaultRPCPost, func(a string, to time.Duration) (net.Conn, error) { return net.DialTimeout("tcp", a, to) }, sync.Mutex{}, 0
+	rpcPostFunc, rpcDial, winPSBinFn, winPSRunFn, cacheMu, decIdx   = defaultRPCPost, func(a string, to time.Duration) (net.Conn, error) { return net.DialTimeout("tcp", a, to) }, defaultWinPSBin, defaultWinPSRun, sync.Mutex{}, 0
 	extMime                                                         = map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml", ".bmp": "image/bmp", ".ico": "image/x-icon", ".pdf": "application/pdf", ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime"}
 	mimeExt, protoAliases                                           = map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp", "application/pdf": ".pdf"}, map[string]string{"kitty": "kitty", "iterm2": "iterm2", "iterm": "iterm2", "osc1337": "iterm2", "halfblock": "halfblock", "unicode": "halfblock", "truecolor": "halfblock", "ansi": "halfblock", "block": "halfblock"}
 	shotPats, imgMimes                                              = []string{"screenshot", "screen shot", "screen_shot", "cleanshot", "flameshot", "spectacle", "ksnip", "grim", "captura", "bildschirmfoto", "capture d’écran", "capture d'écran", "截屏", "截图", "屏幕快照", "スクリーンショット", "화면"}, []string{"image/png", "image/jpeg", "image/webp", "image/gif"}
-	stagedCache, sessionCache, decCache                             = map[string]stagedCacheEntry{}, map[string]sessionCacheEntry{}, [2]decCacheEntry{}
+	stagedCache, sessionCache, shotCache, decCache                  = map[string]stagedCacheEntry{}, map[string]sessionCacheEntry{}, map[string]shotCacheEntry{}, [2]decCacheEntry{}
 )
 
 type (
@@ -33,7 +38,9 @@ type (
 	MockClipboardState struct { ChangeCount int64 `json:"change_count"`; Text string `json:"text,omitempty"`; FileURL string `json:"file_url,omitempty"`; ImagePath string `json:"image_path,omitempty"`; ImageBase64 string `json:"image_base64,omitempty"`; Mime string `json:"mime,omitempty"` }
 	stagedCacheEntry   struct { mtime, size int64; items []core.StagedMediaItem }; dirSig struct { path string; mtime int64 }
 	sessionCacheEntry  struct { dirs []dirSig; tMt, tSz int64; items []core.SessionMediaItem }
+	shotCacheEntry     struct { dirs []dirSig; cutoff time.Time; items []core.SessionMediaItem }; shotDirSpec struct { path string; ded bool }
 	decCacheEntry      struct { path string; mtime, size int64; raw []byte; img image.Image }; stagedSrc struct { item core.StagedMediaItem; dir string; pending bool }
+	psClipPayload      struct { HasText bool `json:"has_text"`; HasImage bool `json:"has_image"`; FilePath string `json:"file_path"`; Width int `json:"width"`; Height int `json:"height"`; Bytes int64 `json:"bytes"`; B64 string `json:"b64"` }
 )
 
 // --- Header Inspection, MIME & Hashing ---
@@ -50,8 +57,7 @@ func InspectImageBytes(d []byte) (*ImageHeader, error) {
 			if cc == "VP8L" { if p+5 <= n && sz >= 5 && d[p] == 0x2F { b := binary.LittleEndian.Uint32(d[p+1 : p+5]); return mkHdr("webp", "image/webp", int(b&0x3FFF)+1, int((b>>14)&0x3FFF)+1) }; return nil, ErrUnsupportedImage }
 			if cc == "VP8 " { if p+10 <= n && sz >= 10 && d[p]&1 == 0 && d[p+3] == 0x9D && d[p+4] == 0x01 && d[p+5] == 0x2A { return mkHdr("webp", "image/webp", int(binary.LittleEndian.Uint16(d[p+6:p+8])&0x3FFF), int(binary.LittleEndian.Uint16(d[p+8:p+10])&0x3FFF)) }; return nil, ErrUnsupportedImage }
 			if nx := p + sz + (sz & 1); nx > off { off = nx } else { break }
-		}
-		return nil, ErrUnsupportedImage
+		}; return nil, ErrUnsupportedImage
 	}
 	if d[0] == 0xFF && d[1] == 0xD8 {
 		for i := 2; i < n; {
@@ -60,8 +66,7 @@ func InspectImageBytes(d []byte) (*ImageHeader, error) {
 			seg := int(binary.BigEndian.Uint16(d[i : i+2])); if seg < 2 { return nil, ErrUnsupportedImage }
 			if m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC { if seg < 7 || i+7 > n { return nil, ErrUnsupportedImage }; return mkHdr("jpeg", "image/jpeg", int(binary.BigEndian.Uint16(d[i+5:i+7])), int(binary.BigEndian.Uint16(d[i+3:i+5]))) }; i += seg
 		}
-	}
-	return nil, ErrUnsupportedImage
+	}; return nil, ErrUnsupportedImage
 }
 func InspectImageHeader(r io.Reader) (*ImageHeader, error) { if r == nil { return nil, ErrUnsupportedImage }; b, err := io.ReadAll(io.LimitReader(r, 256<<10)); if err != nil { return nil, err }; return InspectImageBytes(b) }
 func InspectImageFile(path string) (*ImageHeader, error) {
@@ -87,7 +92,7 @@ func scaleRect(src image.Image, rect image.Rectangle, dstW, dstH int) *image.RGB
 	}
 	if sw == dstW && sh == dstH && !nrgba { for y := 0; y < dstH; y++ { so := (oy+y)*stride + ox*4; copy(dst.Pix[y*dst.Stride:y*dst.Stride+dstW*4], pix[so:so+dstW*4]) }; return dst }
 	type xTap struct{ o0, o1 int; wx uint32 }; xTab := make([]xTap, dstW); for dx := 0; dx < dstW; dx++ { x0, x1, wx := fpAxis4(dx, sw, dstW); xTab[dx] = xTap{(ox + x0) * 4, (ox + x1) * 4, wx} }
-	runRows := func(y0s, y1s int) {
+	parFor(dstH, dstW*dstH >= 65536, func(y0s, y1s int) {
 		for dy := y0s; dy < y1s; dy++ {
 			y0, y1, wy := fpAxis4(dy, sh, dstH); r0, r1, dr, iwy := pix[(oy+y0)*stride:], pix[(oy+y1)*stride:], dst.Pix[dy*dst.Stride:], 16-wy
 			for dx, t := range xTab {
@@ -99,8 +104,7 @@ func scaleRect(src image.Image, rect image.Rectangle, dstW, dstH int) *image.RGB
 				binary.LittleEndian.PutUint32(dr[dx*4:], rb|ga)
 			}
 		}
-	}
-	parFor(dstH, dstW*dstH >= 65536, runRows); return dst
+	}); return dst
 }
 func OptimizeImageBytes(data []byte, maxEdge int, targetFormat string) ([]byte, *OptimizeResult, error) {
 	if len(data) == 0 { return nil, nil, errors.New("media: empty image payload") }; if maxEdge <= 0 { maxEdge = DefaultMaxImageEdge }
@@ -175,8 +179,7 @@ func renderHalfBlockRows(src image.Image, rect image.Rectangle, maxC, maxR int) 
 		buf = buf[:0]; pt, pb := uint32(1<<31), uint32(1<<31)
 		for x := 0; x < pxW; x++ { tr, tg, tb := checkerRGB(sc, x, r*2); br, bg, bb := checkerRGB(sc, x, r*2+1); ct, cb := uint32(tr)<<16|uint32(tg)<<8|uint32(tb), uint32(br)<<16|uint32(bg)<<8|uint32(bb); if ct != pt || cb != pb { buf = append(buf, '\x1b', '['); if ct != pt { appRGB("38;2;", tr, tg, tb); if cb != pb { buf = append(buf, ';') } }; if cb != pb { appRGB("48;2;", br, bg, bb) }; buf = append(buf, 'm'); pt, pb = ct, cb }; buf = append(buf, "\xe2\x96\x80"...) }
 		rows[r] = string(append(buf, "\x1b[0m"...))
-	}
-	return rows, pxW
+	}; return rows, pxW
 }
 func checkerRGB(img *image.RGBA, x, y int) (uint8, uint8, uint8) { p := img.Pix[min(y, img.Rect.Dy()-1)*img.Stride+x*4:]; if p[3] == 255 { return p[0], p[1], p[2] }; bgR, bgG, bgB, inv := uint32(0x1E), uint32(0x1E), uint32(0x2E), 255-uint32(p[3]); if ((x>>1)+(y>>1))&1 == 1 { bgR, bgG, bgB = 0x2A, 0x2A, 0x3C }; return uint8(min(255, uint32(p[0])+(bgR*inv+127)/255)), uint8(min(255, uint32(p[1])+(bgG*inv+127)/255)), uint8(min(255, uint32(p[2])+(bgB*inv+127)/255)) }
 func fitGrid(sw, sh, mw, mh int) (int, int) { s := min(1.0, min(float64(max(1, mw))/float64(sw), float64(max(2, mh))/float64(sh))); return max(1, int(math.Round(float64(sw)*s))), max(2, int(math.Round(float64(sh)*s))) }
@@ -186,18 +189,40 @@ func extForMime(m string) string { if e, ok := mimeExt[strings.ToLower(strings.T
 func shortHash(s string) string { return s[:min(8, len(s))] }
 func isRasterExt(n string) bool { e := strings.ToLower(filepath.Ext(n)); return e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".webp" || e == ".gif" }
 
-// --- Clipboard (Mock + macOS JXA + Linux wl-paste/xclip) ---
+// --- Clipboard (Mock + macOS JXA + Linux wl-paste/xclip/xsel + Windows/WSL2 PowerShell) ---
 func mockEnv() string { return strings.TrimSpace(os.Getenv("AGY_HUD_MOCK_CLIPBOARD")) }
-func resolveLocalFileURLPath(raw string) (string, bool) { u, e := url.Parse(strings.TrimSpace(raw)); if e != nil || u.Scheme != "file" || u.Path == "" || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) { return "", false }; return u.Path, true }
+func isWSL() bool { return runtime.GOOS == "linux" && (os.Getenv("WSL_DISTRO_NAME") != "" || os.Getenv("WSL_INTEROP") != "") }
+func defaultWinPSBin() string {
+	if runtime.GOOS == "windows" { if p, e := exec.LookPath("powershell.exe"); e == nil { return p }; if p, e := exec.LookPath("pwsh"); e == nil { return p }; return "" }
+	if isWSL() { if p, e := exec.LookPath("powershell.exe"); e == nil { return p }; const def = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"; if fi, e := os.Stat(def); e == nil && !fi.IsDir() { return def } }; return ""
+}
+func defaultWinPSRun(to time.Duration, stdin []byte, env []string, script string) ([]byte, error) { ps := winPSBinFn(); if ps == "" { return nil, errors.New("media: powershell.exe not found") }; return runCmd(to, stdin, env, ps, "-NoProfile", "-NonInteractive", "-STA", "-Command", script) }
+func resolveHostPath(raw string) string { s := strings.TrimSpace(raw); if runtime.GOOS == "linux" && len(s) >= 3 && s[1] == ':' && (s[2] == '\\' || s[2] == '/') { return "/mnt/" + strings.ToLower(s[:1]) + "/" + strings.ReplaceAll(s[3:], "\\", "/") }; return s }
+func resolveLocalFileURLPath(raw string) (string, bool) { u, e := url.Parse(strings.TrimSpace(raw)); if e != nil || u.Scheme != "file" || u.Path == "" || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) { return "", false }; p := u.Path; if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' { p = filepath.FromSlash(p[1:]) }; return p, true }
 func resolveFileURLImagePath(raw string) (string, *ImageHeader, bool) { p, ok := resolveLocalFileURLPath(raw); if !ok { return "", nil, false }; if fi, e := os.Stat(p); e != nil || !fi.Mode().IsRegular() { return "", nil, false }; h, e := InspectImageFile(p); if e != nil { return "", nil, false }; return p, h, true }
 func shouldSuppressFinderIconFallback(rawURL, kind string) bool { if kind == "png" || kind == "jpeg" { return false }; p, ok := resolveLocalFileURLPath(rawURL); if !ok { return false }; _, e := os.Stat(p); return e == nil }
-func fillClipFileURL(c *core.ClipboardMedia, rawURL, id string) bool { p, h, ok := resolveFileURLImagePath(rawURL); if !ok { return false }; var sz int64; if fi, _ := os.Stat(p); fi != nil { sz = fi.Size() }; sum, _, _ := SHA256File(p); if id == "" { id = "clip-" + shortHash(sum) }; c.HasImage, c.ID, c.Name, c.Path, c.URI, c.Mime, c.Width, c.Height, c.Bytes, c.EstTokens, c.SHA256, c.Source = true, id, filepath.Base(p), p, strings.TrimSpace(rawURL), h.Mime, h.Width, h.Height, sz, h.EstTokens, sum, "file-url"; return true }
+func fillClipFilePath(c *core.ClipboardMedia, p, uri, id string) bool { if p == "" { return false }; fi, e := os.Stat(p); if e != nil || !fi.Mode().IsRegular() { return false }; h, e := InspectImageFile(p); if e != nil { return false }; sum, _, _ := SHA256File(p); if id == "" { id = "clip-" + shortHash(sum) }; if uri == "" { uri = "file://" + filepath.ToSlash(p) }; c.HasImage, c.ID, c.Name, c.Path, c.URI, c.Mime, c.Width, c.Height, c.Bytes, c.EstTokens, c.SHA256, c.Source = true, id, filepath.Base(p), p, uri, h.Mime, h.Width, h.Height, fi.Size(), h.EstTokens, sum, "file-url"; return true }
+func fillClipFileURL(c *core.ClipboardMedia, rawURL, id string) bool { p, ok := resolveLocalFileURLPath(rawURL); if !ok { return false }; return fillClipFilePath(c, p, strings.TrimSpace(rawURL), id) }
 func loadMockClip(env string) (*MockClipboardState, error) { if env == "empty" || env == "none" { return &MockClipboardState{ChangeCount: 1}, nil }; if strings.EqualFold(filepath.Ext(env), ".json") { var st MockClipboardState; if e := core.ReadJSONSafe(env, &st); e != nil { if errors.Is(e, os.ErrNotExist) { return &MockClipboardState{ChangeCount: 1}, nil }; return nil, e }; if st.ChangeCount == 0 { st.ChangeCount = 1 }; return &st, nil }; txt, _ := os.ReadFile(env + ".txt"); if _, e := os.Stat(env + ".cleared"); e == nil { return &MockClipboardState{ChangeCount: 2, Text: string(txt)}, nil }; fi, e := os.Stat(env); if e != nil { return &MockClipboardState{ChangeCount: 1}, nil }; return &MockClipboardState{ChangeCount: fi.ModTime().UnixNano() ^ fi.Size(), Text: string(txt), ImagePath: env}, nil }
 func saveMockClip(env string, st *MockClipboardState) error { if env == "empty" || env == "none" { return nil }; if strings.EqualFold(filepath.Ext(env), ".json") { return core.WriteJSONAtomic(env, st) }; if st.Text != "" { _ = core.WriteBytesAtomic(env+".txt", []byte(st.Text), 0o600) } else { _ = os.Remove(env + ".txt") }; if st.FileURL == "" && st.ImagePath == "" && st.ImageBase64 == "" { return core.WriteBytesAtomic(env+".cleared", []byte("1"), 0o600) }; _ = os.Remove(env + ".cleared"); if st.ImageBase64 != "" { raw, e := base64.StdEncoding.DecodeString(st.ImageBase64); if e != nil { return e }; return core.WriteBytesAtomic(env, raw, 0o600) }; return nil }
 func readMockImage(st *MockClipboardState) ([]byte, string, string, error) { if st == nil { return nil, "", "", ErrNoClipboardImage }; if p, h, ok := resolveFileURLImagePath(st.FileURL); ok { if b, e := os.ReadFile(p); e == nil && len(b) > 0 { return b, filepath.Base(p), h.Mime, nil } }; var raw []byte; var err error; if st.ImageBase64 != "" { raw, err = base64.StdEncoding.DecodeString(st.ImageBase64) } else if st.ImagePath != "" { if raw, err = os.ReadFile(st.ImagePath); err != nil { return nil, "", "", ErrNoClipboardImage } } else { return nil, "", "", ErrNoClipboardImage }; if err != nil { return nil, "", "", err }; mime := st.Mime; if h, e := InspectImageBytes(raw); e == nil { mime = h.Mime } else if mime == "" && st.ImagePath != "" { mime = DetectMediaMime(st.ImagePath, raw) }; return raw, "", mime, nil }
 func runCmd(to time.Duration, stdin []byte, env []string, name string, args ...string) ([]byte, error) { ctx, cancel := context.WithTimeout(context.Background(), to); defer cancel(); c := exec.CommandContext(ctx, name, args...); if len(stdin) > 0 { c.Stdin = bytes.NewReader(stdin) }; if len(env) > 0 { c.Env = append(os.Environ(), env...) }; return c.Output() }
 func runJXA(to time.Duration, env []string, script string) ([]byte, error) { return runCmd(to, nil, env, "osascript", "-l", "JavaScript", "-e", script) }
-func runFirstCmd(to time.Duration, stdin []byte, cmds ...[]string) ([]byte, bool, error) { for _, c := range cmds { if _, e := exec.LookPath(c[0]); e == nil { b, err := runCmd(to, stdin, nil, c[0], c[1:]...); return b, true, err } }; return nil, false, errors.New("media: no clipboard utility found (wl-copy/xclip)") }
+func runFirstCmd(to time.Duration, stdin []byte, cmds ...[]string) ([]byte, bool, error) { for _, c := range cmds { if _, e := exec.LookPath(c[0]); e == nil { b, err := runCmd(to, stdin, nil, c[0], c[1:]...); return b, true, err } }; return nil, false, errors.New("media: no clipboard utility found (wl-copy/xclip/xsel)") }
+func parsePSClip(to time.Duration) (*psClipPayload, error) { out, err := winPSRunFn(to, nil, nil, psClipRead); if err != nil { return nil, err }; var p psClipPayload; return &p, json.Unmarshal(bytes.TrimSpace(out), &p) }
+func probePSClipboard() (*core.ClipboardMedia, error) {
+	p, err := parsePSClip(1500 * time.Millisecond); if err != nil { return nil, err }; clip := &core.ClipboardMedia{HasText: p.HasText, CreatedAt: time.Now().UTC()}
+	if p.FilePath != "" && fillClipFilePath(clip, resolveHostPath(p.FilePath), "", "") { return clip, nil }
+	if p.HasImage && p.B64 != "" { if b, e := base64.StdEncoding.DecodeString(p.B64); e == nil && len(b) > 0 { clip.HasImage, clip.Mime, clip.Bytes, clip.SHA256, clip.Name, clip.Source = true, "image/png", int64(len(b)), SHA256Hex(b), "clipboard.png", "clipboard"; clip.ID = "clip-" + shortHash(clip.SHA256); if h, he := InspectImageBytes(b); he == nil { clip.Width, clip.Height, clip.Mime, clip.EstTokens = h.Width, h.Height, h.Mime, h.EstTokens } else if p.Width > 0 && p.Height > 0 { clip.Width, clip.Height, clip.EstTokens = p.Width, p.Height, EstImageTokens(p.Width, p.Height) } } }
+	return clip, nil
+}
+func readPSClipboardImage() ([]byte, string, string, error) {
+	p, err := parsePSClip(2 * time.Second); if err != nil { return nil, "", "", err }
+	if fp := resolveHostPath(p.FilePath); fp != "" { if h, e := InspectImageFile(fp); e == nil { if b, re := os.ReadFile(fp); re == nil && len(b) > 0 { return b, filepath.Base(fp), h.Mime, nil } } }
+	if p.HasImage && p.B64 != "" { b, e := base64.StdEncoding.DecodeString(p.B64); return b, "", "image/png", e }; return nil, "", "", ErrNoClipboardImage
+}
+func writePSClipboardImage(imgBytes []byte, plain string) error { var env []string; if plain != "" { env = []string{"AGY_CLIP_TEXT=" + plain} }; _, err := winPSRunFn(2*time.Second, []byte(base64.StdEncoding.EncodeToString(imgBytes)), env, psClipWrite); return err }
+func clearPSClipboardImage() (bool, error) { out, err := winPSRunFn(1500*time.Millisecond, nil, nil, psClipClear); if err != nil { return false, err }; var r struct{ HasText bool `json:"has_text"` }; _ = json.Unmarshal(bytes.TrimSpace(out), &r); return r.HasText, nil }
 func ProbeClipboard(force bool) (*core.ClipboardMedia, error) {
 	cp := core.ClipboardCachePath(); var cached core.ClipboardMedia; hasC := core.ReadJSONSafe(cp, &cached) == nil
 	if me := mockEnv(); me != "" {
@@ -213,20 +238,28 @@ func ProbeClipboard(force bool) (*core.ClipboardMedia, error) {
 			var p struct { Unchanged bool `json:"unchanged"`; ChangeCount int64 `json:"change_count"`; HasText bool `json:"has_text"`; HasImage bool `json:"has_image"`; Kind string `json:"kind"`; Source string `json:"source"`; FileURL string `json:"file_url"`; Mime string `json:"mime"`; Bytes int64 `json:"bytes"`; HeadB64 string `json:"head_b64"`; Width int `json:"width"`; Height int `json:"height"` }
 			if err = json.Unmarshal(bytes.TrimSpace(out), &p); err == nil { if p.Unchanged && hasC { cached.CreatedAt = time.Now().UTC(); return &cached, nil }; clip = &core.ClipboardMedia{HasText: p.HasText, ChangeCount: p.ChangeCount, CreatedAt: time.Now().UTC()}; if !fillClipFileURL(clip, p.FileURL, fmt.Sprintf("clip-%d", p.ChangeCount)) && p.HasImage && !shouldSuppressFinderIconFallback(p.FileURL, p.Kind) { clip.HasImage, clip.ID, clip.Mime, clip.Bytes, clip.Source, clip.Name = true, fmt.Sprintf("clip-%d", p.ChangeCount), p.Mime, p.Bytes, p.Source, "clipboard"+extForMime(p.Mime); if p.HeadB64 != "" { if hb, e := base64.StdEncoding.DecodeString(p.HeadB64); e == nil { if h, e2 := InspectImageBytes(hb); e2 == nil { clip.Width, clip.Height, clip.Mime, clip.EstTokens = h.Width, h.Height, h.Mime, h.EstTokens } } } else if p.Width > 0 && p.Height > 0 { clip.Width, clip.Height, clip.EstTokens = p.Width, p.Height, EstImageTokens(p.Width, p.Height) } } }
 		}
+	case "windows":
+		if !force && hasC && !cached.CreatedAt.IsZero() && time.Since(cached.CreatedAt) < 2*time.Second { return &cached, nil }; clip, err = probePSClipboard()
 	case "linux":
-		if !force && hasC && !cached.CreatedAt.IsZero() && time.Since(cached.CreatedAt) < 2*time.Second { return &cached, nil }; clip = &core.ClipboardMedia{CreatedAt: time.Now().UTC()}; out, wl := []byte(nil), false
-		if b, ok, e := runFirstCmd(150*time.Millisecond, nil, []string{"wl-paste", "--list-types"}); ok && e == nil { out, wl = b, true } else if b, ok, e := runFirstCmd(150*time.Millisecond, nil, []string{"xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"}); ok && e == nil { out = b }
-		ts := string(out); clip.HasText = strings.Contains(ts, "text/plain") || strings.Contains(ts, "UTF8_STRING")
-		for _, m := range imgMimes { if !strings.Contains(ts, m) { continue }; var b []byte; if wl { b, _ = runCmd(150*time.Millisecond, nil, nil, "wl-paste", "--type", m) } else { b, _ = runCmd(150*time.Millisecond, nil, nil, "xclip", "-selection", "clipboard", "-t", m, "-o") }; if len(b) > 0 { clip.HasImage, clip.Mime, clip.Bytes, clip.SHA256, clip.Name, clip.Source = true, m, int64(len(b)), SHA256Hex(b), "clipboard"+extForMime(m), "clipboard"; clip.ID = "clip-" + shortHash(clip.SHA256); if h, e := InspectImageBytes(b); e == nil { clip.Width, clip.Height, clip.EstTokens = h.Width, h.Height, h.EstTokens } }; break }
+		if !force && hasC && !cached.CreatedAt.IsZero() && time.Since(cached.CreatedAt) < 2*time.Second { return &cached, nil }; clip = &core.ClipboardMedia{CreatedAt: time.Now().UTC()}; out, wl, hasNative := []byte(nil), false, false
+		if b, ok, e := runFirstCmd(150*time.Millisecond, nil, []string{"wl-paste", "--list-types"}); ok { hasNative = true; if e == nil { out, wl = b, true } } else if b, ok, e := runFirstCmd(150*time.Millisecond, nil, []string{"xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"}); ok { hasNative = true; if e == nil { out = b } }
+		if hasNative {
+			ts := string(out); clip.HasText = strings.Contains(ts, "text/plain") || strings.Contains(ts, "UTF8_STRING")
+			for _, m := range imgMimes { if !strings.Contains(ts, m) { continue }; var b []byte; if wl { b, _ = runCmd(150*time.Millisecond, nil, nil, "wl-paste", "--type", m) } else { b, _ = runCmd(150*time.Millisecond, nil, nil, "xclip", "-selection", "clipboard", "-t", m, "-o") }; if len(b) > 0 { clip.HasImage, clip.Mime, clip.Bytes, clip.SHA256, clip.Name, clip.Source = true, m, int64(len(b)), SHA256Hex(b), "clipboard"+extForMime(m), "clipboard"; clip.ID = "clip-" + shortHash(clip.SHA256); if h, e := InspectImageBytes(b); e == nil { clip.Width, clip.Height, clip.EstTokens = h.Width, h.Height, h.EstTokens } }; break }
+		} else if winPSBinFn() != "" { clip, err = probePSClipboard() } else if b, ok, e := runFirstCmd(150*time.Millisecond, nil, []string{"xsel", "-ob"}); ok && e == nil { clip.HasText = len(b) > 0 }
 	default: clip = &core.ClipboardMedia{CreatedAt: time.Now().UTC()}
 	}
 	if err != nil { if hasC { return &cached, nil }; return &core.ClipboardMedia{CreatedAt: time.Now().UTC()}, err }; _ = core.WriteJSONCompactAtomic(cp, clip); return clip, nil
 }
 func ClearClipboardImage() error {
 	if me := mockEnv(); me != "" { st, err := loadMockClip(me); if err != nil { return err }; st.ChangeCount++; st.FileURL, st.ImagePath, st.ImageBase64, st.Mime = "", "", "", ""; if err := saveMockClip(me, st); err != nil { return err }; return core.WriteJSONCompactAtomic(core.ClipboardCachePath(), &core.ClipboardMedia{HasText: st.Text != "", ChangeCount: st.ChangeCount, CreatedAt: time.Now().UTC()}) }
-	var hasText bool
-	if runtime.GOOS == "darwin" { out, err := runJXA(600*time.Millisecond, nil, jxaClear); if err != nil { return err }; var r struct{ HasText bool `json:"has_text"` }; _ = json.Unmarshal(bytes.TrimSpace(out), &r); hasText = r.HasText } else if runtime.GOOS == "linux" { plain, _ := ReadClipboardText(); if _, ok, _ := runFirstCmd(600*time.Millisecond, nil, []string{"wl-copy", "--clear"}); ok { if plain != "" { _ = WriteClipboardText(plain); hasText = true } } else if _, ok, err := runFirstCmd(600*time.Millisecond, []byte(plain), []string{"xclip", "-selection", "clipboard", "-i"}); ok { if err != nil { return err }; hasText = plain != "" } } else { return nil }
-	_ = core.WriteJSONCompactAtomic(core.ClipboardCachePath(), &core.ClipboardMedia{HasText: hasText, CreatedAt: time.Now().UTC()}); return nil
+	var hasText bool; var err error
+	switch runtime.GOOS {
+	case "darwin": var out []byte; if out, err = runJXA(600*time.Millisecond, nil, jxaClear); err != nil { return err }; var r struct{ HasText bool `json:"has_text"` }; _ = json.Unmarshal(bytes.TrimSpace(out), &r); hasText = r.HasText
+	case "windows": if hasText, err = clearPSClipboardImage(); err != nil { return err }
+	case "linux": plain, _ := ReadClipboardText(); if _, ok, _ := runFirstCmd(600*time.Millisecond, nil, []string{"wl-copy", "--clear"}); ok { if plain != "" { _ = WriteClipboardText(plain); hasText = true } } else if _, ok, e := runFirstCmd(600*time.Millisecond, []byte(plain), []string{"xclip", "-selection", "clipboard", "-i"}); ok { if e != nil { return e }; hasText = plain != "" } else if _, ok, e := runFirstCmd(600*time.Millisecond, nil, []string{"xsel", "-cb"}); ok { if e != nil { return e }; if plain != "" { _ = WriteClipboardText(plain); hasText = true } } else if winPSBinFn() != "" { if hasText, err = clearPSClipboardImage(); err != nil { return err } }
+	default: return nil
+	}; _ = core.WriteJSONCompactAtomic(core.ClipboardCachePath(), &core.ClipboardMedia{HasText: hasText, CreatedAt: time.Now().UTC()}); return nil
 }
 func OptimizeClipboardImage(maxEdge int) (*core.ClipboardMedia, error) {
 	if maxEdge <= 0 { maxEdge = DefaultMaxImageEdge }
@@ -235,44 +268,95 @@ func OptimizeClipboardImage(maxEdge int) (*core.ClipboardMedia, error) {
 		if st.ImagePath != "" && !strings.EqualFold(filepath.Ext(me), ".json") { if err := core.WriteBytesAtomic(st.ImagePath, opt, 0o600); err != nil { return nil, err } } else { st.FileURL, st.ImagePath, st.ImageBase64 = "", "", base64.StdEncoding.EncodeToString(opt) }; if err := saveMockClip(me, st); err != nil { return nil, err }; return ProbeClipboard(true)
 	}
 	raw, om, err := ReadClipboardImageBytes(); if err != nil { return nil, err }; plain, _ := ReadClipboardText(); tf := "png"; if om == "image/jpeg" { tf = "jpeg" }; opt, res, err := OptimizeImageBytes(raw, maxEdge, tf); if err != nil { return nil, err }
-	if runtime.GOOS == "darwin" { f, err := os.CreateTemp("", "agy-hud-clip-*"+extForMime(res.Mime)); if err != nil { return nil, err }; defer os.Remove(f.Name()); _, we := f.Write(opt); ce := f.Close(); if we != nil || ce != nil { return nil, errors.Join(we, ce) }; pt := "public.png"; if res.Mime == "image/jpeg" { pt = "public.jpeg" }; if _, err = runJXA(600*time.Millisecond, []string{"AGY_CLIP_IMG_PATH=" + f.Name(), "AGY_CLIP_TYPE=" + pt, "AGY_CLIP_TEXT=" + plain}, jxaWrite); err != nil { return nil, err } } else if runtime.GOOS == "linux" { if _, _, err := runFirstCmd(600*time.Millisecond, opt, []string{"wl-copy", "--type", res.Mime}, []string{"xclip", "-selection", "clipboard", "-t", res.Mime, "-i"}); err != nil { return nil, err } }
+	switch runtime.GOOS {
+	case "darwin": f, err := os.CreateTemp("", "agy-hud-clip-*"+extForMime(res.Mime)); if err != nil { return nil, err }; defer os.Remove(f.Name()); _, we := f.Write(opt); ce := f.Close(); if we != nil || ce != nil { return nil, errors.Join(we, ce) }; pt := "public.png"; if res.Mime == "image/jpeg" { pt = "public.jpeg" }; if _, err = runJXA(600*time.Millisecond, []string{"AGY_CLIP_IMG_PATH=" + f.Name(), "AGY_CLIP_TYPE=" + pt, "AGY_CLIP_TEXT=" + plain}, jxaWrite); err != nil { return nil, err }
+	case "windows": if err = writePSClipboardImage(opt, plain); err != nil { return nil, err }
+	case "linux": if _, ok, err := runFirstCmd(600*time.Millisecond, opt, []string{"wl-copy", "--type", res.Mime}, []string{"xclip", "-selection", "clipboard", "-t", res.Mime, "-i"}); ok { if err != nil { return nil, err } } else if winPSBinFn() != "" { if err = writePSClipboardImage(opt, plain); err != nil { return nil, err } } else { return nil, err }
+	}
 	clip := &core.ClipboardMedia{HasImage: true, HasText: plain != "", ID: "clip-" + shortHash(res.SHA256), Name: "clipboard" + extForMime(res.Mime), Mime: res.Mime, Width: res.Width, Height: res.Height, Bytes: res.Bytes, EstTokens: res.EstTokens, SHA256: res.SHA256, Source: "clipboard", CreatedAt: time.Now().UTC()}
 	if runtime.GOOS == "darwin" { if p, e := ProbeClipboard(true); e == nil && p != nil && p.HasImage { p.SHA256, p.Width, p.Height, p.Bytes, p.EstTokens = res.SHA256, res.Width, res.Height, res.Bytes, res.EstTokens; _ = core.WriteJSONCompactAtomic(core.ClipboardCachePath(), p); return p, nil } }; _ = core.WriteJSONCompactAtomic(core.ClipboardCachePath(), clip); return clip, nil
 }
 func ReadClipboardImageBytes() ([]byte, string, error) { d, _, m, e := ReadClipboardImageWithMeta(); return d, m, e }
 func ReadClipboardImageWithMeta() ([]byte, string, string, error) {
 	if me := mockEnv(); me != "" { st, err := loadMockClip(me); if err != nil { return nil, "", "", err }; return readMockImage(st) }
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		out, err := runJXA(2*time.Second, nil, jxaRead); if err != nil { return nil, "", "", err }; var p struct { OK bool `json:"ok"`; Kind string `json:"kind"`; FileURL string `json:"file_url"`; Mime string `json:"mime"`; B64 string `json:"b64"` }; if err := json.Unmarshal(bytes.TrimSpace(out), &p); err != nil { return nil, "", "", err }
 		if lp, h, ok := resolveFileURLImagePath(p.FileURL); ok { if b, e := os.ReadFile(lp); e == nil && len(b) > 0 { return b, filepath.Base(lp), h.Mime, nil } }; if shouldSuppressFinderIconFallback(p.FileURL, p.Kind) { return nil, "", "", ErrNoClipboardImage }; if p.OK && p.B64 != "" { b, err := base64.StdEncoding.DecodeString(p.B64); return b, "", p.Mime, err }
-	} else if runtime.GOOS == "linux" { for _, m := range imgMimes { if b, ok, e := runFirstCmd(500*time.Millisecond, nil, []string{"wl-paste", "--type", m}, []string{"xclip", "-selection", "clipboard", "-t", m, "-o"}); ok && e == nil && len(b) > 0 { return b, "", m, nil } } }
-	return nil, "", "", ErrNoClipboardImage
+	case "windows": return readPSClipboardImage()
+	case "linux":
+		found := false; for _, m := range imgMimes { if b, ok, e := runFirstCmd(500*time.Millisecond, nil, []string{"wl-paste", "--type", m}, []string{"xclip", "-selection", "clipboard", "-t", m, "-o"}); ok { found = true; if e == nil && len(b) > 0 { return b, "", m, nil } } else { break } }
+		if !found && winPSBinFn() != "" { return readPSClipboardImage() }
+	}; return nil, "", "", ErrNoClipboardImage
 }
-func ReadClipboardText() (string, error) { if me := mockEnv(); me != "" { st, err := loadMockClip(me); if err != nil { return "", err }; return st.Text, nil }; if runtime.GOOS == "darwin" { b, err := runCmd(150*time.Millisecond, nil, nil, "pbpaste"); return string(b), err }; if runtime.GOOS == "linux" { if b, ok, e := runFirstCmd(150*time.Millisecond, nil, []string{"wl-paste", "--no-newline", "--type", "text/plain"}, []string{"xclip", "-selection", "clipboard", "-t", "UTF8_STRING", "-o"}); ok && e == nil { return string(b), nil } }; return "", nil }
-func WriteClipboardText(text string) error { if me := mockEnv(); me != "" { st, err := loadMockClip(me); if err != nil { st = &MockClipboardState{ChangeCount: 1} }; st.ChangeCount++; st.Text = text; return saveMockClip(me, st) }; if runtime.GOOS == "darwin" { _, err := runCmd(600*time.Millisecond, []byte(text), nil, "pbcopy"); return err }; if runtime.GOOS == "linux" { _, _, err := runFirstCmd(600*time.Millisecond, []byte(text), []string{"wl-copy", "--type", "text/plain"}, []string{"xclip", "-selection", "clipboard", "-t", "UTF8_STRING", "-i"}); return err }; return nil }
+func ReadClipboardText() (string, error) {
+	if me := mockEnv(); me != "" { st, err := loadMockClip(me); if err != nil { return "", err }; return st.Text, nil }
+	switch runtime.GOOS {
+	case "darwin": b, err := runCmd(150*time.Millisecond, nil, nil, "pbpaste"); return string(b), err
+	case "windows": b, err := winPSRunFn(1500*time.Millisecond, nil, nil, psClipReadText); return string(b), err
+	case "linux": if b, ok, e := runFirstCmd(150*time.Millisecond, nil, []string{"wl-paste", "--no-newline", "--type", "text/plain"}, []string{"xclip", "-selection", "clipboard", "-t", "UTF8_STRING", "-o"}, []string{"xsel", "-ob"}); ok { if e == nil { return string(b), nil }; return "", e }; if winPSBinFn() != "" { b, err := winPSRunFn(1500*time.Millisecond, nil, nil, psClipReadText); return string(b), err }
+	}; return "", nil
+}
+func WriteClipboardText(text string) error {
+	if me := mockEnv(); me != "" { st, err := loadMockClip(me); if err != nil { st = &MockClipboardState{ChangeCount: 1} }; st.ChangeCount++; st.Text = text; return saveMockClip(me, st) }
+	switch runtime.GOOS {
+	case "darwin": _, err := runCmd(600*time.Millisecond, []byte(text), nil, "pbcopy"); return err
+	case "windows": _, err := winPSRunFn(1500*time.Millisecond, []byte(text), nil, psClipWriteText); return err
+	case "linux": if _, ok, err := runFirstCmd(600*time.Millisecond, []byte(text), []string{"wl-copy", "--type", "text/plain"}, []string{"xclip", "-selection", "clipboard", "-t", "UTF8_STRING", "-i"}, []string{"xsel", "-ib"}); ok { return err }; if winPSBinFn() != "" { _, err := winPSRunFn(1500*time.Millisecond, []byte(text), nil, psClipWriteText); return err }
+	}; return nil
+}
 
-// --- Recent Screenshots ---
+// --- Recent Screenshots (Cross-Platform Discovery + Dir-Mtime Memoized) ---
+func parseXDGUserDirs(home string) (pics, desk string) {
+	cfg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); if cfg == "" { cfg = filepath.Join(home, ".config") } else { cfg = core.ExpandHome(cfg) }
+	raw, err := os.ReadFile(filepath.Join(cfg, "user-dirs.dirs")); if err != nil { return "", "" }
+	exp := func(v string) string { v = strings.Trim(strings.TrimSpace(v), `"'`); if strings.HasPrefix(v, "$HOME/") { return filepath.Join(home, v[6:]) }; if strings.HasPrefix(v, "${HOME}/") { return filepath.Join(home, v[8:]) }; if v == "$HOME" || v == "${HOME}" { return home }; return core.ExpandHome(v) }
+	for _, ln := range strings.Split(string(raw), "\n") { if s := strings.TrimSpace(strings.TrimSuffix(ln, "\r")); s != "" && s[0] != '#' { if k, v, ok := strings.Cut(s, "="); ok { switch strings.TrimSpace(k) { case "XDG_PICTURES_DIR": pics = exp(v); case "XDG_DESKTOP_DIR": desk = exp(v) } } } }
+	return pics, desk
+}
+func screenshotDirsForOS(goos string) []shotDirSpec {
+	var dirs []shotDirSpec; idx := map[string]int{}
+	add := func(p string, ded bool) { p = strings.TrimSpace(p); if p == "" { return }; cp := filepath.Clean(core.ExpandHome(p)); if i, ok := idx[cp]; ok { if ded { dirs[i].ded = true }; return }; idx[cp] = len(dirs); dirs = append(dirs, shotDirSpec{cp, ded}) }
+	if ov := strings.TrimSpace(os.Getenv("AGY_HUD_SCREENSHOT_DIR")); ov != "" { for _, p := range filepath.SplitList(ov) { add(p, true) }; return dirs }
+	home := core.HomeDir()
+	switch goos {
+	case "darwin":
+		cf := filepath.Join(core.CacheDir(), "screencapture-loc.json"); var c struct{ Location string `json:"location"`; CheckedAt time.Time `json:"checked_at"` }; loc := ""
+		if core.ReadJSONSafe(cf, &c) == nil && time.Since(c.CheckedAt) < time.Minute { loc = c.Location } else { if b, e := runCmd(60*time.Millisecond, nil, nil, "defaults", "read", "com.apple.screencapture", "location"); e == nil { loc = strings.TrimSpace(string(b)) }; c.Location, c.CheckedAt = loc, time.Now().UTC(); _ = core.WriteJSONCompactAtomic(cf, c) }
+		if loc != "" { cp := filepath.Clean(core.ExpandHome(loc)); add(cp, cp != filepath.Join(home, "Desktop")) }; add(filepath.Join(home, "Pictures", "Screenshots"), true); add(filepath.Join(home, "Desktop"), false)
+	case "windows":
+		add(filepath.Join(home, "Pictures", "Screenshots"), true); for _, k := range []string{"OneDrive", "OneDriveConsumer", "OneDriveCommercial"} { if od := strings.TrimSpace(os.Getenv(k)); od != "" { add(filepath.Join(od, "Pictures", "Screenshots"), true); add(filepath.Join(od, "Desktop"), false) } }; add(filepath.Join(home, "Desktop"), false)
+	default:
+		pics, desk := strings.TrimSpace(os.Getenv("XDG_PICTURES_DIR")), strings.TrimSpace(os.Getenv("XDG_DESKTOP_DIR")); if pics == "" || desk == "" { fp, fd := parseXDGUserDirs(home); if pics == "" { pics = fp }; if desk == "" { desk = fd } }
+		if pics != "" { add(filepath.Join(pics, "Screenshots"), true) }; add(filepath.Join(home, "Pictures", "Screenshots"), true); if desk != "" { add(desk, false) }; add(filepath.Join(home, "Desktop"), false)
+	}; return dirs
+}
 func LatestRecentScreenshot(within time.Duration, convID string) (*core.SessionMediaItem, error) { items, err := DetectRecentScreenshots(within, convID); if err != nil || len(items) == 0 { return nil, err }; return &items[0], nil }
 func DetectRecentScreenshots(within time.Duration, convID string) ([]core.SessionMediaItem, error) {
 	if within <= 0 { within = DefaultScreenshotWindow }; cutoff, stagedP, stagedH := time.Now().Add(-within), map[string]struct{}{}, map[string]struct{}{}
 	if strings.TrimSpace(convID) != "" { if st, err := ListStaged(convID); err == nil { for _, it := range st { if it.Path != "" { stagedP[filepath.Clean(it.Path)] = struct{}{} }; if it.SHA256 != "" { stagedH[it.SHA256] = struct{}{} } } } }
-	type cdir struct{ path string; ded bool }; var dirs []cdir
-	if ov := strings.TrimSpace(os.Getenv("AGY_HUD_SCREENSHOT_DIR")); ov != "" { for _, p := range filepath.SplitList(ov) { if p = strings.TrimSpace(p); p != "" { dirs = append(dirs, cdir{filepath.Clean(core.ExpandHome(p)), true}) } } } else {
-		home := core.HomeDir(); if runtime.GOOS == "darwin" { cf := filepath.Join(core.CacheDir(), "screencapture-loc.json"); var c struct{ Location string `json:"location"`; CheckedAt time.Time `json:"checked_at"` }; loc := ""; if core.ReadJSONSafe(cf, &c) == nil && time.Since(c.CheckedAt) < time.Minute { loc = c.Location } else { if b, e := runCmd(60*time.Millisecond, nil, nil, "defaults", "read", "com.apple.screencapture", "location"); e == nil { loc = strings.TrimSpace(string(b)) }; c.Location, c.CheckedAt = loc, time.Now().UTC(); _ = core.WriteJSONCompactAtomic(cf, c) }; if loc != "" { cp := filepath.Clean(core.ExpandHome(loc)); dirs = append(dirs, cdir{cp, cp != filepath.Join(home, "Desktop")}) } }
-		dirs = append(dirs, cdir{filepath.Join(home, "Pictures", "Screenshots"), true}, cdir{filepath.Join(home, "Desktop"), false})
-	}
-	seen, res := map[string]struct{}{}, []core.SessionMediaItem(nil)
-	for _, d := range dirs {
-		ents, err := os.ReadDir(d.path); if err != nil { continue }
-		for _, ent := range ents {
-			name := ent.Name(); if ent.IsDir() || strings.HasPrefix(name, ".") || !isRasterExt(name) || (!d.ded && !slices.ContainsFunc(shotPats, func(p string) bool { return strings.Contains(strings.ToLower(name), p) })) { continue }
-			fp := filepath.Clean(filepath.Join(d.path, name)); if _, ok := seen[fp]; ok { continue }; seen[fp] = struct{}{}; if _, ok := stagedP[fp]; ok { continue }
-			fi, err := ent.Info(); if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 || fi.ModTime().Before(cutoff) { continue }; h, err := InspectImageFile(fp); if err != nil { continue }
-			sum := ""; if fi.Size() <= 32<<20 { sum, _, _ = SHA256File(fp) }; if sum != "" { if _, ok := stagedH[sum]; ok { continue } }; id := "shot-" + shortHash(sum); if sum == "" { id = "shot-" + core.SanitizeID(name) }
-			res = append(res, core.SessionMediaItem{ID: id, Name: name, Path: fp, URI: "file://" + fp, Mime: h.Mime, Width: h.Width, Height: h.Height, Bytes: fi.Size(), EstTokens: h.EstTokens, SHA256: sum, Source: "screenshot", CreatedAt: fi.ModTime().UTC()})
+	dirs := screenshotDirsForOS(runtime.GOOS); sigs := make([]dirSig, len(dirs)); var kb strings.Builder
+	for i, d := range dirs { mt, _ := statSig(d.path); sigs[i] = dirSig{d.path, mt}; kb.WriteString(d.path); kb.WriteByte(0); if d.ded { kb.WriteByte('1') } else { kb.WriteByte('0') }; kb.WriteByte(0) }
+	ck := kb.String(); var raw []core.SessionMediaItem; hit := false
+	cacheMu.Lock(); if ce, ok := shotCache[ck]; ok && len(ce.dirs) == len(sigs) && !cutoff.Before(ce.cutoff) { same := true; for i := range sigs { if ce.dirs[i] != sigs[i] { same = false; break } }; if same { raw, hit = ce.items, true } }; cacheMu.Unlock()
+	if !hit {
+		seen := map[string]struct{}{}
+		for _, d := range dirs {
+			ents, err := os.ReadDir(d.path); if err != nil { continue }
+			for _, ent := range ents {
+				name := ent.Name(); if ent.IsDir() || strings.HasPrefix(name, ".") || !isRasterExt(name) || (!d.ded && !slices.ContainsFunc(shotPats, func(p string) bool { return strings.Contains(strings.ToLower(name), p) })) { continue }
+				fp := filepath.Clean(filepath.Join(d.path, name)); if _, ok := seen[fp]; ok { continue }; seen[fp] = struct{}{}
+				fi, err := ent.Info(); if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 || fi.ModTime().Before(cutoff) { continue }; h, err := InspectImageFile(fp); if err != nil { continue }
+				sum := ""; if fi.Size() <= 32<<20 { sum, _, _ = SHA256File(fp) }; id := "shot-" + shortHash(sum); if sum == "" { id = "shot-" + core.SanitizeID(name) }
+				raw = append(raw, core.SessionMediaItem{ID: id, Name: name, Path: fp, URI: "file://" + fp, Mime: h.Mime, Width: h.Width, Height: h.Height, Bytes: fi.Size(), EstTokens: h.EstTokens, SHA256: sum, Source: "screenshot", CreatedAt: fi.ModTime().UTC()})
+			}
 		}
+		slices.SortFunc(raw, func(a, b core.SessionMediaItem) int { return b.CreatedAt.Compare(a.CreatedAt) })
+		cacheMu.Lock(); if len(shotCache) >= 64 { clear(shotCache) }; shotCache[ck] = shotCacheEntry{sigs, cutoff, slices.Clone(raw)}; cacheMu.Unlock()
 	}
-	slices.SortFunc(res, func(a, b core.SessionMediaItem) int { return b.CreatedAt.Compare(a.CreatedAt) }); return res, nil
+	var res []core.SessionMediaItem
+	for _, it := range raw { if !it.CreatedAt.Before(cutoff) { if _, ok := stagedP[it.Path]; !ok { if _, ok := stagedH[it.SHA256]; it.SHA256 == "" || !ok { res = append(res, it) } } } }
+	return res, nil
 }
 
 // --- Staged Media Tray (Mtime-Memoized) ---
@@ -327,7 +411,7 @@ func resolveConfinedPath(targetPath, rootDir string) (string, bool) {
 
 // --- Session Media Manager (Dir-Mtime Memoized, Zero net/http) ---
 func statSig(p string) (int64, int64) { if fi, err := os.Stat(p); err == nil { return fi.ModTime().UnixNano(), fi.Size() }; return -1, -1 }
-func localPathFromURI(uri string) string { if strings.HasPrefix(uri, "file://") { if u, e := url.Parse(uri); e == nil && u.Path != "" { return filepath.Clean(u.Path) }; return filepath.Clean(strings.TrimPrefix(uri, "file://")) }; if filepath.IsAbs(uri) { return filepath.Clean(uri) }; return "" }
+func localPathFromURI(uri string) string { if strings.HasPrefix(uri, "file://") { if p, ok := resolveLocalFileURLPath(uri); ok { return filepath.Clean(p) }; return filepath.Clean(strings.TrimPrefix(uri, "file://")) }; if filepath.IsAbs(uri) { return filepath.Clean(uri) }; return "" }
 func ListSessionMedia(convID string) ([]core.SessionMediaItem, error) {
 	brainRoot, tPath := core.BrainDir(convID), core.TranscriptPath(convID); ck := brainRoot + "\x00" + tPath; tMt, tSz := statSig(tPath)
 	cacheMu.Lock(); if ce, ok := sessionCache[ck]; ok && ce.tMt == tMt && ce.tSz == tSz { valid := true; for _, d := range ce.dirs { if mt, _ := statSig(d.path); mt != d.mtime { valid = false; break } }; if valid { out := slices.Clone(ce.items); cacheMu.Unlock(); return out, nil } }; cacheMu.Unlock()
@@ -347,8 +431,7 @@ func ListSessionMedia(convID string) ([]core.SessionMediaItem, error) {
 			sIdx := 0; if step.StepIndex != nil { sIdx = int(*step.StepIndex) }; var st time.Time; for _, lay := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05"} { if t, e := time.Parse(lay, strings.TrimSpace(step.CreatedAt)); e == nil { st = t.UTC(); break } }
 			add := func(uri, lp, mime string) { k := uri; if lp != "" { k = lp }; if ex, ok := byKey[k]; ok { if ex.StepIndex == 0 && sIdx > 0 { ex.StepIndex = sIdx }; return }; byKey[k] = makeItem(uri, lp, mime, "transcript", sIdx, st) }
 			for _, m := range step.Media { if u := strings.TrimSpace(m.URI); u != "" { add(u, localPathFromURI(u), m.MimeType) } }; for _, tc := range step.ToolCalls { if tc.Name != "read_file" || tc.Args == nil { continue }; rp, _ := tc.Args["Path"].(string); if rp == "" { rp, _ = tc.Args["path"].(string) }; if rp != "" && isRasterExt(rp) { cp := filepath.Clean(rp); add("file://"+cp, cp, "") } }
-		}
-		_ = tf.Close()
+		}; _ = tf.Close()
 	}
 	out := make([]core.SessionMediaItem, 0, len(byKey)); for _, v := range byKey { out = append(out, *v) }; slices.SortFunc(out, func(a, b core.SessionMediaItem) int { if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 { return c }; return b.StepIndex - a.StepIndex })
 	cacheMu.Lock(); if len(sessionCache) >= 64 { clear(sessionCache) }; sessionCache[ck] = sessionCacheEntry{dirs, tMt, tSz, slices.Clone(out)}; cacheMu.Unlock(); return out, nil

@@ -2,6 +2,7 @@ package installer
 
 import (
 	"archive/tar"; "bytes"; "compress/gzip"; "crypto/sha256"; "encoding/hex"; "fmt"; "os"; "os/exec"; "path/filepath"; "runtime"; "strings"; "testing"; "time"
+	"github.com/redpeak5421/antigravity-hud/internal/core"
 )
 
 func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
@@ -93,4 +94,15 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	if e5 != nil || dur > 500*time.Millisecond || !strings.Contains(string(o5), `"protocolVersion":"2025-03-26"`) || !strings.Contains(string(o5), `"id":"t2"`) || !strings.Contains(string(o5), `"tools":[]`) { t.Fatalf("cold sh_mcp (%v): %v %q", dur, e5, string(o5)) }
 	for dl := time.Now().Add(4 * time.Second); time.Now().Before(dl); time.Sleep(25 * time.Millisecond) { if b, _ := os.ReadFile(filepath.Join(p5, "bin", "antigravity-hud")); bytes.Contains(b, []byte("MCP_V055")) { break } }
 	if out, err := runL(filepath.Join(p5, "bin", "antigravity-hud"), env5, "render"); err != nil || !strings.Contains(out, "MCP_V055:render") { t.Fatalf("BG hydration from cold mcp did not swap launcher: %v %q", err, out) }
+
+	// 7. Cross-platform Windows .cmd launcher & mcp_config.json hygiene checks.
+	cmdRaw, err := os.ReadFile(filepath.Join(root, "bin", "antigravity-hud.cmd")); if err != nil { t.Fatalf("read bin/antigravity-hud.cmd: %v", err) }
+	cmdStr := string(cmdRaw)
+	if bytes.IndexByte(cmdRaw, 0) >= 0 || strings.HasPrefix(cmdStr, "#!") || !strings.Contains(cmdStr, "@echo off") || !strings.Contains(cmdStr, "antigravity-hud.exe") || !strings.Contains(cmdStr, "certutil.exe") || !strings.Contains(cmdStr, "tar.exe") || !strings.Contains(cmdStr, core.Version) {
+		t.Fatalf("bin/antigravity-hud.cmd hygiene failed")
+	}
+	mcpRaw, err := os.ReadFile(filepath.Join(root, "mcp_config.json")); if err != nil { t.Fatalf("read mcp_config.json: %v", err) }
+	if !strings.Contains(string(mcpRaw), `"./bin/antigravity-hud"`) || !strings.Contains(string(mcpRaw), `"cwd"`) || !strings.Contains(string(mcpRaw), `"${PLUGIN_ROOT}"`) || strings.Contains(string(mcpRaw), `"/bin/sh"`) {
+		t.Fatalf("mcp_config.json must invoke ./bin/antigravity-hud with cwd=${PLUGIN_ROOT}: %s", mcpRaw)
+	}
 }

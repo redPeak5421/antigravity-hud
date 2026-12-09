@@ -1,4 +1,4 @@
-//go:build !darwin && !linux
+//go:build !darwin && !linux && !freebsd && !openbsd && !netbsd
 
 package actions
 func NotifyRefresh(_ int) bool { return false }; func notifyHostPID(_ int) {}
