@@ -26,7 +26,7 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	for p, d := range map[string][]byte{
 		filepath.Join(plug, "bin", "antigravity-hud"): rawL, filepath.Join(plug, "plugin.json"): []byte(`{"name":"antigravity-hud","version":"0.1.0"}`),
 		filepath.Join(plug, "hooks.json"): []byte(`{"antigravity-hud":{}}`), filepath.Join(plug, "mcp_config.json"): []byte(`{"mcpServers":{"hud":{"command":"/bin/sh"}}}`), filepath.Join(plug, "LICENSE"): []byte("MIT"), filepath.Join(plug, "skills", "hud", "SKILL.md"): []byte("---\nname: hud\n---\n"), filepath.Join(plug, "assets", "logo.svg"): []byte("<svg/>"),
-		filepath.Join(plug, "AGENTS.md"): []byte("bloat"), filepath.Join(plug, "ARCHITECTURE.md"): []byte("bloat"), filepath.Join(plug, "README.md"): []byte("bloat"), filepath.Join(plug, "go.mod"): []byte("module x\n"), filepath.Join(plug, "go.sum"): []byte(""), filepath.Join(plug, ".gitignore"): []byte(""),
+		filepath.Join(plug, "AGENTS.md"): []byte("bloat"), filepath.Join(plug, "ARCHITECTURE.md"): []byte("bloat"), filepath.Join(plug, "README.md"): []byte("bloat"), filepath.Join(plug, "README.zh-CN.md"): []byte("bloat"), filepath.Join(plug, "go.mod"): []byte("module x\n"), filepath.Join(plug, "go.sum"): []byte(""), filepath.Join(plug, ".gitignore"): []byte(""),
 		filepath.Join(data, "bin", fmt.Sprintf("antigravity-hud-v0.0.9-%s-%s", runtime.GOOS, runtime.GOARCH)): []byte("stale"),
 	} { perm := os.FileMode(0o644); if strings.HasSuffix(p, "bin/antigravity-hud") { perm = 0o755 }; _ = os.WriteFile(p, d, perm) }
 	tb, sum := mkTar(fakeBin); arc := fmt.Sprintf("antigravity-hud_0.1.0_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
@@ -34,7 +34,7 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	env := map[string]string{"HOME": tmp, "AGY_GEMINI_CONFIG_DIR": cfg, "AGY_HUD_DATA_DIR": data, "PLUGIN_DATA": data, "AGY_HUD_RELEASE_BASE_URL": "file://" + rel}
 	if out, err := runL(filepath.Join(plug, "bin", "antigravity-hud"), env, "--version"); err != nil || !strings.Contains(out, "FAKE_HUD:--version") { t.Fatalf("hydrate: %v %s", err, out) }
 	if dup, _ := filepath.Glob(filepath.Join(data, "bin", "antigravity-hud-v*")); len(dup) != 0 { t.Fatalf("expected zero DataDir duplicates, got %v", dup) }
-	for _, gone := range []string{".git", ".github", ".gitignore", "cmd", "internal", "docs", "AGENTS.md", "ARCHITECTURE.md", "README.md", "go.mod", "go.sum"} { if _, e := os.Stat(filepath.Join(plug, gone)); e == nil { t.Errorf("bloat not pruned: %s", gone) } }
+	for _, gone := range []string{".git", ".github", ".gitignore", "cmd", "internal", "docs", "AGENTS.md", "ARCHITECTURE.md", "README.md", "README.zh-CN.md", "go.mod", "go.sum"} { if _, e := os.Stat(filepath.Join(plug, gone)); e == nil { t.Errorf("bloat not pruned: %s", gone) } }
 	for _, keep := range []string{"plugin.json", "hooks.json", "mcp_config.json", "LICENSE", "bin/antigravity-hud", "skills/hud/SKILL.md", "assets/logo.svg"} { if _, e := os.Stat(filepath.Join(plug, keep)); e != nil { t.Errorf("runtime file missing: %s", keep) } }
 
 	// 2. Bad SHA-256 -> rejects archive & falls back to go build; read-only bin/ falls back to DataDir/bin; active lock exits 0 on passive render & stale lock is evicted.

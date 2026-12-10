@@ -48,7 +48,7 @@ Whenever updating the version or cutting a release, keep all of the following sy
 
 ### Documentation Language
 
-Project-level Markdown documentation (`README.md`, `ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `AGENTS.md`) should remain bilingual in **English** and **简体中文**.
+`README.md` (**English**) and `README.zh-CN.md` (**简体中文**) are maintained as separate synced files; project-level technical docs (`ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `AGENTS.md`) remain bilingual in **English** and **简体中文**.
 
 ---
 
@@ -96,4 +96,4 @@ Project-level Markdown documentation (`README.md`, `ARCHITECTURE.md`, `docs/CONF
 
 ### 文档语言规范
 
-项目级 Markdown 文档（`README.md`、`ARCHITECTURE.md`、`docs/CONFIGURATION.md`、`AGENTS.md`）应保持**英文**与**简体中文**双语同步。
+`README.md`（**英文**）与 `README.zh-CN.md`（**简体中文**）独立拆分为双语同步文件；其余项目级技术文档（`ARCHITECTURE.md`、`docs/CONFIGURATION.md`、`AGENTS.md`）保持**英文**与**简体中文**双语同步。
