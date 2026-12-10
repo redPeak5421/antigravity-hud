@@ -144,7 +144,9 @@ func TestUpdaterFetcherFallbackAndWindowsCmdPreservation(t *testing.T) {
 	}
 	res, err := Run(context.Background(), Options{GOOS: "windows", GOARCH: "amd64", Fetcher: ft})
 	if err != nil || !res.Updated || !res.PluginUpdated { t.Fatalf("win update: %+v %v", res, err) }
-	if b, e := os.ReadFile(filepath.Join(plug, "bin", "antigravity-hud.exe")); e != nil || string(b) != "MZ-NEW" { t.Fatalf("win exe: %q %v", b, e) }
+	if b, e := os.ReadFile(filepath.Join(data, "bin", "antigravity-hud.exe")); e != nil || string(b) != "MZ-NEW" { t.Fatalf("win data live exe: %q %v", b, e) }
+	if b, e := os.ReadFile(filepath.Join(data, "bin", "antigravity-hud-v0.2.0-windows-amd64.exe")); e != nil || string(b) != "MZ-NEW" { t.Fatalf("win data versioned exe: %q %v", b, e) }
+	if _, e := os.Stat(filepath.Join(plug, "bin", "antigravity-hud.exe")); !os.IsNotExist(e) { t.Fatalf("windows plugin dir must stay .exe-free to avoid rename locks, stat err=%v", e) }
 	if b, e := os.ReadFile(filepath.Join(plug, "bin", "antigravity-hud.cmd")); e != nil || string(b) != cmdContent { t.Fatalf("win cmd not preserved: %q %v", b, e) }
 	if !isLauncherFile(filepath.Join(plug, "bin", "antigravity-hud.cmd")) { t.Fatal("expected .cmd recognized by isLauncherFile") }
 }

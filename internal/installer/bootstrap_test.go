@@ -98,7 +98,7 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	// 7. Cross-platform Windows .cmd launcher, hooks.json & mcp_config.json hygiene checks.
 	cmdRaw, err := os.ReadFile(filepath.Join(root, "bin", "antigravity-hud.cmd")); if err != nil { t.Fatalf("read bin/antigravity-hud.cmd: %v", err) }
 	cmdStr := string(cmdRaw)
-	if bytes.IndexByte(cmdRaw, 0) >= 0 || strings.HasPrefix(cmdStr, "#!") || !strings.Contains(cmdStr, "@echo off") || !strings.Contains(cmdStr, "antigravity-hud.exe") || !strings.Contains(cmdStr, "certutil.exe") || !strings.Contains(cmdStr, "tar.exe") || !strings.Contains(cmdStr, core.Version) || !strings.Contains(cmdStr, "Start-Process -WindowStyle Hidden") || !strings.Contains(cmdStr, "PLUGIN_ROOT") || !bytes.Contains(cmdRaw, []byte("\r\n")) || bytes.Contains(bytes.ReplaceAll(cmdRaw, []byte("\r\n"), nil), []byte("\n")) {
+	if bytes.IndexByte(cmdRaw, 0) >= 0 || strings.HasPrefix(cmdStr, "#!") || !strings.Contains(cmdStr, "@echo off") || !strings.Contains(cmdStr, "antigravity-hud.exe") || !strings.Contains(cmdStr, "certutil.exe") || !strings.Contains(cmdStr, "tar.exe") || !strings.Contains(cmdStr, core.Version) || !strings.Contains(cmdStr, "Start-Process -WindowStyle Hidden") || !strings.Contains(cmdStr, "PLUGIN_ROOT") || !strings.Contains(cmdStr, "AGY_HUD_PLUGIN_ROOT") || !strings.Contains(cmdStr, `cd /d "%TEMP%"`) || !strings.Contains(cmdStr, ":sync_live") || !strings.Contains(cmdStr, ".hydrate-v") || !bytes.Contains(cmdRaw, []byte("\r\n")) || bytes.Contains(bytes.ReplaceAll(cmdRaw, []byte("\r\n"), nil), []byte("\n")) {
 		t.Fatalf("bin/antigravity-hud.cmd hygiene failed")
 	}
 	mcpRaw, err := os.ReadFile(filepath.Join(root, "mcp_config.json")); if err != nil { t.Fatalf("read mcp_config.json: %v", err) }

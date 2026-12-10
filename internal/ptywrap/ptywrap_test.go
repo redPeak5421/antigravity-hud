@@ -44,7 +44,7 @@ func TestTrackerRouterAndSubmitRules(t *testing.T) {
 	if isP, ctrlOnly, pressOnly, _, _ := matchClipboardPasteInput([]byte{0x16}); !isP || !ctrlOnly || !pressOnly { t.Fatal("ctrl-v paste detect") }
 	if ok, sid, tab := parseDashboardOpenURI("agy-hud://dashboard/open/media?s=c1"); !ok || sid != "c1" || tab != 3 { t.Fatalf("dash uri=%v %s %d", ok, sid, tab) }
 	if ok, sid, tid := parseMediaViewerOpenURI("agy-hud://media/view/att-1?s=c1"); !ok || sid != "c1" || tid != "att-1" { t.Fatalf("media uri=%v %s %s", ok, sid, tid) }
-	ptmp := t.TempDir(); t.Setenv("PLUGIN_ROOT", ptmp); sv := &supervisor{startBin: resolveLiveBin("", "", "")}; if sv.isBinaryUpgraded() { t.Fatal("fresh upgraded") }
+	ptmp := t.TempDir(); t.Setenv("PLUGIN_ROOT", ptmp); t.Setenv("PLUGIN_DATA", filepath.Join(ptmp, "data")); sv := &supervisor{startBin: resolveLiveBin("", "", "")}; if sv.isBinaryUpgraded() { t.Fatal("fresh upgraded") }
 	pb := pluginLiveBinPath(); _ = os.MkdirAll(filepath.Dir(pb), 0o700); _ = os.WriteFile(pb, []byte("#!/bin/sh\necho x\n"), 0o755); if !sv.isBinaryUpgraded() { t.Fatal("plugin appear not detected") }
 }
 

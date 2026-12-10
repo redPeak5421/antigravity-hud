@@ -167,6 +167,24 @@ func AtomicSwapDir(stage, target string) error {
 	if _, err := os.Lstat(tc); err == nil { had = true; if err := renameDirFunc(tc, bak); err != nil { return err } } else if !errors.Is(err, os.ErrNotExist) { return err }
 	if err := renameDirFunc(sc, tc); err != nil { if had { _ = renameDirFunc(bak, tc) }; return fmt.Errorf("promote failed (rolled back): %w", err) }; if had { _ = os.RemoveAll(bak) }; return nil
 }
+func syncDirInPlace(src, dst string) error {
+	if err := os.MkdirAll(dst, 0o755); err != nil { return err }
+	err := filepath.WalkDir(src, func(p string, d os.DirEntry, we error) error {
+		if we != nil { return we }; rel, err := filepath.Rel(src, p); if err != nil || rel == "." { return err }
+		if d.Type()&os.ModeSymlink != 0 { return fmt.Errorf("disallowed symlink %q", rel) }
+		t := filepath.Join(dst, rel); if d.IsDir() { return os.MkdirAll(t, 0o755) }
+		info, err := d.Info(); if err != nil || !info.Mode().IsRegular() { return err }
+		perm := os.FileMode(0o644); if info.Mode()&0o111 != 0 { perm = 0o755 }
+		return AtomicReplaceFile(p, t, perm)
+	})
+	if err != nil { return err }
+	if legacy := filepath.Join(dst, "bin", core.PluginName+".exe"); isReg(legacy) {
+		if os.Remove(legacy) != nil {
+			old := legacy + ".old"; _ = os.Remove(old); if os.Rename(legacy, old) == nil { _ = os.Remove(old) }
+		}
+	}
+	return nil
+}
 func ReadUpdateCheckCache(paths ...string) (*UpdateCheckCache, error) { p := core.UpdateCheckCachePath(); if len(paths) > 0 && strings.TrimSpace(paths[0]) != "" { p = paths[0] }; var c UpdateCheckCache; if err := core.ReadJSONSafe(p, &c); err != nil { return nil, err }; return &c, nil }
 func WriteUpdateCheckCache(p string, c UpdateCheckCache) error { if strings.TrimSpace(p) == "" { p = core.UpdateCheckCachePath() }; return core.WriteJSONAtomic(p, c) }
 func ValidateRepo(repo string) (string, error) {
@@ -255,11 +273,27 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			stage := filepath.Join(filepath.Dir(plugDir), fmt.Sprintf(".%s.stage-%d", core.PluginName, os.Getpid())); _ = os.RemoveAll(stage); defer os.RemoveAll(stage); if err := stageFn(stage); err != nil { return err }
 			raw, err := os.ReadFile(filepath.Join(stage, "plugin.json")); if err != nil { return fmt.Errorf("missing plugin.json: %w", err) }
 			var m pluginManifest; if json.Unmarshal(bytes.TrimPrefix(bytes.TrimSpace(raw), []byte{0xEF, 0xBB, 0xBF}), &m) != nil || strings.TrimSpace(m.Name) == "" { return errors.New("invalid plugin.json") }
-			if err = AtomicReplaceFile(binPath, filepath.Join(stage, "bin", bn), 0o755); err != nil { return err }
-			if goos == "windows" { if dc := filepath.Join(stage, "bin", core.PluginName+".cmd"); !isReg(dc) { if pc := filepath.Join(plugDir, "bin", core.PluginName+".cmd"); isReg(pc) { if err = AtomicReplaceFile(pc, dc, 0o644); err != nil { return err } } } }
-			if err = AtomicSwapDir(stage, plugDir); err != nil { return err }
-			if ms, _ := filepath.Glob(filepath.Join(core.DataDir(), "bin", fmt.Sprintf("%s-v*-%s-%s*", core.PluginName, goos, goarch))); len(ms) > 0 { for _, x := range ms { _ = os.Remove(x) } }
-			res.PluginUpdated, res.BinaryUpdated, res.BinaryPath = true, true, filepath.Join(plugDir, "bin", bn)
+			if goos == "windows" {
+				if dc := filepath.Join(stage, "bin", core.PluginName+".cmd"); !isReg(dc) { if pc := filepath.Join(plugDir, "bin", core.PluginName+".cmd"); isReg(pc) { if err = AtomicReplaceFile(pc, dc, 0o644); err != nil { return err } } }
+				_ = os.Remove(filepath.Join(stage, "bin", bn))
+				dataBinDir := filepath.Join(core.DataDir(), "bin")
+				verBin, liveBin := filepath.Join(dataBinDir, fmt.Sprintf("%s-v%s-%s-%s.exe", core.PluginName, tv, goos, goarch)), filepath.Join(dataBinDir, bn)
+				if err = AtomicReplaceFile(binPath, verBin, 0o755); err != nil { return err }
+				if err = AtomicReplaceFile(binPath, liveBin, 0o755); err != nil { return err }
+				if ms, _ := filepath.Glob(filepath.Join(dataBinDir, fmt.Sprintf("%s-v*-%s-%s*", core.PluginName, goos, goarch))); len(ms) > 0 { for _, x := range ms { if !strings.EqualFold(filepath.Clean(x), filepath.Clean(verBin)) { _ = os.Remove(x) } } }
+				if ms, _ := filepath.Glob(filepath.Join(dataBinDir, "*.old*")); len(ms) > 0 { for _, x := range ms { _ = os.Remove(x) } }
+				if err = AtomicSwapDir(stage, plugDir); err != nil {
+					if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
+						if err = syncDirInPlace(stage, plugDir); err != nil { return err }
+					} else { return err }
+				}
+				res.PluginUpdated, res.BinaryUpdated, res.BinaryPath = true, true, liveBin
+			} else {
+				if err = AtomicReplaceFile(binPath, filepath.Join(stage, "bin", bn), 0o755); err != nil { return err }
+				if err = AtomicSwapDir(stage, plugDir); err != nil { return err }
+				if ms, _ := filepath.Glob(filepath.Join(core.DataDir(), "bin", fmt.Sprintf("%s-v*-%s-%s*", core.PluginName, goos, goarch))); len(ms) > 0 { for _, x := range ms { _ = os.Remove(x) } }
+				res.PluginUpdated, res.BinaryUpdated, res.BinaryPath = true, true, filepath.Join(plugDir, "bin", bn)
+			}
 		}
 		if standalone != "" {
 			if !plugExists { ext := ""; if goos == "windows" { ext = ".exe" }; cached := filepath.Join(core.DataDir(), "bin", fmt.Sprintf("%s-v%s-%s-%s%s", core.PluginName, tv, goos, goarch, ext)); if err := AtomicReplaceFile(binPath, cached, 0o755); err != nil { return err }; res.CachedBinaryPath = cached }
@@ -283,7 +317,9 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				pb, prevB := filepath.Join(plugDir, "bin", binName(goos)), filepath.Join(core.DataDir(), "bin", ".prev-"+binName(goos)); staged := isReg(pb) && !isLauncherFile(pb) && AtomicReplaceFile(pb, prevB, 0o755) == nil
 				if exec.CommandContext(ctx, agy, "plugin", "install", fmt.Sprintf("%s/%s", web, repo)).Run() == nil {
 					if isLauncherFile(pb) { hc, hcancel := context.WithTimeout(ctx, 30*time.Second); _ = exec.CommandContext(hc, pb, "--version").Run(); hcancel() } else if goos == "windows" && !isReg(pb) { if cl := filepath.Join(plugDir, "bin", core.PluginName+".cmd"); isReg(cl) { hc, hcancel := context.WithTimeout(ctx, 30*time.Second); _ = exec.CommandContext(hc, "cmd", "/c", cl, "--version").Run(); hcancel() } }
-					tv := firstNE(readManifestVer(filepath.Join(plugDir, "plugin.json")), curVer, "0.7.11"); res.Method, res.TargetVersion, res.LatestVersion, res.PluginUpdated, res.PluginDir, res.Updated, res.Message = "agy-plugin", tv, tv, true, plugDir, true, fmt.Sprintf("Updated %s via agy plugin install (v%s)", core.PluginName, tv); if isReg(pb) { res.BinaryPath, res.BinaryUpdated = pb, true }; saveCache(tv, tv); finishUpdate(); return res, nil
+					tv := firstNE(readManifestVer(filepath.Join(plugDir, "plugin.json")), curVer, "0.7.12"); res.Method, res.TargetVersion, res.LatestVersion, res.PluginUpdated, res.PluginDir, res.Updated, res.Message = "agy-plugin", tv, tv, true, plugDir, true, fmt.Sprintf("Updated %s via agy plugin install (v%s)", core.PluginName, tv)
+					if goos == "windows" { if lb := filepath.Join(core.DataDir(), "bin", binName(goos)); isReg(lb) { res.BinaryPath, res.BinaryUpdated = lb, true } else if isReg(pb) { res.BinaryPath, res.BinaryUpdated = pb, true } } else if isReg(pb) { res.BinaryPath, res.BinaryUpdated = pb, true }
+					saveCache(tv, tv); finishUpdate(); return res, nil
 				}
 				if staged { _ = os.Remove(prevB) }
 			}
@@ -291,8 +327,8 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		goBin, gerr := exec.LookPath("go"); if gerr != nil { return nil, errors.New("go toolchain not found") }; wd, werr := os.MkdirTemp("", "agy-main-*"); if werr != nil { return nil, werr }; defer os.RemoveAll(wd)
 		tbP := filepath.Join(wd, "main.tar.gz"); if _, _, err = fetchOK(firstNE(mainTB, fmt.Sprintf("%s/%s/archive/refs/heads/main.tar.gz", web, repo)), false, MaxArchiveBytes, tbP); err != nil { return nil, err }
 		srcRoot, serr := ExtractSourceTarGzStrict(tbP, filepath.Join(wd, "src")); if serr != nil { return nil, serr }; if !isReg(filepath.Join(srcRoot, "go.mod")) { return nil, errors.New("main tarball missing go.mod") }
-		tv, bn := firstNE(readManifestVer(filepath.Join(srcRoot, "plugin.json")), curVer, "0.7.11"), binName(goos); built := filepath.Join(wd, "built", bn); _ = os.MkdirAll(filepath.Dir(built), 0o755)
-		vf := NormalizeVersion(tv); if vf == "" || strings.ContainsAny(vf, " \t\r\n'\"$`\\;") { vf = "0.7.11" }
+		tv, bn := firstNE(readManifestVer(filepath.Join(srcRoot, "plugin.json")), curVer, "0.7.12"), binName(goos); built := filepath.Join(wd, "built", bn); _ = os.MkdirAll(filepath.Dir(built), 0o755)
+		vf := NormalizeVersion(tv); if vf == "" || strings.ContainsAny(vf, " \t\r\n'\"$`\\;") { vf = "0.7.12" }
 		cmd := exec.CommandContext(ctx, goBin, "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w -X github.com/redpeak5421/antigravity-hud/internal/core.Version="+vf, "-o", built, "./cmd/antigravity-hud")
 		cmd.Dir, cmd.Env = srcRoot, append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch); if out, berr := cmd.CombinedOutput(); berr != nil { return nil, fmt.Errorf("go build: %w (%s)", berr, strings.TrimSpace(string(out))) }; _ = os.Chmod(built, 0o755)
 		if err = installArt(built, tv, bn, standalone, func(stage string) error {

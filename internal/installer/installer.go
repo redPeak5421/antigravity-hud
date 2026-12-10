@@ -21,9 +21,9 @@ const (
 	defaultSettingsSchema, shellHookStartMarker, shellHookEndMarker, cmdShimMarker, freedesktopReservedChars, winCmdNeedQuoteChars = "https://antigravity.google/schemas/v1/settings.json", "# >>> antigravity-hud >>>", "# <<< antigravity-hud <<<", "rem antigravity-hud PATH shim", " \t\n\"'\\><~|&;$*?=#()`", " \t\"&|<>()^%!;=,"
 	CheckOK, CheckWarn, CheckFail, CheckInfo CheckStatus                                                     = "ok", "warn", "fail", "info"
 	zshHookBlock  = shellHookStartMarker + "\nif (( $+functions[agy] )) && [[ \"${functions[agy]}\" != *\"_hud_bin\"* ]]; then\n  typeset -g _AGY_HUD_ORIG_FN=\"${functions[agy]}\"\nfi\nunalias agy 2>/dev/null || true\nagy() {\n  local _run_orig='command agy \"$@\"'\n  [[ -n \"${_AGY_HUD_ORIG_FN:-}\" ]] && _run_orig=\"${_AGY_HUD_ORIG_FN}\"\n  if [[ -n \"${AGY_HUD_NO_WRAP:-}\" || -n \"${AGY_HUD_PTY_ACTIVE:-}\" || -n \"${AGY_HUD_DOCK_ACTIVE:-}\" || ! -t 0 || ! -t 1 ]]; then\n    eval \"$_run_orig\"\n    return $?\n  fi\n  local arg\n  for arg in \"$@\"; do\n    case \"$arg\" in\n      -p|--print|--print=*|-p=*|-h|--help|-v|--version)\n        eval \"$_run_orig\"\n        return $?\n        ;;\n    esac\n  done\n  case \"${1:-}\" in\n    plugin|plugins|conversations|usage|acp|auth|login|logout|doctor|version|help)\n      eval \"$_run_orig\"\n      return $?\n      ;;\n  esac\n  local _hud_cfg=\"${AGY_GEMINI_CONFIG_DIR:-$HOME/.gemini/config}\"\n  local _hud_data=\"${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-$_hud_cfg/plugin_data/antigravity-hud}}\"\n  local _hud_bin=\"$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud\"\n  if [[ ! -e \"$_hud_data/state/uninstalled.marker\" && -x \"$_hud_bin\" ]]; then\n    if [[ -n \"${_AGY_HUD_ORIG_FN:-}\" && \"${_AGY_HUD_ORIG_FN}\" == *\"command agy\"* ]]; then\n      _agy_hud_exec() { \"$_hud_bin\" wrap \"$@\"; }\n      eval \"${_AGY_HUD_ORIG_FN//command agy/_agy_hud_exec}\"\n    else\n      \"$_hud_bin\" wrap \"$@\"\n    fi\n  else\n    eval \"$_run_orig\"\n  fi\n}\n" + shellHookEndMarker
-	bashHookBlock = shellHookStartMarker + "\nunalias agy 2>/dev/null || true\nagy() {\n  if [ -n \"${AGY_HUD_NO_WRAP:-}\" ] || [ -n \"${AGY_HUD_PTY_ACTIVE:-}\" ] || [ -n \"${AGY_HUD_DOCK_ACTIVE:-}\" ] || [ ! -t 0 ] || [ ! -t 1 ]; then\n    command agy \"$@\"\n    return $?\n  fi\n  local arg\n  for arg in \"$@\"; do\n    case \"$arg\" in\n      -p|--print|--print=*|-p=*|-h|--help|-v|--version)\n        command agy \"$@\"\n        return $?\n        ;;\n    esac\n  done\n  case \"${1:-}\" in\n    plugin|plugins|conversations|usage|acp|auth|login|logout|doctor|version|help)\n      command agy \"$@\"\n      return $?\n      ;;\n  esac\n  local _hud_cfg=\"${AGY_GEMINI_CONFIG_DIR:-$HOME/.gemini/config}\"\n  local _hud_data=\"${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-$_hud_cfg/plugin_data/antigravity-hud}}\"\n  local _hud_bin=\"$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud\"\n  [ -x \"${_hud_bin}.exe\" ] && _hud_bin=\"${_hud_bin}.exe\"\n  if [ ! -e \"$_hud_data/state/uninstalled.marker\" ] && [ -x \"$_hud_bin\" ]; then\n    \"$_hud_bin\" wrap \"$@\"\n  else\n    command agy \"$@\"\n  fi\n}\n" + shellHookEndMarker
+	bashHookBlock = shellHookStartMarker + "\nunalias agy 2>/dev/null || true\nagy() {\n  if [ -n \"${AGY_HUD_NO_WRAP:-}\" ] || [ -n \"${AGY_HUD_PTY_ACTIVE:-}\" ] || [ -n \"${AGY_HUD_DOCK_ACTIVE:-}\" ] || [ ! -t 0 ] || [ ! -t 1 ]; then\n    command agy \"$@\"\n    return $?\n  fi\n  local arg\n  for arg in \"$@\"; do\n    case \"$arg\" in\n      -p|--print|--print=*|-p=*|-h|--help|-v|--version)\n        command agy \"$@\"\n        return $?\n        ;;\n    esac\n  done\n  case \"${1:-}\" in\n    plugin|plugins|conversations|usage|acp|auth|login|logout|doctor|version|help)\n      command agy \"$@\"\n      return $?\n      ;;\n  esac\n  local _hud_cfg=\"${AGY_GEMINI_CONFIG_DIR:-$HOME/.gemini/config}\"\n  local _hud_data=\"${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-$_hud_cfg/plugin_data/antigravity-hud}}\"\n  local _hud_bin=\"$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud\"\n  if [ -f \"$_hud_cfg/plugins/antigravity-hud/plugin.json\" ] && [ -x \"$_hud_data/bin/antigravity-hud.exe\" ]; then\n    _hud_bin=\"$_hud_data/bin/antigravity-hud.exe\"\n  fi\n  if [ ! -e \"$_hud_data/state/uninstalled.marker\" ] && [ -x \"$_hud_bin\" ]; then\n    \"$_hud_bin\" wrap \"$@\"\n  else\n    command agy \"$@\"\n  fi\n}\n" + shellHookEndMarker
 	fishHookBlock = shellHookStartMarker + "\nfunction agy --wraps=agy --description \"Antigravity CLI with HUD PTY wrapper\"\n  if test -n \"$AGY_HUD_NO_WRAP\"; or test -n \"$AGY_HUD_PTY_ACTIVE\"; or test -n \"$AGY_HUD_DOCK_ACTIVE\"; or not isatty stdin; or not isatty stdout\n    command agy $argv\n    return $status\n  end\n  for arg in $argv\n    switch $arg\n      case -- -p --print '--print=*' '-p=*' -h --help -v --version\n        command agy $argv\n        return $status\n    end\n  end\n  if test (count $argv) -gt 0\n    switch $argv[1]\n      case plugin plugins conversations usage acp auth login logout doctor version help\n        command agy $argv\n        return $status\n    end\n  end\n  set -l _hud_cfg \"$HOME/.gemini/config\"\n  if test -n \"$AGY_GEMINI_CONFIG_DIR\"\n    set _hud_cfg \"$AGY_GEMINI_CONFIG_DIR\"\n  end\n  set -l _hud_data \"$_hud_cfg/plugin_data/antigravity-hud\"\n  if test -n \"$AGY_HUD_DATA_DIR\"\n    set _hud_data \"$AGY_HUD_DATA_DIR\"\n  else if test -n \"$PLUGIN_DATA\"\n    set _hud_data \"$PLUGIN_DATA\"\n  end\n  set -l _hud_bin \"$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud\"\n  if not test -e \"$_hud_data/state/uninstalled.marker\"; and test -x \"$_hud_bin\"\n    \"$_hud_bin\" wrap $argv\n  else\n    command agy $argv\n  end\nend\n" + shellHookEndMarker
-	psHookBlock   = shellHookStartMarker + "\nfunction agy {\n  $orig = Get-Command agy -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1\n  if ($env:AGY_HUD_NO_WRAP -or $env:AGY_HUD_PTY_ACTIVE -or $env:AGY_HUD_DOCK_ACTIVE -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {\n    if ($orig) { & $orig.Source @args }; return\n  }\n  foreach ($arg in $args) {\n    if ($arg -in @('-p','--print','-h','--help','-v','--version') -or $arg -like '--print=*' -or $arg -like '-p=*') {\n      if ($orig) { & $orig.Source @args }; return\n    }\n  }\n  if ($args.Count -gt 0 -and $args[0] -in @('plugin','plugins','conversations','usage','acp','auth','login','logout','doctor','version','help')) {\n    if ($orig) { & $orig.Source @args }; return\n  }\n  $cfg = if ($env:AGY_GEMINI_CONFIG_DIR) { $env:AGY_GEMINI_CONFIG_DIR } else { Join-Path $HOME '.gemini\\config' }\n  $data = if ($env:AGY_HUD_DATA_DIR) { $env:AGY_HUD_DATA_DIR } elseif ($env:PLUGIN_DATA) { $env:PLUGIN_DATA } else { Join-Path $cfg 'plugin_data\\antigravity-hud' }\n  $hudBin = Join-Path $cfg 'plugins\\antigravity-hud\\bin\\antigravity-hud.exe'\n  if (-not (Test-Path -LiteralPath $hudBin)) { $hudBin = Join-Path $cfg 'plugins\\antigravity-hud\\bin\\antigravity-hud.cmd' }\n  $marker = Join-Path $data 'state\\uninstalled.marker'\n  if (-not (Test-Path -LiteralPath $marker) -and (Test-Path -LiteralPath $hudBin)) {\n    & $hudBin wrap @args\n  } elseif ($orig) {\n    & $orig.Source @args\n  }\n}\n" + shellHookEndMarker
+	psHookBlock   = shellHookStartMarker + "\nfunction agy {\n  $orig = Get-Command agy -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1\n  if ($env:AGY_HUD_NO_WRAP -or $env:AGY_HUD_PTY_ACTIVE -or $env:AGY_HUD_DOCK_ACTIVE -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {\n    if ($orig) { & $orig.Source @args }; return\n  }\n  foreach ($arg in $args) {\n    if ($arg -in @('-p','--print','-h','--help','-v','--version') -or $arg -like '--print=*' -or $arg -like '-p=*') {\n      if ($orig) { & $orig.Source @args }; return\n    }\n  }\n  if ($args.Count -gt 0 -and $args[0] -in @('plugin','plugins','conversations','usage','acp','auth','login','logout','doctor','version','help')) {\n    if ($orig) { & $orig.Source @args }; return\n  }\n  $cfg = if ($env:AGY_GEMINI_CONFIG_DIR) { $env:AGY_GEMINI_CONFIG_DIR } else { Join-Path $HOME '.gemini\\config' }\n  $data = if ($env:AGY_HUD_DATA_DIR) { $env:AGY_HUD_DATA_DIR } elseif ($env:PLUGIN_DATA) { $env:PLUGIN_DATA } else { Join-Path $cfg 'plugin_data\\antigravity-hud' }\n  $plugJson = Join-Path $cfg 'plugins\\antigravity-hud\\plugin.json'\n  $hudBin = Join-Path $data 'bin\\antigravity-hud.exe'\n  if (-not (Test-Path -LiteralPath $hudBin)) { $hudBin = Join-Path $cfg 'plugins\\antigravity-hud\\bin\\antigravity-hud.cmd' }\n  $marker = Join-Path $data 'state\\uninstalled.marker'\n  if (-not (Test-Path -LiteralPath $marker) -and (Test-Path -LiteralPath $plugJson) -and (Test-Path -LiteralPath $hudBin)) {\n    & $hudBin wrap @args\n  } elseif ($orig) {\n    & $orig.Source @args\n  }\n}\n" + shellHookEndMarker
 )
 
 type InstallOptions struct { BinPath string `json:"bin_path,omitempty"`; Padding int `json:"padding,omitempty"`; StackWithDefault bool `json:"stack_with_default,omitempty"`; Preset core.Preset `json:"preset,omitempty"`; Theme string `json:"theme,omitempty"`; SetupLinks bool `json:"setup_links,omitempty"`; ShellHook *bool `json:"shell_hook,omitempty"` }
@@ -59,7 +59,35 @@ func FreshWiredMarkerPath() string         { return filepath.Join(core.SessionSt
 func NotifyActiveSessions() int            { return updater.NotifyActiveSessions() }
 func IsUninstalled() bool                  { mi, err := os.Stat(UninstalledMarkerPath()); if err != nil { return false }; pi, pe := os.Stat(filepath.Join(core.PluginInstallDir(), "plugin.json")); return pe != nil || !pi.ModTime().After(mi.ModTime()) }
 func IsOSLinkHandlerInstalled() bool       { d := filepath.Join(core.DataDir(), "integrations"); if runtime.GOOS == "darwin" { return isExecutableFile(filepath.Join(d, "AntigravityHUDHandler.app", "Contents", "MacOS", "agy-hud-handler")) }; if runtime.GOOS == "linux" { return isRegularFile(filepath.Join(d, "antigravity-hud-handler.desktop")) }; return false }
-func ShouldAutoInstall() bool              { if v := strings.TrimSpace(os.Getenv("AGY_HUD_AUTO_INSTALL")); v == "0" || strings.EqualFold(v, "false") { return false } else if v == "1" || strings.EqualFold(v, "true") { return true }; if strings.TrimSpace(os.Getenv("PLUGIN_ROOT")) != "" { return true }; exe, err := os.Executable(); return err == nil && strings.TrimSpace(exe) != "" && pathWithinDir(exe, core.PluginInstallDir()) }
+func installedBinaryPathForOS(goos string) string {
+	if goos == "windows" { return filepath.Join(core.DataDir(), "bin", core.PluginName+".exe") }
+	return filepath.Join(core.PluginInstallDir(), "bin", core.PluginName)
+}
+func installedBinaryPath() string { return installedBinaryPathForOS(runtime.GOOS) }
+func ShouldAutoInstall() bool {
+	if v := strings.TrimSpace(os.Getenv("AGY_HUD_AUTO_INSTALL")); v == "0" || strings.EqualFold(v, "false") { return false } else if v == "1" || strings.EqualFold(v, "true") { return true }
+	if strings.TrimSpace(os.Getenv("PLUGIN_ROOT")) != "" { return true }
+	exe, err := os.Executable(); if err != nil || strings.TrimSpace(exe) == "" { return false }
+	if pathWithinDir(exe, core.PluginInstallDir()) { return true }
+	return pathWithinDir(exe, filepath.Join(core.DataDir(), "bin")) && isRegularFile(filepath.Join(core.PluginInstallDir(), "plugin.json"))
+}
+func IsPluginSwapInProgress() bool {
+	es, err := os.ReadDir(filepath.Dir(core.PluginInstallDir())); if err != nil { return false }
+	for _, e := range es {
+		n := strings.ToLower(e.Name())
+		if strings.HasPrefix(n, ".install-") || strings.HasPrefix(n, "."+core.PluginName+".stage-") || strings.HasPrefix(n, "."+core.PluginName+".bak-") { return true }
+	}
+	return false
+}
+func CleanupIfPluginRemoved() bool { return cleanupIfPluginRemovedWithExe("", os.Getenv("PLUGIN_ROOT")) }
+func cleanupIfPluginRemovedWithExe(exeOverride, pluginRootEnv string) bool {
+	if v := strings.TrimSpace(os.Getenv("AGY_HUD_AUTO_INSTALL")); v == "0" || strings.EqualFold(v, "false") { return false }
+	if strings.TrimSpace(pluginRootEnv) != "" || isRegularFile(filepath.Join(core.PluginInstallDir(), "plugin.json")) { return false }
+	exe := strings.TrimSpace(exeOverride); if exe == "" { var err error; if exe, err = os.Executable(); err != nil || strings.TrimSpace(exe) == "" { return false } }
+	if !pathWithinDir(exe, filepath.Join(core.DataDir(), "bin")) || IsPluginSwapInProgress() { return false }
+	if isRegularFile(AutoInstallStampPath()) { _, _ = Uninstall(true); _ = os.Remove(UninstalledMarkerPath()) }
+	return true
+}
 func resolveExistingPath(p string) string  { c := filepath.Clean(p); if r, e := filepath.EvalSymlinks(c); e == nil && r != "" { return filepath.Clean(r) }; for cur, tail := c, ""; ; { par := filepath.Dir(cur); if par == cur { return c }; if tail == "" { tail = filepath.Base(cur) } else { tail = filepath.Join(filepath.Base(cur), tail) }; if r, e := filepath.EvalSymlinks(par); e == nil && r != "" { return filepath.Join(filepath.Clean(r), tail) }; cur = par } }
 func pathWithinDir(target, dir string) bool { if strings.TrimSpace(target) == "" || strings.TrimSpace(dir) == "" { return false }; rel, err := filepath.Rel(resolveExistingPath(dir), resolveExistingPath(target)); return err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))) }
 func isDirWritable(d string) bool           { f, e := os.CreateTemp(d, ".agy-w-*"); if e != nil { return false }; n := f.Name(); _ = f.Close(); _ = os.Remove(n); return true }
@@ -68,7 +96,10 @@ func cmdShimPath(dir string) string         { return filepath.Join(dir, core.Plu
 func formatCmdShim(tgt string) string {
 	esc := strings.ReplaceAll(tgt, "%", "%%")
 	if len(tgt) >= 4 && strings.EqualFold(tgt[len(tgt)-4:], ".exe") {
-		escCmd := strings.ReplaceAll(tgt[:len(tgt)-4]+".cmd", "%", "%%")
+		cmdFB := tgt[:len(tgt)-4] + ".cmd"
+		norm := strings.ToLower(strings.ReplaceAll(tgt, `\`, "/"))
+		if !isRegularFile(cmdFB) && strings.Contains(norm, "/plugin_data/"+core.PluginName+"/bin/") { cmdFB = filepath.Join(core.PluginInstallDir(), "bin", core.PluginName+".cmd") }
+		escCmd := strings.ReplaceAll(cmdFB, "%", "%%")
 		return "@echo off\r\n" + cmdShimMarker + "\r\nif exist \"" + esc + "\" (\r\n  \"" + esc + "\" %*\r\n  exit /b %errorlevel%\r\n)\r\ncall \"" + escCmd + "\" %*\r\nexit /b %errorlevel%\r\n"
 	}
 	return "@echo off\r\n" + cmdShimMarker + "\r\n\"" + esc + "\" %*\r\nexit /b %errorlevel%\r\n"
@@ -114,13 +145,18 @@ func managePathLink(binPath string, remove bool, goos string) (string, bool, err
 }
 func removeLegacyOSLinkHandlers() { d := filepath.Join(core.DataDir(), "integrations"); _ = os.RemoveAll(filepath.Join(d, "AntigravityHUDHandler.app")); _ = os.Remove(filepath.Join(d, "antigravity-hud-handler.desktop")) }
 func autoInstallKey() string { return core.Version + "\x00" + core.PluginInstallDir() + "\x00" + core.SettingsJSONPath() + "\x00" + core.SessionStateDir() + "\x00" + core.HomeDir() + "\x00" + os.Getenv("ZDOTDIR") + "\x00" + os.Getenv("SHELL") + "\x00" + os.Getenv("XDG_CONFIG_HOME") + "\x00" + os.Getenv("AGY_HUD_BIN_LINK_DIR") + "\x00" + os.Getenv("AGY_HUD_SKIP_SHELL_RC") + "\x00" + os.Getenv("PATH") }
-func writeAutoInstallStamp(binPath, linkPath string) { sp, stampP := core.SettingsJSONPath(), AutoInstallStampPath(); var stM int64; if si, e := os.Stat(sp); e == nil { stM = si.ModTime().UnixNano() }; raw := "v5\n" + core.Version + "\n" + binPath + "\n" + strconv.FormatInt(stM, 10) + "\n" + linkPath + "\n" + os.Getenv("AGY_HUD_SKIP_SHELL_RC") + "\n" + os.Getenv("AGY_HUD_BIN_LINK_DIR") + "\n"; if core.WriteBytesAtomic(stampP, []byte(raw), 0o600) == nil { if mi, e := os.Stat(stampP); e == nil { autoInstallCache.Store(&autoInstallMemo{key: autoInstallKey(), stampMtime: mi.ModTime().UnixNano(), settingsMtime: stM}) } } }
+func writeAutoInstallStamp(binPath, linkPath string) { sp, stampP := core.SettingsJSONPath(), AutoInstallStampPath(); var stM int64; if si, e := os.Stat(sp); e == nil { stM = si.ModTime().UnixNano() }; raw := "v6\n" + core.Version + "\n" + binPath + "\n" + strconv.FormatInt(stM, 10) + "\n" + linkPath + "\n" + os.Getenv("AGY_HUD_SKIP_SHELL_RC") + "\n" + os.Getenv("AGY_HUD_BIN_LINK_DIR") + "\n"; if core.WriteBytesAtomic(stampP, []byte(raw), 0o600) == nil { if mi, e := os.Stat(stampP); e == nil { autoInstallCache.Store(&autoInstallMemo{key: autoInstallKey(), stampMtime: mi.ModTime().UnixNano(), settingsMtime: stM}) } } }
 func EnsureInstalled() (bool, error) {
 	if v := strings.TrimSpace(os.Getenv("AGY_HUD_AUTO_INSTALL")); v == "0" || strings.EqualFold(v, "false") { return false, nil }
 	sp, stampP, key := core.SettingsJSONPath(), AutoInstallStampPath(), autoInstallKey(); var stM int64; if si, e := os.Stat(sp); e == nil { stM = si.ModTime().UnixNano() }
 	if c := autoInstallCache.Load(); c != nil && c.key == key && stM != 0 && c.settingsMtime == stM { if mi, e := os.Stat(stampP); e == nil && mi.ModTime().UnixNano() == c.stampMtime { return false, nil } }
 	plugDir, markerP := core.PluginInstallDir(), UninstalledMarkerPath(); plugJSON := filepath.Join(plugDir, "plugin.json"); if mi, err := os.Stat(markerP); err == nil { if pi, pe := os.Stat(plugJSON); pe == nil && pi.ModTime().After(mi.ModTime()) { _ = os.Remove(markerP) } else { return false, nil } }
-	pb := filepath.Join(plugDir, "bin", binaryFilename()); binPath := ResolveBinaryPath(""); if isRegularFile(pb) || isRegularFile(plugJSON) || strings.TrimSpace(os.Getenv("PLUGIN_ROOT")) != "" { binPath = pb }
+	pb := installedBinaryPath(); binPath := ResolveBinaryPath(""); if isRegularFile(pb) || isRegularFile(plugJSON) || strings.TrimSpace(os.Getenv("PLUGIN_ROOT")) != "" { binPath = pb }
+	if runtime.GOOS == "windows" && samePath(binPath, pb, true) {
+		if !isRegularFile(pb) { if exe, e := os.Executable(); e == nil && isRegularFile(exe) && !strings.HasSuffix(strings.ToLower(exe), ".test.exe") && !strings.Contains(filepath.ToSlash(exe), "/go-build") { _ = updater.AtomicReplaceFile(exe, pb, 0o755) } }
+		_ = os.Remove(filepath.Join(plugDir, "bin", core.PluginName+".exe"))
+	}
+	if runtime.GOOS == "windows" && pathWithinDir(binPath, core.DataDir()) { _ = os.MkdirAll(filepath.Dir(binPath), 0o700) }
 	skipRC, linkEnv, hudCmd := os.Getenv("AGY_HUD_SKIP_SHELL_RC"), os.Getenv("AGY_HUD_BIN_LINK_DIR"), formatRenderCommand(binPath)
 	prevSchema, stampLink, stampMatch := "", "", false; var stampMtime int64
 	if mi, e := os.Stat(stampP); e == nil {
@@ -128,7 +164,7 @@ func EnsureInstalled() (bool, error) {
 		if raw, re := os.ReadFile(stampP); re == nil {
 			if ls := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n"); len(ls) > 0 {
 				prevSchema = ls[0]
-				if len(ls) == 7 && ls[0] == "v5" && ls[1] == core.Version && samePath(ls[2], binPath, runtime.GOOS == "windows") && ls[5] == skipRC && ls[6] == linkEnv && (ls[4] == "" || func() bool { _, le := os.Lstat(ls[4]); return le == nil }()) {
+				if len(ls) == 7 && ls[0] == "v6" && ls[1] == core.Version && samePath(ls[2], binPath, runtime.GOOS == "windows") && ls[5] == skipRC && ls[6] == linkEnv && (ls[4] == "" || func() bool { _, le := os.Lstat(ls[4]); return le == nil }()) {
 					stampMatch, stampLink = true, ls[4]; if stM != 0 && ls[3] == strconv.FormatInt(stM, 10) { autoInstallCache.Store(&autoInstallMemo{key: key, stampMtime: stampMtime, settingsMtime: stM}); return false, nil }
 				}
 			}
@@ -144,10 +180,10 @@ func EnsureInstalled() (bool, error) {
 	}
 	if cfgP := core.PrimaryUserConfigPath(); func() bool { _, se := os.Stat(cfgP); return errors.Is(se, os.ErrNotExist) }() {
 		if err := core.WriteJSONAtomic(cfgP, core.DefaultConfig()); err != nil { return false, err }; changed = true
-	} else if prevSchema != "v3" && prevSchema != "v4" && prevSchema != "v5" {
+	} else if prevSchema != "v3" && prevSchema != "v4" && prevSchema != "v5" && prevSchema != "v6" {
 		if cm, ex, re := readJSONMapPreserveNumbers(cfgP); re == nil && ex { mChg := false; for _, k := range []string{"osc8Links", "osc8Actions"} { if v, ok := cm[k].(bool); ok && v { cm[k], mChg = false, true } }; if mChg && core.WriteJSONAtomic(cfgP, cm) == nil { changed = true } }
 	}
-	if prevSchema != "v3" && prevSchema != "v4" && prevSchema != "v5" { removeLegacyOSLinkHandlers(); resetStuckZenSessionStates() }
+	if prevSchema != "v3" && prevSchema != "v4" && prevSchema != "v5" && prevSchema != "v6" { removeLegacyOSLinkHandlers(); resetStuckZenSessionStates() }
 	lp, lchg, _ := ManagePathSymlink(binPath, false); if lchg { changed = true }
 	if skipRC != "1" { if _, hchg, _ := manageAllShellHooks(false, runtime.GOOS); hchg { changed = true } }
 	writeAutoInstallStamp(binPath, lp); return changed, nil
@@ -165,7 +201,7 @@ func windowsLauncherBase(binPath string) string {
 	if len(b) >= 4 && strings.EqualFold(b[len(b)-4:], ".exe") {
 		stem := b[:len(b)-4]
 		norm := strings.ToLower(strings.ReplaceAll(stem, `\`, "/"))
-		if isRegularFile(stem+".cmd") || strings.HasSuffix(norm, "/bin/"+core.PluginName) { return stem }
+		if isRegularFile(stem+".cmd") || strings.Contains(norm, "/plugins/"+core.PluginName+"/bin/") { return stem }
 	}
 	return b
 }
@@ -190,8 +226,9 @@ func formatRenderCommandForOS(binPath, goos string, shortFn func(string) string)
 }
 func ResolveBinaryPath(explicit string) string {
 	if s := strings.TrimSpace(explicit); s != "" { return filepath.Clean(core.ExpandHome(s)) }
-	pb := filepath.Join(core.PluginInstallDir(), "bin", binaryFilename()); if isRegularFile(pb) { return pb }
+	pb := installedBinaryPath(); if isRegularFile(pb) { return pb }
 	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" { c := filepath.Clean(exe); b := strings.ToLower(filepath.Base(c)); if !strings.HasSuffix(b, ".test") && !strings.HasSuffix(b, ".test.exe") && !strings.Contains(filepath.ToSlash(c), "/go-build") && isRegularFile(c) { return c } }
+	if runtime.GOOS == "windows" { if legacy := filepath.Join(core.PluginInstallDir(), "bin", binaryFilename()); isRegularFile(legacy) { return legacy } }
 	if wd, err := os.Getwd(); err == nil && wd != "" { if lb := filepath.Join(wd, "bin", binaryFilename()); isRegularFile(lb) { return lb } }; return pb
 }
 func readJSONPreserve(p string, dst any) (bool, error) {
@@ -205,7 +242,14 @@ func readJSONMapPreserveNumbers(p string) (map[string]any, bool, error) { var m 
 
 func Install(opts InstallOptions) (*InstallReport, error) {
 	_ = os.Remove(UninstalledMarkerPath()); autoInstallCache.Store(nil)
-	binPath, sp := ResolveBinaryPath(opts.BinPath), core.SettingsJSONPath(); hudCmd := formatRenderCommand(binPath)
+	if runtime.GOOS == "windows" && strings.TrimSpace(opts.BinPath) == "" && isRegularFile(filepath.Join(core.PluginInstallDir(), "plugin.json")) {
+		pb := installedBinaryPath()
+		if exe, e := os.Executable(); e == nil && isRegularFile(exe) && !strings.HasSuffix(strings.ToLower(exe), ".test.exe") && !strings.Contains(filepath.ToSlash(exe), "/go-build") && !samePath(exe, pb, true) { _ = updater.AtomicReplaceFile(exe, pb, 0o755) }
+		_ = os.Remove(filepath.Join(core.PluginInstallDir(), "bin", core.PluginName+".exe"))
+	}
+	binPath, sp := ResolveBinaryPath(opts.BinPath), core.SettingsJSONPath()
+	if runtime.GOOS == "windows" && pathWithinDir(binPath, core.DataDir()) { _ = os.MkdirAll(filepath.Dir(binPath), 0o700) }
+	hudCmd := formatRenderCommand(binPath)
 	settings, existed, err := readJSONMapPreserveNumbers(sp); if err != nil { return nil, fmt.Errorf("installer: read %s: %w", sp, err) }; if !existed { settings = map[string]any{"$schema": defaultSettingsSchema} }
 	for _, d := range []string{core.DataDir(), core.CacheDir(), core.SessionStateDir()} { if err := os.MkdirAll(d, 0o700); err != nil { return nil, fmt.Errorf("installer: mkdir %s: %w", d, err) } }
 	rep := &InstallReport{SettingsPath: sp, ConfigPath: core.PrimaryUserConfigPath(), BinaryPath: binPath, Command: hudCmd}
@@ -236,6 +280,10 @@ func Uninstall(restorePrevious bool) (*UninstallReport, error) {
 	sp := core.SettingsJSONPath(); rep := &UninstallReport{SettingsPath: sp, DataDir: core.DataDir()}
 	autoInstallCache.Store(nil); _ = os.Remove(AutoInstallStampPath()); _ = os.Remove(FreshWiredMarkerPath()); removeLegacyOSLinkHandlers()
 	_ = core.WriteBytesAtomic(UninstalledMarkerPath(), []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), 0o600)
+	if runtime.GOOS == "windows" {
+		_ = os.Remove(installedBinaryPath())
+		if ms, _ := filepath.Glob(filepath.Join(core.DataDir(), "bin", core.PluginName+"-v*-windows-*.exe")); len(ms) > 0 { for _, m := range ms { _ = os.Remove(m) } }
+	}
 	if lp, lrem, err := ManagePathSymlink("", true); err == nil && lrem { rep.BinLinkPath, rep.BinLinkRemoved = lp, true }
 	if os.Getenv("AGY_HUD_SKIP_SHELL_RC") != "1" { if hp, rem, _ := manageAllShellHooks(true, runtime.GOOS); rem { rep.ShellHookPath, rep.ShellHookRemoved = hp, true } }
 	settings, existed, err := readJSONMapPreserveNumbers(sp); if err != nil { return nil, fmt.Errorf("installer: read %s: %w", sp, err) }; if !existed { return rep, nil }
@@ -326,12 +374,14 @@ func Doctor() (*DoctorReport, error) {
 		},
 		func() DoctorCheck {
 			mp, bp := filepath.Join(r.PluginDir, "plugin.json"), filepath.Join(r.PluginDir, "bin", binaryFilename())
-			if runtime.GOOS == "windows" && !isRegularFile(bp) { if cp := filepath.Join(r.PluginDir, "bin", core.PluginName+".cmd"); isRegularFile(cp) { bp = cp } }
+			if runtime.GOOS == "windows" { if cp := filepath.Join(r.PluginDir, "bin", core.PluginName+".cmd"); isRegularFile(cp) { bp = cp } }
 			if isRegularFile(mp) && isRegularFile(bp) {
 				r.PluginInstalled = true; if !isExecutableFile(bp) { r.PluginBinaryMode = "not_executable"; return chk("plugin_install", "Plugin Bundle", CheckWarn, fmt.Sprintf("installed at %s, but bin/%s is not executable (+x)", r.PluginDir, filepath.Base(bp)), bp, fmt.Sprintf("Run `chmod +x %s`.", shellSingleQuote(bp))) }
 				if isBootstrapLauncher(bp) {
 					r.PluginBinaryMode = "bootstrap"; v := core.Version; var m struct{ Version string `json:"version"` }; if ex, e := readJSONPreserve(mp, &m); e == nil && ex && strings.TrimPrefix(strings.TrimSpace(m.Version), "v") != "" { v = strings.TrimPrefix(strings.TrimSpace(m.Version), "v") }
-					ext := ""; if runtime.GOOS == "windows" { ext = ".exe" }; cb, det := filepath.Join(core.DataDir(), "bin", fmt.Sprintf("%s-v%s-%s-%s%s", core.PluginName, v, runtime.GOOS, runtime.GOARCH, ext)), ""; if isExecutableFile(cb) { det = "cached native binary ready at " + cb }
+					ext := ""; if runtime.GOOS == "windows" { ext = ".exe" }; cb, det := filepath.Join(core.DataDir(), "bin", fmt.Sprintf("%s-v%s-%s-%s%s", core.PluginName, v, runtime.GOOS, runtime.GOARCH, ext)), ""
+					if runtime.GOOS == "windows" && isExecutableFile(installedBinaryPath()) { r.PluginBinaryMode = "native"; return chk("plugin_install", "Plugin Bundle", CheckOK, fmt.Sprintf("installed at %s (Windows lock-free launcher + native binary in plugin_data)", r.PluginDir), "hydrated native binary ready at "+installedBinaryPath(), "") }
+					if isExecutableFile(cb) { det = "cached native binary ready at " + cb }
 					return chk("plugin_install", "Plugin Bundle", CheckOK, fmt.Sprintf("installed at %s (bootstrap launcher; hydrates native binary on first run)", r.PluginDir), det, "")
 				}
 				r.PluginBinaryMode = "native"; return chk("plugin_install", "Plugin Bundle", CheckOK, fmt.Sprintf("installed at %s (native binary)", r.PluginDir), "", "")

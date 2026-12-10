@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bufio"; "context"; "encoding/json"; "io"; "strings"; "time"
+	"bufio"; "context"; "encoding/json"; "io"; "os"; "path/filepath"; "runtime"; "strings"; "time"
 	"github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/installer"; "github.com/redpeak5421/antigravity-hud/internal/updater"
 )
 
@@ -13,8 +13,21 @@ type (
 
 // runMCP serves a minimal zero-tool MCP stdio server so `agy` auto-hydrates and wires the HUD with zero prompt overhead.
 func runMCP(ctx context.Context, stdin io.Reader, stdout io.Writer) int {
+	shouldAuto := installer.ShouldAutoInstall()
+	if wd, err := os.Getwd(); err == nil {
+		cw := filepath.Clean(wd)
+		for _, root := range []string{core.PluginInstallDir(), strings.TrimSpace(os.Getenv("PLUGIN_ROOT"))} {
+			if root == "" { continue }
+			cr := filepath.Clean(root)
+			wCmp, rCmp := cw, cr; if runtime.GOOS == "windows" { wCmp, rCmp = strings.ToLower(cw), strings.ToLower(cr) }
+			if rel, rerr := filepath.Rel(rCmp, wCmp); rerr == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))) {
+				_ = os.Chdir(os.TempDir())
+				break
+			}
+		}
+	}
 	bgDone := make(chan struct{})
-	if installer.ShouldAutoInstall() { go func() { defer close(bgDone); if chg, err := installer.EnsureInstalled(); err == nil && chg { updater.InvalidateSnapshotCaches(); installer.NotifyActiveSessions() } }() } else { close(bgDone) }
+	if shouldAuto { go func() { defer close(bgDone); if chg, err := installer.EnsureInstalled(); err == nil && chg { updater.InvalidateSnapshotCaches(); installer.NotifyActiveSessions() } }() } else { close(bgDone) }
 	sc := bufio.NewScanner(stdin); sc.Buffer(make([]byte, 64*1024), 4*1024*1024); enc := json.NewEncoder(stdout)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text()); if line == "" { continue }

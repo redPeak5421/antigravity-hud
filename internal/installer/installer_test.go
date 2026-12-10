@@ -69,7 +69,7 @@ func TestZeroTouchAutoInstallSymlinkMarkerAndDynamicShell(t *testing.T) {
 	if IsOSLinkHandlerInstalled() { t.Fatalf("v3 migration must remove legacy OS link handler and never auto-create it") }
 	origVer := core.Version; core.Version = "9.9.9-upgrade"; t.Cleanup(func() { core.Version = origVer }); autoInstallCache.Store(nil)
 	if _, err := EnsureInstalled(); err != nil { t.Fatalf("upgrade stamp refresh: %v", err) }
-	if rawS, _ := os.ReadFile(AutoInstallStampPath()); !strings.Contains(string(rawS), "9.9.9-upgrade") || !strings.HasPrefix(string(rawS), "v5\n") { t.Fatalf("stamp not refreshed for version upgrade: %s", rawS) }
+	if rawS, _ := os.ReadFile(AutoInstallStampPath()); !strings.Contains(string(rawS), "9.9.9-upgrade") || !strings.HasPrefix(string(rawS), "v6\n") { t.Fatalf("stamp not refreshed for version upgrade: %s", rawS) }
 	// v4 -> v5 stamp upgrade preserves user osc8Links while rewriting a stale quoted statusLine command.
 	core.Version = origVer
 	_ = core.WriteJSONAtomic(core.PrimaryUserConfigPath(), map[string]any{"theme": "nord", "osc8Links": true, "osc8Actions": true})
@@ -200,11 +200,23 @@ func TestWindowsRenderCmdOneDrivePS5AndCaseInsensitivePath(t *testing.T) {
 	if got := resolveWindowsExecTarget(resBase, "windows"); got != resBase+".cmd" {
 		t.Fatalf("resolveWindowsExecTarget must fall back to .cmd after reinstall deletes .exe: got %q", got)
 	}
-	if !strings.Contains(psHookBlock, `plugins\antigravity-hud\bin\antigravity-hud.cmd`) {
-		t.Fatalf("psHookBlock missing .cmd fallback: %s", psHookBlock)
+	if !strings.Contains(psHookBlock, `Join-Path $data 'bin\antigravity-hud.exe'`) || !strings.Contains(psHookBlock, `plugins\antigravity-hud\plugin.json`) || !strings.Contains(psHookBlock, `plugins\antigravity-hud\bin\antigravity-hud.cmd`) {
+		t.Fatalf("psHookBlock missing zero-lock plugin_data exe + plugin.json guard + .cmd fallback: %s", psHookBlock)
 	}
 	if shim := formatCmdShim(plainWin); !strings.Contains(shim, `if exist "`+plainWin+`"`) || !strings.Contains(shim, `call "`+plainBase+`.cmd" %*`) {
 		t.Fatalf("formatCmdShim missing .exe -> .cmd fallback: %s", shim)
+	}
+	dataWin := `C:\Users\alice\.gemini\config\plugin_data\antigravity-hud\bin\antigravity-hud.exe`
+	if got := formatRenderCommandForOS(dataWin, "windows", nil); got != dataWin+" render" {
+		t.Fatalf("plugin_data Windows exe should keep explicit .exe for direct render: %q", got)
+	}
+	if winPath := installedBinaryPathForOS("windows"); !pathWithinDir(winPath, filepath.Join(core.DataDir(), "bin")) || pathWithinDir(winPath, core.PluginInstallDir()) {
+		t.Fatalf("installedBinaryPathForOS(windows) must live in plugin_data/bin outside plugins/: %q", winPath)
+	}
+	for _, ux := range []string{"darwin", "linux"} {
+		if p := installedBinaryPathForOS(ux); !pathWithinDir(p, filepath.Join(core.PluginInstallDir(), "bin")) {
+			t.Fatalf("installedBinaryPathForOS(%s) must live in plugins/bin: %q", ux, p)
+		}
 	}
 
 	// 2. Windows OneDrive Documents redirection + PS5 Restricted policy gating.
@@ -239,5 +251,91 @@ func TestWindowsRenderCmdOneDrivePS5AndCaseInsensitivePath(t *testing.T) {
 	winBin := filepath.Join(home, ".gemini", "config", "plugins", core.PluginName, "bin", "antigravity-hud.exe")
 	if lp, chg, err := managePathLink(winBin, false, "windows"); err != nil || !chg || !samePath(filepath.Dir(lp), lb, true) {
 		t.Fatalf("case-insensitive Windows PATH shim: %q %v %v", lp, chg, err)
+	}
+	// 4. Git Bash hook prefers lock-free plugin_data/bin/antigravity-hud.exe guarded by plugin.json.
+	if !strings.Contains(bashHookBlock, `plugins/antigravity-hud/plugin.json`) || !strings.Contains(bashHookBlock, `$_hud_data/bin/antigravity-hud.exe`) || strings.Contains(bashHookBlock, `plugins/antigravity-hud/bin/antigravity-hud.exe`) {
+		t.Fatalf("bashHookBlock must prefer plugin_data/bin/antigravity-hud.exe guarded by plugin.json: %s", bashHookBlock)
+	}
+}
+
+func TestCleanupIfPluginRemovedRespectsSwapAndRestoresCleanReinstall(t *testing.T) {
+	home := t.TempDir()
+	agyDir, cfgDir := filepath.Join(home, ".gemini", "antigravity-cli"), filepath.Join(home, ".gemini", "config")
+	dataDir, plugDir := filepath.Join(cfgDir, "plugin_data", core.PluginName), filepath.Join(cfgDir, "plugins", core.PluginName)
+	dataBinDir := filepath.Join(dataDir, "bin")
+	for _, d := range []string{filepath.Join(plugDir, "bin"), dataBinDir} { _ = os.MkdirAll(d, 0o755) }
+	for _, kv := range [][2]string{{"HOME", home}, {"ANTIGRAVITY_APP_DATA_DIR", agyDir}, {"AGY_GEMINI_CONFIG_DIR", cfgDir}, {"AGY_HUD_DATA_DIR", dataDir}, {"PLUGIN_DATA", dataDir}, {"PLUGIN_ROOT", ""}, {"AGY_HUD_AUTO_INSTALL", ""}, {"AGY_HUD_SKIP_SHELL_RC", ""}, {"AGY_HUD_SKIP_OS_REGISTER", "1"}} { t.Setenv(kv[0], kv[1]) }
+
+	plugJSON := filepath.Join(plugDir, "plugin.json")
+	dataExe := filepath.Join(dataBinDir, core.PluginName+".exe")
+	_ = os.WriteFile(plugJSON, []byte(`{"name":"antigravity-hud","version":"0.7.11"}`), 0o644)
+	_ = os.WriteFile(dataExe, []byte("MZ"), 0o755)
+	_ = os.WriteFile(filepath.Join(plugDir, "bin", binaryFilename()), []byte("#!/bin/sh\necho ok\n"), 0o755)
+
+	if _, err := Install(InstallOptions{BinPath: dataExe}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if !isRegularFile(AutoInstallStampPath()) {
+		t.Fatal("expected auto-install stamp after Install")
+	}
+
+	// While plugin.json exists, never clean up.
+	if cleanupIfPluginRemovedWithExe(dataExe, "") {
+		t.Fatal("must not clean up while plugin.json exists")
+	}
+
+	// Simulate agy plugin install upgrade swap: plugin.json momentarily absent while .install-* exists.
+	if err := os.Remove(plugJSON); err != nil { t.Fatal(err) }
+	swapDir := filepath.Join(filepath.Dir(plugDir), ".install-99999")
+	if err := os.MkdirAll(swapDir, 0o755); err != nil { t.Fatal(err) }
+	if !IsPluginSwapInProgress() || cleanupIfPluginRemovedWithExe(dataExe, "") {
+		t.Fatal("must not clean up while .install-* swap is in progress")
+	}
+	_ = os.RemoveAll(swapDir)
+
+	// Also protect updater staging directories.
+	stageDir := filepath.Join(filepath.Dir(plugDir), "."+core.PluginName+".stage-123")
+	if err := os.MkdirAll(stageDir, 0o755); err != nil { t.Fatal(err) }
+	if !IsPluginSwapInProgress() || cleanupIfPluginRemovedWithExe(dataExe, "") {
+		t.Fatal("must not clean up while updater stage swap is in progress")
+	}
+	_ = os.RemoveAll(stageDir)
+
+	// Guard: standalone binary outside plugin_data/bin or explicit PLUGIN_ROOT / AUTO_INSTALL=0 must not trigger cleanup.
+	if cleanupIfPluginRemovedWithExe(filepath.Join(home, "standalone", "antigravity-hud"), "") {
+		t.Fatal("standalone exe outside plugin_data/bin must not trigger cleanup")
+	}
+	if cleanupIfPluginRemovedWithExe(dataExe, plugDir) {
+		t.Fatal("must not trigger cleanup when PLUGIN_ROOT is set")
+	}
+	t.Setenv("AGY_HUD_AUTO_INSTALL", "0")
+	if cleanupIfPluginRemovedWithExe(dataExe, "") {
+		t.Fatal("must not trigger cleanup when AGY_HUD_AUTO_INSTALL=0")
+	}
+	t.Setenv("AGY_HUD_AUTO_INSTALL", "")
+
+	// Native agy plugin uninstall completed (plugin.json gone, no swap in progress) -> auto-cleans settings, hooks, stamp, and leaves no uninstalled.marker.
+	if !cleanupIfPluginRemovedWithExe(dataExe, "") {
+		t.Fatal("expected cleanupIfPluginRemovedWithExe to clean up after native plugin removal")
+	}
+	if raw, _ := os.ReadFile(core.SettingsJSONPath()); strings.Contains(string(raw), "antigravity-hud") {
+		t.Fatalf("statusLine not removed from settings.json: %s", raw)
+	}
+	if zraw, _ := os.ReadFile(filepath.Join(home, ".zshrc")); strings.Contains(string(zraw), shellHookStartMarker) {
+		t.Fatalf("shell hook not removed from .zshrc: %s", zraw)
+	}
+	if isRegularFile(AutoInstallStampPath()) {
+		t.Fatal("auto-install stamp should be removed after cleanup")
+	}
+	if isRegularFile(UninstalledMarkerPath()) {
+		t.Fatal("uninstalled.marker must NOT be left behind so future reinstall cleanly re-activates")
+	}
+
+	// Second call while still uninstalled stays silent (true) without recreating uninstalled.marker.
+	if !cleanupIfPluginRemovedWithExe(dataExe, "") {
+		t.Fatal("subsequent render polls after cleanup must stay silent")
+	}
+	if isRegularFile(UninstalledMarkerPath()) {
+		t.Fatal("subsequent silent poll must not create uninstalled.marker")
 	}
 }

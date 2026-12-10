@@ -23,9 +23,14 @@ if "%HK%"=="1" if /i "%A2%"=="session-start" set "SS=1"
 if "%HK%"=="1" if /i "%A2%"=="sessionstart" set "SS=1"
 if defined A1 if "%A1:~0,1%"=="-" if /i not "%A1%"=="-v" if /i not "%A1%"=="--version" if /i not "%A1%"=="-h" if /i not "%A1%"=="--help" set "P=1"
 
-for %%I in ("%~dp0.") do set "D=%%~fI"
-for %%I in ("%D%\..") do set "R=%%~fI"
-set "EXE=%D%\antigravity-hud.exe"
+if defined AGY_HUD_PLUGIN_ROOT (
+  for %%I in ("%AGY_HUD_PLUGIN_ROOT%\.") do set "R=%%~fI"
+  set "D=%R%\bin"
+) else (
+  for %%I in ("%~dp0.") do set "D=%%~fI"
+  for %%I in ("%D%\..") do set "R=%%~fI"
+)
+if "%P%"=="1" cd /d "%TEMP%" >nul 2>&1
 set "F=%AGY_HUD_FORCE_REBUILD%"
 
 rem Determine installed vs developer git-checkout mode.
@@ -35,23 +40,25 @@ if "%M%"=="installed" if not "%AGY_HUD_INSTALL_MODE%"=="1" if exist "%R%\.git" s
 if "%M%"=="git" if not "%AGY_HUD_DEV_MODE%"=="1" if /i not "%R:\.gemini\config\plugins\=%"=="%R%" set "M=installed"
 if "%M%"=="git" if not "%AGY_HUD_DEV_MODE%"=="1" if defined AGY_GEMINI_CONFIG_DIR call :check_cfg_dir
 
-rem Fast-path: execute hydrated native binary directly.
-if "%M%"=="installed" if not "%F%"=="1" if exist "%EXE%" goto :exec_exe
-
 rem Detect Windows architecture (handle x64 emulation on ARM64 via PROCESSOR_ARCHITEW6432).
 set "ARCH=amd64"
 if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "ARCH=arm64"
 if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set "ARCH=arm64"
 
-rem Read version from ..\plugin.json (fallback 0.7.11).
+rem Read version from ..\plugin.json (fallback 0.7.12).
 set "V="
 if exist "%R%\plugin.json" call :read_manifest_ver
 if defined V if /i "%V:~0,1%"=="v" set "V=%V:~1%"
-if not defined V set "V=0.7.11"
+if not defined V set "V=0.7.12"
 
 if "%M%"=="git" goto :git_mode
 
-rem Resolve plugin data cache directory.
+rem Release any Windows CWD directory lock on the installed plugin root and shed legacy in-plugin .exe.
+if not defined PLUGIN_ROOT set "PLUGIN_ROOT=%R%"
+if not "%P%"=="1" call :leave_plugin_cwd
+if exist "%D%\antigravity-hud.exe" del /f /q "%D%\antigravity-hud.exe" >nul 2>&1
+
+rem Resolve plugin data bin directory (outside plugins\antigravity-hud so agy plugin install can rename it freely).
 set "DD=%AGY_HUD_DATA_DIR%"
 if not defined DD set "DD=%PLUGIN_DATA%"
 if not defined DD if defined AGY_GEMINI_CONFIG_DIR set "DD=%AGY_GEMINI_CONFIG_DIR%\plugin_data\antigravity-hud"
@@ -63,31 +70,37 @@ if not exist "%CDIR%" mkdir "%CDIR%" >nul 2>&1
 if not exist "%CDIR%" goto :fail_cache
 
 set "CB=%CDIR%\antigravity-hud-v%V%-windows-%ARCH%.exe"
+set "LIVE=%CDIR%\antigravity-hud.exe"
 set "PB=%CDIR%\.prev-antigravity-hud.exe"
 set "LKD=%CDIR%\.bootstrap-v%V%-windows-%ARCH%.lock"
 
-rem Reuse verified cached binary if present.
+rem Fast-path: execute hydrated native binary directly from plugin_data\bin.
 if not "%F%"=="1" if exist "%CB%" (
-  "%CB%" --version >nul 2>&1
-  if not errorlevel 1 goto :reuse_cb
-  del /f /q "%CB%" >nul 2>&1
+  if not exist "%LIVE%" call :sync_live "%CB%"
+  goto :exec_cb
 )
 
 rem Cold passive invocations never block statusLine / hook / MCP startup.
 if "%P%"=="1" if not "%BG%"=="1" goto :cold_passive
 goto :hydrate_fg
 
-:reuse_cb
-set "HB=%CB%"
-goto :swap_bin
-
 :cold_passive
+if exist "%LIVE%" goto :cold_use_live
 if exist "%PB%" goto :cold_use_prev
 if "%SS%"=="1" goto :hydrate_fg
 call :detach_hydrate
 if "%MCP%"=="1" goto :ps_mcp
 if "%HK%"=="1" echo {}
 exit /b 0
+
+:cold_use_live
+call :detach_hydrate
+if "%MCP%"=="1" (
+  "%LIVE%" help 2>nul | findstr /i "mcp" >nul 2>&1
+  if errorlevel 1 goto :ps_mcp
+)
+"%LIVE%" %*
+exit /b %errorlevel%
 
 :cold_use_prev
 call :detach_hydrate
@@ -104,11 +117,9 @@ call :acquire_lock
 if errorlevel 1 goto :fail_lock
 
 rem Re-check after lock acquisition in case another process hydrated.
-if not "%F%"=="1" if exist "%EXE%" goto :post_lock_exe
 if not "%F%"=="1" if exist "%CB%" (
-  "%CB%" --version >nul 2>&1
-  if not errorlevel 1 goto :reuse_cb
-  del /f /q "%CB%" >nul 2>&1
+  if not exist "%LIVE%" call :sync_live "%CB%"
+  goto :post_lock_cb
 )
 
 set "WD=%CDIR%\.w.%RANDOM%.%RANDOM%"
@@ -126,53 +137,74 @@ if not defined HB if not defined AGY_HUD_RELEASE_BASE_URL call :try_latest_relea
 if not defined HB goto :fail_hydrate
 
 :swap_bin
-set "TARGET="
-set "TS=%D%\.antigravity-hud.tmp.%RANDOM%.exe"
-copy /y "%HB%" "%TS%" >nul 2>&1
-if errorlevel 1 goto :swap_cleanup_ts
-"%TS%" --version >nul 2>&1
-if errorlevel 1 goto :swap_cleanup_ts
-move /y "%TS%" "%EXE%" >nul 2>&1
-if errorlevel 1 goto :swap_cleanup_ts
-set "TARGET=%EXE%"
-del /f /q "%CB%" "%PB%" "%CDIR%\antigravity-hud-v*-windows-%ARCH%.exe" "%CDIR%\.prev-antigravity-hud*" >nul 2>&1
+call :copy_to_cb
+if not exist "%CB%" (
+  call :cleanup_work
+  call :release_lock
+  goto :fail_install
+)
+call :sync_live "%CB%"
+for %%F in ("%CDIR%\antigravity-hud-v*-windows-%ARCH%.exe") do (
+  if /i not "%%~fF"=="%CB%" del /f /q "%%~fF" >nul 2>&1
+)
+for %%F in ("%CDIR%\.hydrate-*.cmd") do (
+  if /i not "%%~fF"=="%~f0" del /f /q "%%~fF" >nul 2>&1
+)
+del /f /q "%PB%" "%CDIR%\.prev-antigravity-hud*" >nul 2>&1
+if exist "%D%\antigravity-hud.exe" del /f /q "%D%\antigravity-hud.exe" >nul 2>&1
 if exist "%R%\plugin.json" call :prune_bloat
-goto :swap_finish
-
-:swap_cleanup_ts
-if exist "%TS%" del /f /q "%TS%" >nul 2>&1
-if /i not "%HB%"=="%CB%" call :copy_to_cb
-if exist "%CB%" set "TARGET=%CB%"
-if defined TARGET if not defined PLUGIN_ROOT set "PLUGIN_ROOT=%R%"
-if defined TARGET del /f /q "%PB%" "%CDIR%\.prev-antigravity-hud*" >nul 2>&1
-
-:swap_finish
 call :cleanup_work
 call :release_lock
-if not defined TARGET goto :fail_install
 
 rem Auto-wire settings.json, shell hooks, and PATH shim silently after hydration.
 if not defined PLUGIN_ROOT set "PLUGIN_ROOT=%R%"
 set "_SKIP_POST=0"
 if /i "%A1%"=="install" if /i "%A2%"=="--auto-silent" set "_SKIP_POST=1"
-if "%_SKIP_POST%"=="0" "%TARGET%" install --auto-silent <nul >nul 2>&1
+if "%_SKIP_POST%"=="0" "%CB%" install --auto-silent <nul >nul 2>&1
+goto :exec_cb
 
-if "%BG%"=="1" exit /b 0
-"%TARGET%" %*
-exit /b %errorlevel%
-
-:post_lock_exe
+:post_lock_cb
 call :release_lock
-del /f /q "%CB%" "%PB%" "%CDIR%\.prev-antigravity-hud*" >nul 2>&1
-:exec_exe
+del /f /q "%PB%" "%CDIR%\.prev-antigravity-hud*" >nul 2>&1
+:exec_cb
 if "%BG%"=="1" exit /b 0
-"%EXE%" %*
+"%CB%" %*
 exit /b %errorlevel%
 
 :copy_to_cb
 set "TB=%CDIR%\.hud.tmp.%RANDOM%.exe"
-copy /y "%HB%" "%TB%" >nul 2>&1 && move /y "%TB%" "%CB%" >nul 2>&1
+copy /y "%HB%" "%TB%" >nul 2>&1
+if errorlevel 1 goto :copy_to_cb_clean
+"%TB%" --version >nul 2>&1
+if errorlevel 1 goto :copy_to_cb_clean
+move /y "%TB%" "%CB%" >nul 2>&1
+:copy_to_cb_clean
 if exist "%TB%" del /f /q "%TB%" >nul 2>&1
+exit /b 0
+
+:sync_live
+set "_SRC=%~1"
+set "_TL=%CDIR%\.live.tmp.%RANDOM%.exe"
+copy /y "%_SRC%" "%_TL%" >nul 2>&1 || exit /b 0
+move /y "%_TL%" "%LIVE%" >nul 2>&1
+if errorlevel 1 (
+  move /y "%LIVE%" "%CDIR%\.antigravity-hud.old.%RANDOM%.exe" >nul 2>&1
+  move /y "%_TL%" "%LIVE%" >nul 2>&1
+)
+if exist "%_TL%" del /f /q "%_TL%" >nul 2>&1
+del /f /q "%CDIR%\.antigravity-hud.old.*.exe" >nul 2>&1
+exit /b 0
+
+:leave_plugin_cwd
+if /i "%CD%"=="%R%" goto :do_leave_cwd
+call set "_CD2=%%CD:%R%\=%%"
+if /i not "%_CD2%"=="%CD%" goto :do_leave_cwd
+exit /b 0
+:do_leave_cwd
+if defined USERPROFILE (
+  cd /d "%USERPROFILE%" >nul 2>&1 && exit /b 0
+)
+cd /d "%TEMP%" >nul 2>&1
 exit /b 0
 
 :git_mode
@@ -221,11 +253,15 @@ exit /b 0
 :detach_hydrate
 if exist "%LKD%" call :evict_stale_lock
 if exist "%LKD%" exit /b 0
+set "_HYD=%CDIR%\.hydrate-v%V%.cmd"
+copy /y "%~f0" "%_HYD%" >nul 2>&1 || set "_HYD=%~f0"
 set "AGY_HUD_BG_HYDRATE=1"
-set "AGY_HUD_SELF=%~f0"
-powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Start-Process -WindowStyle Hidden -FilePath $env:ComSpec -ArgumentList '/d','/c',('cd . && '+[char]34+$env:AGY_HUD_SELF+[char]34)" >nul 2>&1
-if errorlevel 1 start "" /b "%ComSpec%" /d /c "cd . && "%~f0"" <nul >nul 2>&1
+set "AGY_HUD_PLUGIN_ROOT=%R%"
+set "AGY_HUD_SELF=%_HYD%"
+powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Start-Process -WindowStyle Hidden -WorkingDirectory $env:TEMP -FilePath $env:ComSpec -ArgumentList '/d','/c',('cd . && '+[char]34+$env:AGY_HUD_SELF+[char]34)" >nul 2>&1
+if errorlevel 1 start "" /b /d "%TEMP%" "%ComSpec%" /d /c "cd . && "%_HYD%"" <nul >nul 2>&1
 set "AGY_HUD_SELF="
+set "AGY_HUD_PLUGIN_ROOT="
 set "AGY_HUD_BG_HYDRATE="
 exit /b 0
 

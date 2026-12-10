@@ -20,7 +20,7 @@ EXT=""; [ "$OS" = windows ] && { EXT=".exe"; case "${PROCESSOR_ARCHITEW6432:-${P
 BN="antigravity-hud$EXT"; WE="$D/antigravity-hud.exe"
 winp() { if [ "$OS" = windows ] && command -v cygpath >/dev/null 2>&1; then cygpath -w "$1" 2>/dev/null || printf '%s' "$1"; else printf '%s' "$1"; fi; }
 V=""; if [ -f "$R/plugin.json" ]; then while IFS= read -r l || [ -n "$l" ]; do case "$l" in *'"version"'*) t="${l#*\"version\"*:}"; t="${t#*\"}"; V="${t%%\"*}"; break ;; esac; done <"$R/plugin.json"; fi
-V="${V#v}"; case "$V" in ""|*[!0-9A-Za-z.+-]*) V="0.7.11" ;; esac
+V="${V#v}"; case "$V" in ""|*[!0-9A-Za-z.+-]*) V="0.7.12" ;; esac
 M=installed; F="${AGY_HUD_FORCE_REBUILD:-}"
 if [ "${AGY_HUD_DEV_MODE:-}" = 1 ]; then M=git
 elif [ "${AGY_HUD_INSTALL_MODE:-}" != 1 ] && [ -e "$R/.git" ]; then
@@ -111,15 +111,36 @@ if [ "$M" = git ]; then
   bld "$WD/b$EXT" "$WD/e" || fail "go build: $(head -n 3 "$WD/e" 2>/dev/null | tr '\n' ' ')"
   mv -f "$WD/b$EXT" "$CB" 2>/dev/null || fail "install"; [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}
 fi
-[ "$OS" = windows ] && [ "$F" != 1 ] && [ -x "$WE" ] && { [ "$BG" = 1 ] && bye 0; run "$WE" ${1+"$@"}; }
+if [ "$OS" = windows ]; then [ "$P" -eq 1 ] && cd "${TMPDIR:-/tmp}" 2>/dev/null || true; rm -f "$WE" 2>/dev/null || true; fi
 DD="${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-${AGY_GEMINI_CONFIG_DIR:+$AGY_GEMINI_CONFIG_DIR/plugin_data/antigravity-hud}}}"
 CD="${DD:-${HOME:-/tmp}/.gemini/config/plugin_data/antigravity-hud}/bin"
 mkdir -p "$CD" 2>/dev/null || { CD="${TMPDIR:-/tmp}/antigravity-hud-bin"; mkdir -p "$CD" 2>/dev/null || fail "cache dir"; }
-CD="$(cd "$CD" 2>/dev/null && pwd -P)" || fail "cache dir"; CB="$CD/antigravity-hud-v$V-$OS-$ARCH$EXT"; PB="$CD/.prev-antigravity-hud$EXT"; LKD="$CD/.bootstrap-v$V-$OS-$ARCH.lock"
+CD="$(cd "$CD" 2>/dev/null && pwd -P)" || fail "cache dir"; CB="$CD/antigravity-hud-v$V-$OS-$ARCH$EXT"; LIVE="$CD/antigravity-hud.exe"; PB="$CD/.prev-antigravity-hud$EXT"; LKD="$CD/.bootstrap-v$V-$OS-$ARCH.lock"
 post_ok() { [ "${2:-}" = install ] && [ "${3:-}" = --auto-silent ] && return 0; "$1" install --auto-silent </dev/null >/dev/null 2>&1 || true; }
+sync_win_live() {
+  TL="$CD/.live.tmp.$$.exe"
+  if cp "$1" "$TL" 2>/dev/null && chmod 755 "$TL" 2>/dev/null; then
+    if ! mv -f "$TL" "$LIVE" 2>/dev/null; then
+      mv -f "$LIVE" "$CD/.antigravity-hud.old.$$.exe" 2>/dev/null || true
+      mv -f "$TL" "$LIVE" 2>/dev/null || rm -f "$TL" 2>/dev/null
+    fi
+    rm -f "$CD"/.antigravity-hud.old.*.exe 2>/dev/null || true
+  else
+    rm -f "$TL" 2>/dev/null
+  fi
+}
 swap() {
-  src="$1"; shift; dst="$S"; [ "$OS" = windows ] && dst="$WE"
-  if [ -w "$D" ] && { [ "$OS" = windows ] || is_l "$S"; }; then
+  src="$1"; shift
+  if [ "$OS" = windows ]; then
+    if [ "$src" != "$CB" ]; then TB="$CD/.hud.tmp.$$.exe"; TF="$TB"; cp "$src" "$TB" 2>/dev/null && chmod 755 "$TB" 2>/dev/null && "$TB" --version >/dev/null 2>&1 && mv -f "$TB" "$CB" 2>/dev/null || fail "cache"; TF=""; fi
+    sync_win_live "$CB"
+    for f in "$CD"/antigravity-hud-v*-windows-"$ARCH"*; do [ "$f" = "$CB" ] || rm -f "$f" 2>/dev/null; done
+    rm -f "$WE" "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null
+    [ -f "$R/plugin.json" ] && rm -rf "$R/.git" "$R/.github" "$R/.gitignore" "$R/cmd" "$R/internal" "$R/docs" "$R/AGENTS.md" "$R/ARCHITECTURE.md" "$R/README.md" "$R/go.mod" "$R/go.sum" 2>/dev/null
+    cln; export PLUGIN_ROOT="${PLUGIN_ROOT:-$R}"; post_ok "$CB" "${1:-}" "${2:-}"; [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}
+  fi
+  dst="$S"
+  if [ -w "$D" ] && is_l "$S"; then
     TS="$D/.antigravity-hud.tmp.$$$EXT"; TF="$TS"
     if cp "$src" "$TS" 2>/dev/null && chmod 755 "$TS" 2>/dev/null && "$TS" --version >/dev/null 2>&1 && mv -f "$TS" "$dst" 2>/dev/null; then
       TF=""; rm -f "$CB" "$PB" "$CD"/antigravity-hud-v*-"$OS"-"$ARCH"* "$CD"/.prev-antigravity-hud* 2>/dev/null
@@ -127,13 +148,17 @@ swap() {
       cln; post_ok "$dst" "${1:-}" "${2:-}"; wake_agy; [ "$BG" = 1 ] && bye 0; run "$dst" ${1+"$@"}
     fi
     rm -f "$TS" 2>/dev/null; TF=""
-  elif [ "$OS" != windows ] && [ -x "$S" ] && ! is_l "$S"; then rm -f "$CB" "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null; wake_agy; [ "$BG" = 1 ] && bye 0; run "$S" ${1+"$@"}; fi
+  elif [ -x "$S" ] && ! is_l "$S"; then rm -f "$CB" "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null; wake_agy; [ "$BG" = 1 ] && bye 0; run "$S" ${1+"$@"}; fi
   if [ "$src" != "$CB" ]; then TB="$CD/.hud.tmp.$$$EXT"; TF="$TB"; cp "$src" "$TB" 2>/dev/null && chmod 755 "$TB" 2>/dev/null && mv -f "$TB" "$CB" 2>/dev/null || fail "cache"; TF=""; fi
   rm -f "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null; cln; export PLUGIN_ROOT="${PLUGIN_ROOT:-$R}"; post_ok "$CB" "${1:-}" "${2:-}"; wake_agy; [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}
 }
-[ "$F" != 1 ] && [ -x "$CB" ] && { if [ -w "$D" ] && { [ "$OS" = windows ] || is_l "$S"; }; then "$CB" --version >/dev/null 2>&1 && swap "$CB" ${1+"$@"} || rm -f "$CB" 2>/dev/null; else [ "$BG" = 1 ] && bye 0; export PLUGIN_ROOT="${PLUGIN_ROOT:-$R}"; run "$CB" ${1+"$@"}; fi; }
+if [ "$OS" = windows ]; then
+  [ "$F" != 1 ] && [ -x "$CB" ] && { [ -x "$LIVE" ] || sync_win_live "$CB"; export PLUGIN_ROOT="${PLUGIN_ROOT:-$R}"; [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}; }
+else
+  [ "$F" != 1 ] && [ -x "$CB" ] && { if [ -w "$D" ] && is_l "$S"; then "$CB" --version >/dev/null 2>&1 && swap "$CB" ${1+"$@"} || rm -f "$CB" 2>/dev/null; else [ "$BG" = 1 ] && bye 0; export PLUGIN_ROOT="${PLUGIN_ROOT:-$R}"; run "$CB" ${1+"$@"}; fi; }
+fi
 if [ "$P" -eq 1 ] && [ "$BG" != 1 ]; then
-  PREV=""; if [ -x "$PB" ]; then PREV="$PB"; else for c in "$CD"/antigravity-hud-v*-"$OS"-"$ARCH"*; do [ -x "$c" ] && { PREV="$c"; break; }; done; fi
+  PREV=""; if [ "$OS" = windows ] && [ -x "$LIVE" ]; then PREV="$LIVE"; elif [ -x "$PB" ]; then PREV="$PB"; else for c in "$CD"/antigravity-hud-v*-"$OS"-"$ARCH"*; do [ -x "$c" ] && { PREV="$c"; break; }; done; fi
   if [ -n "$PREV" ]; then
     WP=""; [ "$MCP" -eq 1 ] && WP="$(find_agy_pid || true)"
     if [ "$MCP" -eq 0 ] || "$PREV" help 2>/dev/null | grep -q mcp; then
@@ -154,7 +179,7 @@ if [ "$P" -eq 1 ] && [ "$BG" != 1 ]; then
 fi
 if [ -z "${AGY_HUD_WAKE_PID:-}" ]; then case "${1:-}" in [Mm][Cc][Pp]) AGY_HUD_WAKE_PID="$(find_agy_pid || true)" ;; esac; fi
 lock "$LKD"
-if [ "$OS" = windows ]; then [ "$F" != 1 ] && [ -x "$WE" ] && { rm -f "$CB" "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null; [ "$BG" = 1 ] && bye 0; run "$WE" ${1+"$@"}; }
+if [ "$OS" = windows ]; then [ "$F" != 1 ] && [ -x "$CB" ] && { [ -x "$LIVE" ] || sync_win_live "$CB"; rm -f "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null; cln; export PLUGIN_ROOT="${PLUGIN_ROOT:-$R}"; [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}; }
 else [ -x "$S" ] && ! is_l "$S" && { rm -f "$CB" "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null; [ "$BG" = 1 ] && bye 0; run "$S" ${1+"$@"}; }; fi
 [ "$F" != 1 ] && [ -x "$CB" ] && { "$CB" --version >/dev/null 2>&1 && swap "$CB" ${1+"$@"} || rm -f "$CB" 2>/dev/null; }
 WD="$CD/.w.$$"; mkdir -p "$WD" 2>/dev/null || fail "work dir"
