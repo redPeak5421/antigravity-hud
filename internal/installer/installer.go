@@ -23,7 +23,7 @@ const (
 	zshHookBlock  = shellHookStartMarker + "\nif (( $+functions[agy] )) && [[ \"${functions[agy]}\" != *\"_hud_bin\"* ]]; then\n  typeset -g _AGY_HUD_ORIG_FN=\"${functions[agy]}\"\nfi\nunalias agy 2>/dev/null || true\nagy() {\n  local _run_orig='command agy \"$@\"'\n  [[ -n \"${_AGY_HUD_ORIG_FN:-}\" ]] && _run_orig=\"${_AGY_HUD_ORIG_FN}\"\n  if [[ -n \"${AGY_HUD_NO_WRAP:-}\" || -n \"${AGY_HUD_PTY_ACTIVE:-}\" || -n \"${AGY_HUD_DOCK_ACTIVE:-}\" || ! -t 0 || ! -t 1 ]]; then\n    eval \"$_run_orig\"\n    return $?\n  fi\n  local arg\n  for arg in \"$@\"; do\n    case \"$arg\" in\n      -p|--print|--print=*|-p=*|-h|--help|-v|--version)\n        eval \"$_run_orig\"\n        return $?\n        ;;\n    esac\n  done\n  case \"${1:-}\" in\n    plugin|plugins|conversations|usage|acp|auth|login|logout|doctor|version|help)\n      eval \"$_run_orig\"\n      return $?\n      ;;\n  esac\n  local _hud_cfg=\"${AGY_GEMINI_CONFIG_DIR:-$HOME/.gemini/config}\"\n  local _hud_data=\"${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-$_hud_cfg/plugin_data/antigravity-hud}}\"\n  local _hud_bin=\"$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud\"\n  if [[ ! -e \"$_hud_data/state/uninstalled.marker\" && -x \"$_hud_bin\" ]]; then\n    if [[ -n \"${_AGY_HUD_ORIG_FN:-}\" && \"${_AGY_HUD_ORIG_FN}\" == *\"command agy\"* ]]; then\n      _agy_hud_exec() { \"$_hud_bin\" wrap \"$@\"; }\n      eval \"${_AGY_HUD_ORIG_FN//command agy/_agy_hud_exec}\"\n    else\n      \"$_hud_bin\" wrap \"$@\"\n    fi\n  else\n    eval \"$_run_orig\"\n  fi\n}\n" + shellHookEndMarker
 	bashHookBlock = shellHookStartMarker + "\nunalias agy 2>/dev/null || true\nagy() {\n  if [ -n \"${AGY_HUD_NO_WRAP:-}\" ] || [ -n \"${AGY_HUD_PTY_ACTIVE:-}\" ] || [ -n \"${AGY_HUD_DOCK_ACTIVE:-}\" ] || [ ! -t 0 ] || [ ! -t 1 ]; then\n    command agy \"$@\"\n    return $?\n  fi\n  local arg\n  for arg in \"$@\"; do\n    case \"$arg\" in\n      -p|--print|--print=*|-p=*|-h|--help|-v|--version)\n        command agy \"$@\"\n        return $?\n        ;;\n    esac\n  done\n  case \"${1:-}\" in\n    plugin|plugins|conversations|usage|acp|auth|login|logout|doctor|version|help)\n      command agy \"$@\"\n      return $?\n      ;;\n  esac\n  local _hud_cfg=\"${AGY_GEMINI_CONFIG_DIR:-$HOME/.gemini/config}\"\n  local _hud_data=\"${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-$_hud_cfg/plugin_data/antigravity-hud}}\"\n  local _hud_bin=\"$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud\"\n  [ -x \"${_hud_bin}.exe\" ] && _hud_bin=\"${_hud_bin}.exe\"\n  if [ ! -e \"$_hud_data/state/uninstalled.marker\" ] && [ -x \"$_hud_bin\" ]; then\n    \"$_hud_bin\" wrap \"$@\"\n  else\n    command agy \"$@\"\n  fi\n}\n" + shellHookEndMarker
 	fishHookBlock = shellHookStartMarker + "\nfunction agy --wraps=agy --description \"Antigravity CLI with HUD PTY wrapper\"\n  if test -n \"$AGY_HUD_NO_WRAP\"; or test -n \"$AGY_HUD_PTY_ACTIVE\"; or test -n \"$AGY_HUD_DOCK_ACTIVE\"; or not isatty stdin; or not isatty stdout\n    command agy $argv\n    return $status\n  end\n  for arg in $argv\n    switch $arg\n      case -- -p --print '--print=*' '-p=*' -h --help -v --version\n        command agy $argv\n        return $status\n    end\n  end\n  if test (count $argv) -gt 0\n    switch $argv[1]\n      case plugin plugins conversations usage acp auth login logout doctor version help\n        command agy $argv\n        return $status\n    end\n  end\n  set -l _hud_cfg \"$HOME/.gemini/config\"\n  if test -n \"$AGY_GEMINI_CONFIG_DIR\"\n    set _hud_cfg \"$AGY_GEMINI_CONFIG_DIR\"\n  end\n  set -l _hud_data \"$_hud_cfg/plugin_data/antigravity-hud\"\n  if test -n \"$AGY_HUD_DATA_DIR\"\n    set _hud_data \"$AGY_HUD_DATA_DIR\"\n  else if test -n \"$PLUGIN_DATA\"\n    set _hud_data \"$PLUGIN_DATA\"\n  end\n  set -l _hud_bin \"$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud\"\n  if not test -e \"$_hud_data/state/uninstalled.marker\"; and test -x \"$_hud_bin\"\n    \"$_hud_bin\" wrap $argv\n  else\n    command agy $argv\n  end\nend\n" + shellHookEndMarker
-	psHookBlock   = shellHookStartMarker + "\nfunction agy {\n  $orig = Get-Command agy -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1\n  if ($env:AGY_HUD_NO_WRAP -or $env:AGY_HUD_PTY_ACTIVE -or $env:AGY_HUD_DOCK_ACTIVE -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {\n    if ($orig) { & $orig.Source @args }; return\n  }\n  foreach ($arg in $args) {\n    if ($arg -in @('-p','--print','-h','--help','-v','--version') -or $arg -like '--print=*' -or $arg -like '-p=*') {\n      if ($orig) { & $orig.Source @args }; return\n    }\n  }\n  if ($args.Count -gt 0 -and $args[0] -in @('plugin','plugins','conversations','usage','acp','auth','login','logout','doctor','version','help')) {\n    if ($orig) { & $orig.Source @args }; return\n  }\n  $cfg = if ($env:AGY_GEMINI_CONFIG_DIR) { $env:AGY_GEMINI_CONFIG_DIR } else { Join-Path $HOME '.gemini\\config' }\n  $data = if ($env:AGY_HUD_DATA_DIR) { $env:AGY_HUD_DATA_DIR } elseif ($env:PLUGIN_DATA) { $env:PLUGIN_DATA } else { Join-Path $cfg 'plugin_data\\antigravity-hud' }\n  $hudBin = Join-Path $cfg 'plugins\\antigravity-hud\\bin\\antigravity-hud.exe'\n  $marker = Join-Path $data 'state\\uninstalled.marker'\n  if (-not (Test-Path -LiteralPath $marker) -and (Test-Path -LiteralPath $hudBin)) {\n    & $hudBin wrap @args\n  } elseif ($orig) {\n    & $orig.Source @args\n  }\n}\n" + shellHookEndMarker
+	psHookBlock   = shellHookStartMarker + "\nfunction agy {\n  $orig = Get-Command agy -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1\n  if ($env:AGY_HUD_NO_WRAP -or $env:AGY_HUD_PTY_ACTIVE -or $env:AGY_HUD_DOCK_ACTIVE -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {\n    if ($orig) { & $orig.Source @args }; return\n  }\n  foreach ($arg in $args) {\n    if ($arg -in @('-p','--print','-h','--help','-v','--version') -or $arg -like '--print=*' -or $arg -like '-p=*') {\n      if ($orig) { & $orig.Source @args }; return\n    }\n  }\n  if ($args.Count -gt 0 -and $args[0] -in @('plugin','plugins','conversations','usage','acp','auth','login','logout','doctor','version','help')) {\n    if ($orig) { & $orig.Source @args }; return\n  }\n  $cfg = if ($env:AGY_GEMINI_CONFIG_DIR) { $env:AGY_GEMINI_CONFIG_DIR } else { Join-Path $HOME '.gemini\\config' }\n  $data = if ($env:AGY_HUD_DATA_DIR) { $env:AGY_HUD_DATA_DIR } elseif ($env:PLUGIN_DATA) { $env:PLUGIN_DATA } else { Join-Path $cfg 'plugin_data\\antigravity-hud' }\n  $hudBin = Join-Path $cfg 'plugins\\antigravity-hud\\bin\\antigravity-hud.exe'\n  if (-not (Test-Path -LiteralPath $hudBin)) { $hudBin = Join-Path $cfg 'plugins\\antigravity-hud\\bin\\antigravity-hud.cmd' }\n  $marker = Join-Path $data 'state\\uninstalled.marker'\n  if (-not (Test-Path -LiteralPath $marker) -and (Test-Path -LiteralPath $hudBin)) {\n    & $hudBin wrap @args\n  } elseif ($orig) {\n    & $orig.Source @args\n  }\n}\n" + shellHookEndMarker
 )
 
 type InstallOptions struct { BinPath string `json:"bin_path,omitempty"`; Padding int `json:"padding,omitempty"`; StackWithDefault bool `json:"stack_with_default,omitempty"`; Preset core.Preset `json:"preset,omitempty"`; Theme string `json:"theme,omitempty"`; SetupLinks bool `json:"setup_links,omitempty"`; ShellHook *bool `json:"shell_hook,omitempty"` }
@@ -65,7 +65,14 @@ func pathWithinDir(target, dir string) bool { if strings.TrimSpace(target) == ""
 func isDirWritable(d string) bool           { f, e := os.CreateTemp(d, ".agy-w-*"); if e != nil { return false }; n := f.Name(); _ = f.Close(); _ = os.Remove(n); return true }
 func isHudSymlinkTarget(t string) bool      { return strings.Contains(strings.ToLower(t), core.PluginName) }
 func cmdShimPath(dir string) string         { return filepath.Join(dir, core.PluginName+".cmd") }
-func formatCmdShim(tgt string) string       { return "@echo off\r\n" + cmdShimMarker + "\r\n\"" + strings.ReplaceAll(tgt, "%", "%%") + "\" %*\r\nexit /b %errorlevel%\r\n" }
+func formatCmdShim(tgt string) string {
+	esc := strings.ReplaceAll(tgt, "%", "%%")
+	if len(tgt) >= 4 && strings.EqualFold(tgt[len(tgt)-4:], ".exe") {
+		escCmd := strings.ReplaceAll(tgt[:len(tgt)-4]+".cmd", "%", "%%")
+		return "@echo off\r\n" + cmdShimMarker + "\r\nif exist \"" + esc + "\" (\r\n  \"" + esc + "\" %*\r\n  exit /b %errorlevel%\r\n)\r\ncall \"" + escCmd + "\" %*\r\nexit /b %errorlevel%\r\n"
+	}
+	return "@echo off\r\n" + cmdShimMarker + "\r\n\"" + esc + "\" %*\r\nexit /b %errorlevel%\r\n"
+}
 func isHudCmdShim(p string) bool            { i, e := os.Lstat(p); if e != nil || !i.Mode().IsRegular() || i.Size() > 4096 { return false }; raw, re := os.ReadFile(p); return re == nil && bytes.Contains(raw, []byte(cmdShimMarker)) }
 func samePath(a, b string, isWin bool) bool { if isWin { return strings.EqualFold(a, b) }; return a == b }
 func pathMapKey(p string, isWin bool) string { if isWin { return strings.ToLower(p) }; return p }
@@ -107,7 +114,7 @@ func managePathLink(binPath string, remove bool, goos string) (string, bool, err
 }
 func removeLegacyOSLinkHandlers() { d := filepath.Join(core.DataDir(), "integrations"); _ = os.RemoveAll(filepath.Join(d, "AntigravityHUDHandler.app")); _ = os.Remove(filepath.Join(d, "antigravity-hud-handler.desktop")) }
 func autoInstallKey() string { return core.Version + "\x00" + core.PluginInstallDir() + "\x00" + core.SettingsJSONPath() + "\x00" + core.SessionStateDir() + "\x00" + core.HomeDir() + "\x00" + os.Getenv("ZDOTDIR") + "\x00" + os.Getenv("SHELL") + "\x00" + os.Getenv("XDG_CONFIG_HOME") + "\x00" + os.Getenv("AGY_HUD_BIN_LINK_DIR") + "\x00" + os.Getenv("AGY_HUD_SKIP_SHELL_RC") + "\x00" + os.Getenv("PATH") }
-func writeAutoInstallStamp(binPath, linkPath string) { sp, stampP := core.SettingsJSONPath(), AutoInstallStampPath(); var stM int64; if si, e := os.Stat(sp); e == nil { stM = si.ModTime().UnixNano() }; raw := "v4\n" + core.Version + "\n" + binPath + "\n" + strconv.FormatInt(stM, 10) + "\n" + linkPath + "\n" + os.Getenv("AGY_HUD_SKIP_SHELL_RC") + "\n" + os.Getenv("AGY_HUD_BIN_LINK_DIR") + "\n"; if core.WriteBytesAtomic(stampP, []byte(raw), 0o600) == nil { if mi, e := os.Stat(stampP); e == nil { autoInstallCache.Store(&autoInstallMemo{key: autoInstallKey(), stampMtime: mi.ModTime().UnixNano(), settingsMtime: stM}) } } }
+func writeAutoInstallStamp(binPath, linkPath string) { sp, stampP := core.SettingsJSONPath(), AutoInstallStampPath(); var stM int64; if si, e := os.Stat(sp); e == nil { stM = si.ModTime().UnixNano() }; raw := "v5\n" + core.Version + "\n" + binPath + "\n" + strconv.FormatInt(stM, 10) + "\n" + linkPath + "\n" + os.Getenv("AGY_HUD_SKIP_SHELL_RC") + "\n" + os.Getenv("AGY_HUD_BIN_LINK_DIR") + "\n"; if core.WriteBytesAtomic(stampP, []byte(raw), 0o600) == nil { if mi, e := os.Stat(stampP); e == nil { autoInstallCache.Store(&autoInstallMemo{key: autoInstallKey(), stampMtime: mi.ModTime().UnixNano(), settingsMtime: stM}) } } }
 func EnsureInstalled() (bool, error) {
 	if v := strings.TrimSpace(os.Getenv("AGY_HUD_AUTO_INSTALL")); v == "0" || strings.EqualFold(v, "false") { return false, nil }
 	sp, stampP, key := core.SettingsJSONPath(), AutoInstallStampPath(), autoInstallKey(); var stM int64; if si, e := os.Stat(sp); e == nil { stM = si.ModTime().UnixNano() }
@@ -121,7 +128,7 @@ func EnsureInstalled() (bool, error) {
 		if raw, re := os.ReadFile(stampP); re == nil {
 			if ls := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n"); len(ls) > 0 {
 				prevSchema = ls[0]
-				if len(ls) == 7 && ls[0] == "v4" && ls[1] == core.Version && samePath(ls[2], binPath, runtime.GOOS == "windows") && ls[5] == skipRC && ls[6] == linkEnv && (ls[4] == "" || func() bool { _, le := os.Lstat(ls[4]); return le == nil }()) {
+				if len(ls) == 7 && ls[0] == "v5" && ls[1] == core.Version && samePath(ls[2], binPath, runtime.GOOS == "windows") && ls[5] == skipRC && ls[6] == linkEnv && (ls[4] == "" || func() bool { _, le := os.Lstat(ls[4]); return le == nil }()) {
 					stampMatch, stampLink = true, ls[4]; if stM != 0 && ls[3] == strconv.FormatInt(stM, 10) { autoInstallCache.Store(&autoInstallMemo{key: key, stampMtime: stampMtime, settingsMtime: stM}); return false, nil }
 				}
 			}
@@ -137,10 +144,10 @@ func EnsureInstalled() (bool, error) {
 	}
 	if cfgP := core.PrimaryUserConfigPath(); func() bool { _, se := os.Stat(cfgP); return errors.Is(se, os.ErrNotExist) }() {
 		if err := core.WriteJSONAtomic(cfgP, core.DefaultConfig()); err != nil { return false, err }; changed = true
-	} else if prevSchema != "v3" && prevSchema != "v4" {
+	} else if prevSchema != "v3" && prevSchema != "v4" && prevSchema != "v5" {
 		if cm, ex, re := readJSONMapPreserveNumbers(cfgP); re == nil && ex { mChg := false; for _, k := range []string{"osc8Links", "osc8Actions"} { if v, ok := cm[k].(bool); ok && v { cm[k], mChg = false, true } }; if mChg && core.WriteJSONAtomic(cfgP, cm) == nil { changed = true } }
 	}
-	if prevSchema != "v3" && prevSchema != "v4" { removeLegacyOSLinkHandlers(); resetStuckZenSessionStates() }
+	if prevSchema != "v3" && prevSchema != "v4" && prevSchema != "v5" { removeLegacyOSLinkHandlers(); resetStuckZenSessionStates() }
 	lp, lchg, _ := ManagePathSymlink(binPath, false); if lchg { changed = true }
 	if skipRC != "1" { if _, hchg, _ := manageAllShellHooks(false, runtime.GOOS); hchg { changed = true } }
 	writeAutoInstallStamp(binPath, lp); return changed, nil
@@ -153,10 +160,27 @@ func isExecutableFile(p string) bool { i, e := os.Stat(p); return p != "" && e =
 func isBootstrapLauncher(p string) bool { if p == "" { return false }; f, e := os.Open(p); if e != nil { return false }; defer f.Close(); var b [160]byte; n, _ := f.Read(b[:]); if n >= 2 && b[0] == '#' && b[1] == '!' { return true }; lo := strings.ToLower(p); return (strings.HasSuffix(lo, ".cmd") || strings.HasSuffix(lo, ".bat")) && (bytes.Contains(b[:n], []byte("Antigravity HUD")) || bytes.Contains(bytes.ToLower(b[:n]), []byte("@echo off"))) }
 func isAntigravityHudCommand(cmd string) bool { return strings.Contains(strings.ToLower(strings.TrimSpace(cmd)), "antigravity-hud") }
 func shellSingleQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+func windowsLauncherBase(binPath string) string {
+	b := strings.TrimSpace(binPath)
+	if len(b) >= 4 && strings.EqualFold(b[len(b)-4:], ".exe") {
+		stem := b[:len(b)-4]
+		norm := strings.ToLower(strings.ReplaceAll(stem, `\`, "/"))
+		if isRegularFile(stem+".cmd") || strings.HasSuffix(norm, "/bin/"+core.PluginName) { return stem }
+	}
+	return b
+}
+func resolveWindowsExecTarget(p, goos string) string {
+	if goos != "windows" || p == "" { return p }
+	leaf := p; if i := strings.LastIndexAny(p, `/\`); i >= 0 { leaf = p[i+1:] }
+	if strings.Contains(leaf, ".") { return p }
+	for _, ext := range []string{".exe", ".cmd", ".bat"} { if isRegularFile(p + ext) { return p + ext } }
+	return p
+}
 func formatRenderCommand(binPath string) string { return formatRenderCommandForOS(binPath, runtime.GOOS, windowsShortPath) }
 func formatRenderCommandForOS(binPath, goos string, shortFn func(string) string) string {
 	b := strings.TrimSpace(binPath)
 	if goos == "windows" {
+		b = windowsLauncherBase(b)
 		if !strings.ContainsAny(b, winCmdNeedQuoteChars) { return b + " render" }
 		if shortFn != nil { if sb := strings.TrimSpace(shortFn(b)); sb != "" && !strings.ContainsAny(sb, winCmdNeedQuoteChars) { return sb + " render" } }
 		return `cd . && "` + strings.ReplaceAll(b, `"`, "") + `" render`
@@ -294,7 +318,7 @@ func Doctor() (*DoctorReport, error) {
 			if !isAntigravityHudCommand(cmd) { return chk("settings_statusline", "settings.json statusLine", CheckWarn, "custom statusLine points to a different command", cmd, "Run `antigravity-hud install` (backs up your existing command automatically).") }
 			r.StatusLineWired = true; if !en { return chk("settings_statusline", "settings.json statusLine", CheckWarn, "wired to antigravity-hud, but currently disabled (enabled: false)", cmd, "Run `/statusline on` inside agy or re-run `antigravity-hud install`.") }
 			if b := extractBinaryFromRenderCmd(cmd); b != "" {
-				eb := core.ExpandHome(b); if !isRegularFile(eb) { return chk("settings_statusline", "settings.json statusLine", CheckWarn, "wired in settings.json, but target binary does not exist on disk", eb, "Reinstall via `agy plugin install https://github.com/redpeak5421/antigravity-hud`.") }
+				eb := resolveWindowsExecTarget(core.ExpandHome(b), runtime.GOOS); if !isRegularFile(eb) { return chk("settings_statusline", "settings.json statusLine", CheckWarn, "wired in settings.json, but target binary does not exist on disk", eb, "Reinstall via `agy plugin install https://github.com/redpeak5421/antigravity-hud`.") }
 				if !isExecutableFile(eb) { return chk("settings_statusline", "settings.json statusLine", CheckWarn, "wired in settings.json, but target executable is not marked executable (+x)", eb, fmt.Sprintf("Run `chmod +x %s` or reinstall the plugin.", shellSingleQuote(eb))) }
 				if isBootstrapLauncher(eb) { return chk("settings_statusline", "settings.json statusLine", CheckOK, "active and wired to antigravity-hud (bootstrap launcher; hydrates native binary on first run)", cmd, "") }
 			}

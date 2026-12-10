@@ -23,14 +23,10 @@ var (
 	procSHGetFolderPath = shell32WinPaths.NewProc("SHGetFolderPathW")
 )
 
-func windowsShortPath(p string) string {
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return p
-	}
+func callGetShortPathW(p string) (string, bool) {
 	in, err := syscall.UTF16PtrFromString(p)
 	if err != nil {
-		return p
+		return "", false
 	}
 	buf := make([]uint16, max(len(p)+1, winMaxPath))
 	r1, _, _ := procGetShortPathW.Call(uintptr(unsafe.Pointer(in)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
@@ -39,13 +35,29 @@ func windowsShortPath(p string) string {
 		r1, _, _ = procGetShortPathW.Call(uintptr(unsafe.Pointer(in)), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	}
 	if r1 == 0 || r1 > uintptr(len(buf)) {
-		return p
+		return "", false
 	}
 	out := strings.TrimSpace(syscall.UTF16ToString(buf[:r1]))
-	if out == "" || !isRegularFile(out) {
+	return out, out != ""
+}
+
+func windowsShortPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
 		return p
 	}
-	return out
+	dir, base := filepath.Dir(p), filepath.Base(p)
+	if dir != "" && dir != p && base != "" && !strings.ContainsAny(base, winCmdNeedQuoteChars) {
+		if sd, ok := callGetShortPathW(dir); ok && isDirPath(sd) {
+			return filepath.Join(sd, base)
+		}
+	}
+	if out, ok := callGetShortPathW(p); ok {
+		if _, err := os.Stat(out); err == nil {
+			return out
+		}
+	}
+	return p
 }
 
 func osPersonalDocumentsDir() string {

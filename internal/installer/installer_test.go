@@ -69,15 +69,15 @@ func TestZeroTouchAutoInstallSymlinkMarkerAndDynamicShell(t *testing.T) {
 	if IsOSLinkHandlerInstalled() { t.Fatalf("v3 migration must remove legacy OS link handler and never auto-create it") }
 	origVer := core.Version; core.Version = "9.9.9-upgrade"; t.Cleanup(func() { core.Version = origVer }); autoInstallCache.Store(nil)
 	if _, err := EnsureInstalled(); err != nil { t.Fatalf("upgrade stamp refresh: %v", err) }
-	if rawS, _ := os.ReadFile(AutoInstallStampPath()); !strings.Contains(string(rawS), "9.9.9-upgrade") || !strings.HasPrefix(string(rawS), "v4\n") { t.Fatalf("stamp not refreshed for version upgrade: %s", rawS) }
-	// v3 -> v4 stamp upgrade preserves user osc8Links while rewriting a stale quoted statusLine command.
+	if rawS, _ := os.ReadFile(AutoInstallStampPath()); !strings.Contains(string(rawS), "9.9.9-upgrade") || !strings.HasPrefix(string(rawS), "v5\n") { t.Fatalf("stamp not refreshed for version upgrade: %s", rawS) }
+	// v4 -> v5 stamp upgrade preserves user osc8Links while rewriting a stale quoted statusLine command.
 	core.Version = origVer
 	_ = core.WriteJSONAtomic(core.PrimaryUserConfigPath(), map[string]any{"theme": "nord", "osc8Links": true, "osc8Actions": true})
 	_ = core.WriteJSONAtomic(core.SettingsJSONPath(), map[string]any{"statusLine": map[string]any{"type": "command", "command": `"` + plugBin + `" render`, "enabled": true}})
-	_ = core.WriteBytesAtomic(AutoInstallStampPath(), []byte("v3\n"+core.Version+"\n"+plugBin+"\n1\n\n\n\n"), 0o600); autoInstallCache.Store(nil)
-	if chg, err := EnsureInstalled(); err != nil || !chg { t.Fatalf("v3->v4 upgrade: %v %v", chg, err) }
-	if rawC, _ := os.ReadFile(core.PrimaryUserConfigPath()); !strings.Contains(string(rawC), `"osc8Links": true`) { t.Fatalf("v3->v4 must preserve user osc8Links: %s", rawC) }
-	if rawSt, _ := os.ReadFile(core.SettingsJSONPath()); !strings.Contains(string(rawSt), formatRenderCommand(plugBin)) { t.Fatalf("v3->v4 must rewrite stale statusLine command: %s", rawSt) }
+	_ = core.WriteBytesAtomic(AutoInstallStampPath(), []byte("v4\n"+core.Version+"\n"+plugBin+"\n1\n\n\n\n"), 0o600); autoInstallCache.Store(nil)
+	if chg, err := EnsureInstalled(); err != nil || !chg { t.Fatalf("v4->v5 upgrade: %v %v", chg, err) }
+	if rawC, _ := os.ReadFile(core.PrimaryUserConfigPath()); !strings.Contains(string(rawC), `"osc8Links": true`) { t.Fatalf("v4->v5 must preserve user osc8Links: %s", rawC) }
+	if rawSt, _ := os.ReadFile(core.SettingsJSONPath()); !strings.Contains(string(rawSt), formatRenderCommand(plugBin)) { t.Fatalf("v4->v5 must rewrite stale statusLine command: %s", rawSt) }
 	autoInstallCache.Store(nil)
 	if raw, _ := os.ReadFile(core.SettingsJSONPath()); !strings.Contains(string(raw), plugBin) || !isRegularFile(core.PrimaryUserConfigPath()) { t.Fatalf("settings/config: %s", raw) }
 	if runtime.GOOS != "windows" { if tgt, e := os.Readlink(nonHud); e != nil || tgt != plugBin { t.Fatalf("symlink: %q %v", tgt, e) } }
@@ -153,26 +153,27 @@ func TestMultiShellHooksAndWindowsPathShim(t *testing.T) {
 }
 
 func TestWindowsRenderCmdOneDrivePS5AndCaseInsensitivePath(t *testing.T) {
-	// 1. formatRenderCommandForOS & extractBinaryFromRenderCmd on Windows paths.
+	// 1. formatRenderCommandForOS & extractBinaryFromRenderCmd on Windows paths (extensionless PATHEXT for plugin bin, preserved .exe for custom bins).
 	plainWin := `C:\Users\alice\.gemini\config\plugins\antigravity-hud\bin\antigravity-hud.exe`
-	if got := formatRenderCommandForOS(plainWin, "windows", nil); got != plainWin+" render" || strings.Contains(got, `"`) {
-		t.Fatalf("space-free Windows path must be unquoted: %q", got)
-	} else if ex := extractBinaryFromRenderCmd(got); ex != plainWin {
-		t.Fatalf("extract plain Windows path: got %q want %q", ex, plainWin)
+	plainBase := `C:\Users\alice\.gemini\config\plugins\antigravity-hud\bin\antigravity-hud`
+	if got := formatRenderCommandForOS(plainWin, "windows", nil); got != plainBase+" render" || strings.Contains(got, `"`) {
+		t.Fatalf("plugin Windows path must be unquoted & extensionless for PATHEXT .exe/.cmd fallback: %q", got)
+	} else if ex := extractBinaryFromRenderCmd(got); ex != plainBase {
+		t.Fatalf("extract plain Windows path: got %q want %q", ex, plainBase)
 	}
 
 	spacedWin := `C:\Users\John Doe\.gemini\config\plugins\antigravity-hud\bin\antigravity-hud.exe`
-	shortWin := `C:\Users\JOHNDO~1\.gemini\config\plugins\antigravity-hud\bin\antigravity-hud.exe`
-	if got := formatRenderCommandForOS(spacedWin, "windows", func(string) string { return shortWin }); got != shortWin+" render" || strings.Contains(got, `"`) {
-		t.Fatalf("spaced Windows path with 8.3 short path should use unquoted short path: %q", got)
+	shortBase := `C:\Users\JOHNDO~1\.gemini\config\plugins\antigravity-hud\bin\antigravity-hud`
+	if got := formatRenderCommandForOS(spacedWin, "windows", func(string) string { return shortBase }); got != shortBase+" render" || strings.Contains(got, `"`) {
+		t.Fatalf("spaced Windows plugin path with 8.3 short path should use unquoted extensionless short path: %q", got)
 	}
 
-	parenWin := `C:\Program Files (x86)\Hud\antigravity-hud.exe`
-	wantParen := `cd . && "` + parenWin + `" render`
-	if got := formatRenderCommandForOS(parenWin, "windows", func(p string) string { return p }); got != wantParen || strings.Contains(got, `\"`) {
-		t.Fatalf("fallback spaced/paren Windows path: got %q want %q", got, wantParen)
-	} else if ex := extractBinaryFromRenderCmd(got); ex != parenWin {
-		t.Fatalf("extract cd-prefixed Windows path: got %q want %q", ex, parenWin)
+	customParenWin := `C:\Program Files (x86)\Hud\custom-hud.exe`
+	wantParen := `cd . && "` + customParenWin + `" render`
+	if got := formatRenderCommandForOS(customParenWin, "windows", func(p string) string { return p }); got != wantParen || strings.Contains(got, `\"`) {
+		t.Fatalf("fallback spaced/paren custom Windows path: got %q want %q", got, wantParen)
+	} else if ex := extractBinaryFromRenderCmd(got); ex != customParenWin {
+		t.Fatalf("extract cd-prefixed Windows path: got %q want %q", ex, customParenWin)
 	}
 
 	uncPlain := `\\server\share\antigravity-hud.exe`
@@ -184,6 +185,26 @@ func TestWindowsRenderCmdOneDrivePS5AndCaseInsensitivePath(t *testing.T) {
 	uncSpaced := `\\server\share\my hud\antigravity-hud.exe`
 	if ex := extractBinaryFromRenderCmd(`"` + uncSpaced + `" render`); ex != uncSpaced {
 		t.Fatalf("extract quoted UNC path must preserve leading \\\\: got %q want %q", ex, uncSpaced)
+	}
+
+	// Verify resolveWindowsExecTarget (.exe > .cmd > extensionless POSIX script), psHookBlock .cmd fallback, and formatCmdShim .cmd fallback.
+	resDir := t.TempDir()
+	resBase := filepath.Join(resDir, "antigravity-hud")
+	_ = os.WriteFile(resBase, []byte("#!/bin/sh\n"), 0o755)
+	_ = os.WriteFile(resBase+".cmd", []byte("@echo off\r\n"), 0o644)
+	_ = os.WriteFile(resBase+".exe", []byte("MZ"), 0o755)
+	if got := resolveWindowsExecTarget(resBase, "windows"); got != resBase+".exe" {
+		t.Fatalf("resolveWindowsExecTarget must prefer .exe: got %q", got)
+	}
+	_ = os.Remove(resBase + ".exe")
+	if got := resolveWindowsExecTarget(resBase, "windows"); got != resBase+".cmd" {
+		t.Fatalf("resolveWindowsExecTarget must fall back to .cmd after reinstall deletes .exe: got %q", got)
+	}
+	if !strings.Contains(psHookBlock, `plugins\antigravity-hud\bin\antigravity-hud.cmd`) {
+		t.Fatalf("psHookBlock missing .cmd fallback: %s", psHookBlock)
+	}
+	if shim := formatCmdShim(plainWin); !strings.Contains(shim, `if exist "`+plainWin+`"`) || !strings.Contains(shim, `call "`+plainBase+`.cmd" %*`) {
+		t.Fatalf("formatCmdShim missing .exe -> .cmd fallback: %s", shim)
 	}
 
 	// 2. Windows OneDrive Documents redirection + PS5 Restricted policy gating.

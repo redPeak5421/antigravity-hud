@@ -43,11 +43,11 @@ set "ARCH=amd64"
 if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "ARCH=arm64"
 if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set "ARCH=arm64"
 
-rem Read version from ..\plugin.json (fallback 0.7.9).
+rem Read version from ..\plugin.json (fallback 0.7.10).
 set "V="
 if exist "%R%\plugin.json" call :read_manifest_ver
 if defined V if /i "%V:~0,1%"=="v" set "V=%V:~1%"
-if not defined V set "V=0.7.9"
+if not defined V set "V=0.7.10"
 
 if "%M%"=="git" goto :git_mode
 
@@ -223,8 +223,8 @@ if exist "%LKD%" call :evict_stale_lock
 if exist "%LKD%" exit /b 0
 set "AGY_HUD_BG_HYDRATE=1"
 set "AGY_HUD_SELF=%~f0"
-powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Start-Process -WindowStyle Hidden -FilePath $env:ComSpec -ArgumentList '/d','/s','/c',([char]34+$env:AGY_HUD_SELF+[char]34)" >nul 2>&1
-if errorlevel 1 start "" /b "%ComSpec%" /d /s /c ""%~f0"" <nul >nul 2>&1
+powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Start-Process -WindowStyle Hidden -FilePath $env:ComSpec -ArgumentList '/d','/c',('cd . && '+[char]34+$env:AGY_HUD_SELF+[char]34)" >nul 2>&1
+if errorlevel 1 start "" /b "%ComSpec%" /d /c "cd . && "%~f0"" <nul >nul 2>&1
 set "AGY_HUD_SELF="
 set "AGY_HUD_BG_HYDRATE="
 exit /b 0
@@ -284,12 +284,12 @@ set "_O=%~2"
 if /i "%_U:~0,7%"=="file://" goto :dl_file_url
 where curl.exe >nul 2>&1
 if errorlevel 1 goto :dl_file_ps
-curl.exe -fsSL --connect-timeout 3 --max-time 20 -o "%_O%" "%_U%" >nul 2>&1
+curl.exe -fsSL --connect-timeout 8 --max-time 60 -o "%_O%" "%_U%" >nul 2>&1
 if not errorlevel 1 exit /b 0
 :dl_file_ps
 set "AGY_DL_U=%_U%"
 set "AGY_DL_O=%_O%"
-powershell.exe -NoProfile -NonInteractive -Command "$ProgressPreference='SilentlyContinue';try{[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12 -bor 3072}catch{};Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Uri $env:AGY_DL_U -OutFile $env:AGY_DL_O" >nul 2>&1
+powershell.exe -NoProfile -NonInteractive -Command "$ProgressPreference='SilentlyContinue';try{[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12 -bor 3072}catch{};Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri $env:AGY_DL_U -OutFile $env:AGY_DL_O" >nul 2>&1
 exit /b %errorlevel%
 
 :dl_file_url

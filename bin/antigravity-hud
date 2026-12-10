@@ -20,7 +20,7 @@ EXT=""; [ "$OS" = windows ] && { EXT=".exe"; case "${PROCESSOR_ARCHITEW6432:-${P
 BN="antigravity-hud$EXT"; WE="$D/antigravity-hud.exe"
 winp() { if [ "$OS" = windows ] && command -v cygpath >/dev/null 2>&1; then cygpath -w "$1" 2>/dev/null || printf '%s' "$1"; else printf '%s' "$1"; fi; }
 V=""; if [ -f "$R/plugin.json" ]; then while IFS= read -r l || [ -n "$l" ]; do case "$l" in *'"version"'*) t="${l#*\"version\"*:}"; t="${t#*\"}"; V="${t%%\"*}"; break ;; esac; done <"$R/plugin.json"; fi
-V="${V#v}"; case "$V" in ""|*[!0-9A-Za-z.+-]*) V="0.7.9" ;; esac
+V="${V#v}"; case "$V" in ""|*[!0-9A-Za-z.+-]*) V="0.7.10" ;; esac
 M=installed; F="${AGY_HUD_FORCE_REBUILD:-}"
 if [ "${AGY_HUD_DEV_MODE:-}" = 1 ]; then M=git
 elif [ "${AGY_HUD_INSTALL_MODE:-}" != 1 ] && [ -e "$R/.git" ]; then
@@ -162,9 +162,9 @@ BU="${AGY_HUD_RELEASE_BASE_URL:-https://github.com/redpeak5421/antigravity-hud/r
 HB=""; DE=""
 dl() {
   case "$1" in file://*) cp "${1#file://}" "$2" 2>/dev/null; return $? ;; esac
-  if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 3 --max-time 20 -o "$2" "$1" >/dev/null 2>&1
-  elif command -v wget >/dev/null 2>&1; then wget -q -T 20 -O "$2" "$1" >/dev/null 2>&1
-  elif command -v powershell.exe >/dev/null 2>&1; then AGY_DL_U="$1" AGY_DL_O="$(winp "$2")" powershell.exe -NoProfile -NonInteractive -Command '$ProgressPreference="SilentlyContinue";[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Uri $env:AGY_DL_U -OutFile $env:AGY_DL_O' >/dev/null 2>&1
+  if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 8 --max-time 60 -o "$2" "$1" >/dev/null 2>&1
+  elif command -v wget >/dev/null 2>&1; then wget -q -T 60 -O "$2" "$1" >/dev/null 2>&1
+  elif command -v powershell.exe >/dev/null 2>&1; then AGY_DL_U="$1" AGY_DL_O="$(winp "$2")" powershell.exe -NoProfile -NonInteractive -Command '$ProgressPreference="SilentlyContinue";[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri $env:AGY_DL_U -OutFile $env:AGY_DL_O' >/dev/null 2>&1
   else return 127; fi
 }
 sha256_f() {
