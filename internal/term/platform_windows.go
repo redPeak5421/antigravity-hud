@@ -17,6 +17,10 @@ const (
 	enableProcessedInput            = 0x0001
 	enableLineInput                 = 0x0002
 	enableEchoInput                 = 0x0004
+	enableWindowInput               = 0x0008
+	enableMouseInput                = 0x0010
+	enableQuickEditMode             = 0x0040
+	enableExtendedFlags             = 0x0080
 	enableVirtualTerminalInput      = 0x0200
 	enableProcessedOutput           = 0x0001
 	enableVirtualTerminalProcessing = 0x0004
@@ -95,8 +99,8 @@ func getTermios(fd int) (*platformTermios, error) {
 func makeRawTermios(orig *platformTermios) platformTermios {
 	r := *orig
 	r.isRaw = true
-	r.inMode &^= enableLineInput | enableEchoInput | enableProcessedInput
-	r.inMode |= enableVirtualTerminalInput
+	r.inMode &^= enableLineInput | enableEchoInput | enableProcessedInput | enableQuickEditMode
+	r.inMode |= enableVirtualTerminalInput | enableMouseInput | enableWindowInput | enableExtendedFlags
 	if r.hasOut { r.outMode |= enableProcessedOutput | enableVirtualTerminalProcessing | disableNewlineAutoReturn }
 	return r
 }
@@ -104,8 +108,15 @@ func makeRawTermios(orig *platformTermios) platformTermios {
 func setTermios(fd int, t *platformTermios) error {
 	if t == nil { return nil }
 	inH := syscall.Handle(fd)
-	err := setConsoleMode(inH, t.inMode)
-	if err != nil && t.inMode&enableVirtualTerminalInput != 0 { err = setConsoleMode(inH, t.inMode&^enableVirtualTerminalInput) }
+	var err error
+	if !t.isRaw {
+		err = setConsoleMode(inH, t.inMode|enableExtendedFlags)
+		if err != nil { err = setConsoleMode(inH, t.inMode) }
+	} else {
+		err = setConsoleMode(inH, t.inMode)
+		if err != nil { err = setConsoleMode(inH, (t.inMode&^(enableMouseInput|enableWindowInput))|enableExtendedFlags) }
+		if err != nil && t.inMode&enableVirtualTerminalInput != 0 { err = setConsoleMode(inH, t.inMode&^enableVirtualTerminalInput) }
+	}
 	if err != nil && t.isRaw { return err }
 	if t.hasOut && t.outFD != 0 && t.outFD != syscall.InvalidHandle {
 		oerr := setConsoleMode(t.outFD, t.outMode)

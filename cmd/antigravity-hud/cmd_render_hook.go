@@ -91,6 +91,6 @@ func maybeSpawnBgCacheRefresh() {
 	if i, e := os.Stat(core.ClipboardCachePath()); e == nil && time.Since(i.ModTime()) < clipboardCacheTTL { return }
 	lp := filepath.Join(core.CacheDir(), "bg-refresh.lock"); if i, e := os.Stat(lp); e == nil && time.Since(i.ModTime()) < bgRefreshLockTTL { return }
 	exe, err := os.Executable(); if err != nil || strings.TrimSpace(exe) == "" || isTestExecutable(exe) { return }
-	_ = os.MkdirAll(core.CacheDir(), 0o700); _ = os.WriteFile(lp, []byte("1"), 0o600); if c := exec.Command(exe, "media", "refresh-cache", "--bg"); c.Start() == nil && c.Process != nil { _ = c.Process.Release() }
+	_ = os.MkdirAll(core.CacheDir(), 0o700); _ = os.WriteFile(lp, []byte("1"), 0o600); c := exec.Command(exe, "media", "refresh-cache", "--bg"); core.ConfigureBackgroundCmd(c); if c.Start() == nil && c.Process != nil { _ = c.Process.Release() }
 }
 func isTestExecutable(p string) bool { b := strings.ToLower(filepath.Base(p)); return strings.HasSuffix(b, ".test") || strings.HasSuffix(b, ".test.exe") || strings.Contains(filepath.ToSlash(p), "/go-build") }

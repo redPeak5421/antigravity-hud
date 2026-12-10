@@ -110,7 +110,7 @@ func CopyToClipboard(text string, ttyOut io.Writer) error {
 	oscOK := ttyOut != nil && func() bool { _, e := io.WriteString(ttyOut, EncodeOSC52(text)); return e == nil }()
 	if copyClipboardNative(text) == nil { return nil }
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond); defer cancel()
-	for _, c := range clipboardCmds(runtime.GOOS, os.Getenv) { if bin, err := exec.LookPath(c[0]); err == nil { cmd := exec.CommandContext(ctx, bin, c[1:]...); cmd.Stdin = strings.NewReader(text); if cmd.Run() == nil { return nil } } }
+	for _, c := range clipboardCmds(runtime.GOOS, os.Getenv) { if bin, err := exec.LookPath(c[0]); err == nil { cmd := exec.CommandContext(ctx, bin, c[1:]...); core.ConfigureBackgroundCmd(cmd); cmd.Stdin = strings.NewReader(text); if cmd.Run() == nil { return nil } } }
 	return iff[error](oscOK, nil, errors.New("term: no clipboard utility available"))
 }
 func StripANSI(s string) string                 { return width.StripANSI(s) }
@@ -216,7 +216,48 @@ func decodeCSIKey(p []byte, final byte) (KeyEvent, bool) {
 	sh, al, ct, ev := false, false, false, 1
 	if mv, mok := parseSubInts(parts[1], ':'); mok[0] || mok[1] { if mok[1] && mv[1] > 0 { ev = mv[1] }; if mok[0] && mv[0] > 1 { m := (mv[0] - 1) & 0x3F; sh, al, ct = m&1 != 0, m&2 != 0, m&4 != 0 } }
 	if ev == 3 { return KeyEvent{}, false }; if final >= 'A' && final <= 'D' { return KeyEvent{Code: arrowMap[final-'A'], Shift: sh, Alt: al, Ctrl: ct}, true }
-	switch final { case 'Z', 'H', 'F': return KeyEvent{Code: iff(final == 'F', KeyEnd, iff(final == 'Z', KeyShiftTab, KeyHome)), Shift: sh || final == 'Z', Alt: al, Ctrl: ct}, true; case 'u': if kv, kok := parseSubInts(parts[0], ':'); kok[0] { return decodeKittyCP(kv[0], kv[1], kv[2], sh, al, ct) }; case '~': kv, kok := parseSubInts(parts[0], ':'); if cnt == 3 && kok[0] && kv[0] == 27 { if cv, cok := parseSubInts(parts[2], ':'); cok[0] { return decodeKittyCP(cv[0], 0, 0, sh, al, ct) }; return KeyEvent{}, false }; if kok[0] && kv[0] > 0 && kv[0] < len(tildeMap) && tildeMap[kv[0]] != 0 { return KeyEvent{Code: tildeMap[kv[0]], Shift: sh, Alt: al, Ctrl: ct}, true } }
+	switch final {
+	case 'Z', 'H', 'F': return KeyEvent{Code: iff(final == 'F', KeyEnd, iff(final == 'Z', KeyShiftTab, KeyHome)), Shift: sh || final == 'Z', Alt: al, Ctrl: ct}, true
+	case 'u': if kv, kok := parseSubInts(parts[0], ':'); kok[0] { return decodeKittyCP(kv[0], kv[1], kv[2], sh, al, ct) }
+	case '~': kv, kok := parseSubInts(parts[0], ':'); if cnt == 3 && kok[0] && kv[0] == 27 { if cv, cok := parseSubInts(parts[2], ':'); cok[0] { return decodeKittyCP(cv[0], 0, 0, sh, al, ct) }; return KeyEvent{}, false }; if kok[0] && kv[0] > 0 && kv[0] < len(tildeMap) && tildeMap[kv[0]] != 0 { return KeyEvent{Code: tildeMap[kv[0]], Shift: sh, Alt: al, Ctrl: ct}, true }
+	case '_': return decodeWin32CSIKey(p)
+	}
+	return KeyEvent{}, false
+}
+func decodeWin32CSIKey(p []byte) (KeyEvent, bool) {
+	vals, fcnt := [6]int{0, 0, 0, 1, 0, 1}, 0
+	for i := 0; i <= len(p); fcnt++ {
+		if fcnt >= 6 { return KeyEvent{}, false }
+		s := i; for i < len(p) && p[i] != ';' { i++ }
+		if i > s {
+			v := 0; for j := s; j < i; j++ { if p[j] < '0' || p[j] > '9' { return KeyEvent{}, false }; v = v*10 + int(p[j]-'0') }
+			vals[fcnt] = v
+		}
+		i++
+	}
+	vk, uc, kd, cs := vals[0], vals[2], vals[3], vals[4]
+	if kd == 0 || (vk <= 0 && uc <= 0) { return KeyEvent{}, false }
+	sh, al, ct := cs&0x0010 != 0, cs&(0x0001|0x0002) != 0, cs&(0x0004|0x0008) != 0
+	switch vk {
+	case 0x1B: return KeyEvent{Code: KeyEsc, Shift: sh, Alt: al, Ctrl: ct}, true
+	case 0x0D: return KeyEvent{Code: KeyEnter, Shift: sh, Alt: al, Ctrl: ct}, true
+	case 0x09: return KeyEvent{Code: iff(sh, KeyShiftTab, KeyTab), Shift: sh, Alt: al, Ctrl: ct}, true
+	case 0x08: return KeyEvent{Code: KeyBackspace, Shift: sh, Alt: al, Ctrl: ct}, true
+	case 0x20: return KeyEvent{Code: KeySpace, Rune: ' ', Shift: sh, Alt: al, Ctrl: ct}, true
+	case 0x21: return KeyEvent{Code: KeyPageUp, Shift: sh, Alt: al, Ctrl: ct}, true
+	case 0x22: return KeyEvent{Code: KeyPageDown, Shift: sh, Alt: al, Ctrl: ct}, true
+	case 0x23: return KeyEvent{Code: KeyEnd, Shift: sh, Alt: al, Ctrl: ct}, true
+	case 0x24: return KeyEvent{Code: KeyHome, Shift: sh, Alt: al, Ctrl: ct}, true
+	case 0x25: return KeyEvent{Code: KeyLeft, Shift: sh, Alt: al, Ctrl: ct}, true
+	case 0x26: return KeyEvent{Code: KeyUp, Shift: sh, Alt: al, Ctrl: ct}, true
+	case 0x27: return KeyEvent{Code: KeyRight, Shift: sh, Alt: al, Ctrl: ct}, true
+	case 0x28: return KeyEvent{Code: KeyDown, Shift: sh, Alt: al, Ctrl: ct}, true
+	case 0x2E: return KeyEvent{Code: KeyDelete, Shift: sh, Alt: al, Ctrl: ct}, true
+	}
+	if ct && !al && (uc == 0x03 || vk == 'C') { return KeyEvent{Code: KeyCtrlC, Ctrl: true, Rune: 'c'}, true }
+	if ct && uc >= 1 && uc <= 26 { return KeyEvent{Code: KeyRune, Rune: rune('a' + uc - 1), Shift: sh, Alt: al, Ctrl: true}, true }
+	if isPrintableCP(uc) { return KeyEvent{Code: KeyRune, Rune: rune(uc), Shift: sh, Alt: al, Ctrl: ct}, true }
+	if (al || ct) && vk >= 'A' && vk <= 'Z' { return KeyEvent{Code: KeyRune, Rune: rune(vk - 'A' + 'a'), Shift: sh, Alt: al, Ctrl: ct}, true }
 	return KeyEvent{}, false
 }
 func isPrintableCP(c int) bool { return c >= 32 && !(c >= 57344 && c <= 63743) && utf8.ValidRune(rune(c)) }

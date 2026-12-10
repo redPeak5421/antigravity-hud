@@ -164,7 +164,7 @@ func runAction(args []string, stdout, stderr io.Writer) int {
 func maybeSpawnToastExpiry(cid string) {
 	if cid = strings.TrimSpace(cid); cid == "" || os.Getenv("AGY_HUD_DISABLE_SIGWINCH") == "1" || os.Getenv("AGY_HUD_WRAP_ID") != "" { return }
 	exe, err := os.Executable(); if err != nil || strings.TrimSpace(exe) == "" || isTestExecutable(exe) { return }
-	if c := exec.Command(exe, "action", "--expire-toast", cid); c.Start() == nil && c.Process != nil { _ = c.Process.Release() }
+	c := exec.Command(exe, "action", "--expire-toast", cid); core.ConfigureBackgroundCmd(c); if c.Start() == nil && c.Process != nil { _ = c.Process.Release() }
 }
 func loadRichSnapshotForUI(cid string, w int) (*core.HudSnapshot, error) {
 	var sn core.HudSnapshot; if core.ReadJSONSafe(core.SnapshotCachePath(cid), &sn) != nil { sn = core.HudSnapshot{GeneratedAt: time.Now().UTC(), ConversationID: cid, SessionID: cid} }

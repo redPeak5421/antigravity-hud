@@ -100,6 +100,21 @@ func decodeEnhancedKeySeq(seq []byte) (decodedEnhancedKey, bool) {
 		return decodedEnhancedKey{cp, sh, base, max(0, mod-1) & 0x3F, ev}, true
 	}
 	if final == '~' && cnt == 3 && len(parts[0]) == 2 && parts[0][0] == '2' && parts[0][1] == '7' { if mod, ok1 := parseASCIIIntB(parts[1]); ok1 && mod >= 1 { if cp, ok2 := parseASCIIIntB(parts[2]); ok2 && cp > 0 { return decodedEnhancedKey{codepoint: cp, modBits: max(0, mod-1) & 0x3F, eventType: 1}, true } } }
+	if final == '_' {
+		vals, fcnt := [6]int{0, 0, 0, 1, 0, 1}, 0
+		for i := 0; i <= len(body); fcnt++ {
+			if fcnt >= 6 { return decodedEnhancedKey{}, false }
+			s := i; for i < len(body) && body[i] != ';' { i++ }
+			if i > s { v, ok := parseASCIIIntB(body[s:i]); if !ok { return decodedEnhancedKey{}, false }; vals[fcnt] = v }
+			i++
+		}
+		vk, uc, kd, cs := vals[0], vals[2], vals[3], vals[4]
+		if vk <= 0 && uc <= 0 { return decodedEnhancedKey{}, false }
+		mod := 0; if cs&0x0010 != 0 { mod |= 1 }; if cs&(0x0001|0x0002) != 0 { mod |= 2 }; if cs&(0x0004|0x0008) != 0 { mod |= 4 }
+		ev := 1; if kd == 0 { ev = 3 }
+		cp := uc; if vk == 13 { cp = 13 } else if cp == 0 { cp = vk }
+		return decodedEnhancedKey{codepoint: cp, baseCodepoint: vk, modBits: mod, eventType: ev}, true
+	}
 	return decodedEnhancedKey{}, false
 }
 func HitTest(hm *core.PtyHitmap, topRow, termRows, col1, row1 int) (bool, *core.Rect) {
