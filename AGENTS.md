@@ -48,7 +48,7 @@ Whenever updating the version or cutting a release, keep all of the following sy
 
 ### Documentation Language
 
-`README.md` (**English**) and `README.zh-CN.md` (**简体中文**) are maintained as separate synced files; project-level technical docs (`ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `AGENTS.md`) remain bilingual in **English** and **简体中文**.
+README documentation is maintained as separate synced files matching all 8 supported plugin languages (`core.BuiltInLanguages`: `README.md`, `README.zh-CN.md`, `README.zh-TW.md`, `README.ja.md`, `README.ko.md`, `README.ru.md`, `README.fr.md`, `README.de.md`); project-level technical docs (`ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `AGENTS.md`) remain bilingual in **English** and **简体中文**.
 
 ---
 
@@ -96,4 +96,4 @@ Whenever updating the version or cutting a release, keep all of the following sy
 
 ### 文档语言规范
 
-`README.md`（**英文**）与 `README.zh-CN.md`（**简体中文**）独立拆分为双语同步文件；其余项目级技术文档（`ARCHITECTURE.md`、`docs/CONFIGURATION.md`、`AGENTS.md`）保持**英文**与**简体中文**双语同步。
+README 文档按插件内置支持的全部 8 种语言（`core.BuiltInLanguages`）独立拆分为多语言同步文件（`README.md`、`README.zh-CN.md`、`README.zh-TW.md`、`README.ja.md`、`README.ko.md`、`README.ru.md`、`README.fr.md`、`README.de.md`）；其余项目级技术文档（`ARCHITECTURE.md`、`docs/CONFIGURATION.md`、`AGENTS.md`）保持**英文**与**简体中文**双语同步。
