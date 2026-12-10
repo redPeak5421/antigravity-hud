@@ -275,7 +275,7 @@ jobs:
             }
           fi
 
-          for forbid in .git .github docs AGENTS.md README.md ARCHITECTURE.md cmd internal go.mod go.sum; do
+          for forbid in .git .github docs AGENTS.md README.md README.zh-CN.md ARCHITECTURE.md cmd internal go.mod go.sum; do
             if [ -e "${UNPACK_DIR}/${forbid}" ]; then
               echo "Unexpected non-runtime bloat inside antigravity-hud-plugin.zip: ${forbid}" >&2
               exit 1

@@ -9,3 +9,5 @@ func windowsDocumentsDirs(home string) []string {
 }
 
 func windowsPS5ScriptAllowed() bool { return true }
+
+func windowsSystemIsChinese() bool { return false }

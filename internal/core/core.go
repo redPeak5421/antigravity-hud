@@ -74,7 +74,7 @@ const (
 	HookSessionStart, HookPreInvocation, HookPostInvocation, HookPreToolUse, HookPostToolUse, HookStop, HookUserPromptSubmit = "SessionStart", "PreInvocation", "PostInvocation", "PreToolUse", "PostToolUse", "Stop", "UserPromptSubmit"
 )
 var (
-	Version          = "0.7.13"
+	Version          = "0.8.13"
 	AllDrawerKinds   = []DrawerKind{DrawerQuota, DrawerContext, DrawerMedia, DrawerGit, DrawerAgents, DrawerTools, DrawerCheckpoints, DrawerTheme}
 	PresetCycleOrder = []Preset{PresetCompact, PresetStandard, PresetFull}
 	BuiltInThemes    = []string{"antigravity", "grok-neon", "catppuccin", "tokyo-night", "nord", "gruvbox", "zen-mono", "light"}
@@ -169,6 +169,7 @@ func SettingsJSONPath() string                 { return filepath.Join(AppDataDir
 func PluginInstallDir() string                 { return envPaths().plugin }
 func DataDir() string                          { return envPaths().data }
 func PrimaryUserConfigPath() string            { e := envPaths(); if e.envCfg != "" { return e.envCfg }; return e.primaryCfg }
+func SecondaryUserConfigPath() string          { return envPaths().hudCfg }
 func BrainRootDir() string                     { return filepath.Join(AppDataDir(), "brain") }
 func BrainDir(convID string) string            { return filepath.Join(BrainRootDir(), SanitizeID(convID)) }
 func TranscriptPath(convID string) string      { return filepath.Join(BrainDir(convID), ".system_generated", "logs", "transcript.jsonl") }
@@ -191,6 +192,8 @@ func CheckpointsDir(convID string) string      { return filepath.Join(DataDir(),
 func CheckpointsLogPath(convID string) string  { return filepath.Join(CheckpointsDir(convID), "checkpoints.jsonl") }
 func StashesDir() string                       { return filepath.Join(DataDir(), "stashes") }
 func StashesIndexPath() string                 { return filepath.Join(StashesDir(), "stashes.json") }
+func LogsDir() string                          { return filepath.Join(DataDir(), "logs") }
+func PluginLogPath() string                    { return filepath.Join(LogsDir(), PluginName+".log") }
 func ExpandHome(p string) string               { p = strings.TrimSpace(p); if p == "~" { return HomeDir() }; if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) { return filepath.Join(HomeDir(), p[2:]) }; return p }
 func IsEphemeralSessionID(id string) bool      { t := strings.TrimSpace(id); return t == "" || t == "default" || strings.HasPrefix(t, "pending-") }
 func ConfigPaths(projectDir ...string) []string {
@@ -243,6 +246,21 @@ func AppendJSONL(path string, v any) error {
 	if path == "" { return errors.New("core: empty target path") }; line, err := json.Marshal(v); if err != nil { return err }
 	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil { return err }; f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); if err != nil { return err }
 	_, werr := f.Write(append(line, '\n')); if cerr := f.Close(); werr != nil { return werr } else { return cerr }
+}
+func AppendPluginLog(event, detail string) {
+	ev := strings.TrimSpace(event); if ev == "" { return }
+	p := PluginLogPath(); if os.MkdirAll(filepath.Dir(p), 0o700) != nil { return }
+	line := time.Now().UTC().Format(time.RFC3339) + " [" + ev + "] v" + Version
+	if d := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(detail, "\r", " "), "\n", " ")); d != "" { line += " " + d }
+	line += "\n"
+	if info, err := os.Stat(p); err == nil && info.Size() > 512<<10 {
+		if raw, rerr := os.ReadFile(p); rerr == nil {
+			const keep = 256 << 10
+			if len(raw) > keep { raw = raw[len(raw)-keep:]; if i := bytes.IndexByte(raw, '\n'); i >= 0 && i+1 < len(raw) { raw = raw[i+1:] } }
+			_ = WriteBytesAtomic(p, append(raw, line...), 0o600); return
+		}
+	}
+	if f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil { _, _ = f.WriteString(line); _ = f.Close() }
 }
 func ReadJSONSafe(path string, dst any) error {
 	if path == "" { return os.ErrNotExist }; f, err := os.Open(path); if err != nil { return err }; defer f.Close()
