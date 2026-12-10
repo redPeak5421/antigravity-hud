@@ -20,7 +20,7 @@ EXT=""; [ "$OS" = windows ] && { EXT=".exe"; case "${PROCESSOR_ARCHITEW6432:-${P
 BN="antigravity-hud$EXT"; WE="$D/antigravity-hud.exe"
 winp() { if [ "$OS" = windows ] && command -v cygpath >/dev/null 2>&1; then cygpath -w "$1" 2>/dev/null || printf '%s' "$1"; else printf '%s' "$1"; fi; }
 V=""; if [ -f "$R/plugin.json" ]; then while IFS= read -r l || [ -n "$l" ]; do case "$l" in *'"version"'*) t="${l#*\"version\"*:}"; t="${t#*\"}"; V="${t%%\"*}"; break ;; esac; done <"$R/plugin.json"; fi
-V="${V#v}"; case "$V" in ""|*[!0-9A-Za-z.+-]*) V="0.7.12" ;; esac
+V="${V#v}"; case "$V" in ""|*[!0-9A-Za-z.+-]*) V="0.7.13" ;; esac
 M=installed; F="${AGY_HUD_FORCE_REBUILD:-}"
 if [ "${AGY_HUD_DEV_MODE:-}" = 1 ]; then M=git
 elif [ "${AGY_HUD_INSTALL_MODE:-}" != 1 ] && [ -e "$R/.git" ]; then

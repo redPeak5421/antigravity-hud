@@ -21,35 +21,39 @@ if /i "%A1%"=="hook" set "P=1"
 if /i "%A1%"=="hook" set "HK=1"
 if "%HK%"=="1" if /i "%A2%"=="session-start" set "SS=1"
 if "%HK%"=="1" if /i "%A2%"=="sessionstart" set "SS=1"
-if defined A1 if "%A1:~0,1%"=="-" if /i not "%A1%"=="-v" if /i not "%A1%"=="--version" if /i not "%A1%"=="-h" if /i not "%A1%"=="--help" set "P=1"
+if not defined A1 goto :resolve_dirs
+if "%A1:~0,1%"=="-" if /i not "%A1%"=="-v" if /i not "%A1%"=="--version" if /i not "%A1%"=="-h" if /i not "%A1%"=="--help" set "P=1"
 
-if defined AGY_HUD_PLUGIN_ROOT (
-  for %%I in ("%AGY_HUD_PLUGIN_ROOT%\.") do set "R=%%~fI"
-  set "D=%R%\bin"
-) else (
-  for %%I in ("%~dp0.") do set "D=%%~fI"
-  for %%I in ("%D%\..") do set "R=%%~fI"
-)
+:resolve_dirs
+for %%I in ("%~dp0.") do set "D=%%~fI"
+for %%I in ("%D%\..") do set "R=%%~fI"
+if not defined AGY_HUD_PLUGIN_ROOT goto :after_dirs
+for %%I in ("%AGY_HUD_PLUGIN_ROOT%\.") do set "R=%%~fI"
+set "D=%R%\bin"
+:after_dirs
 if "%P%"=="1" cd /d "%TEMP%" >nul 2>&1
 set "F=%AGY_HUD_FORCE_REBUILD%"
 
 rem Determine installed vs developer git-checkout mode.
 set "M=installed"
 if "%AGY_HUD_DEV_MODE%"=="1" set "M=git"
+if not defined R goto :after_mode
 if "%M%"=="installed" if not "%AGY_HUD_INSTALL_MODE%"=="1" if exist "%R%\.git" set "M=git"
 if "%M%"=="git" if not "%AGY_HUD_DEV_MODE%"=="1" if /i not "%R:\.gemini\config\plugins\=%"=="%R%" set "M=installed"
 if "%M%"=="git" if not "%AGY_HUD_DEV_MODE%"=="1" if defined AGY_GEMINI_CONFIG_DIR call :check_cfg_dir
+:after_mode
 
 rem Detect Windows architecture (handle x64 emulation on ARM64 via PROCESSOR_ARCHITEW6432).
 set "ARCH=amd64"
 if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "ARCH=arm64"
 if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set "ARCH=arm64"
 
-rem Read version from ..\plugin.json (fallback 0.7.12).
+rem Read version from ..\plugin.json (fallback 0.7.13).
 set "V="
 if exist "%R%\plugin.json" call :read_manifest_ver
-if defined V if /i "%V:~0,1%"=="v" set "V=%V:~1%"
-if not defined V set "V=0.7.12"
+if not defined V set "V=0.7.13"
+if /i "%V:~0,1%"=="v" set "V=%V:~1%"
+if not defined V set "V=0.7.13"
 
 if "%M%"=="git" goto :git_mode
 
@@ -75,10 +79,11 @@ set "PB=%CDIR%\.prev-antigravity-hud.exe"
 set "LKD=%CDIR%\.bootstrap-v%V%-windows-%ARCH%.lock"
 
 rem Fast-path: execute hydrated native binary directly from plugin_data\bin.
-if not "%F%"=="1" if exist "%CB%" (
-  if not exist "%LIVE%" call :sync_live "%CB%"
-  goto :exec_cb
-)
+if "%F%"=="1" goto :after_fast_cb
+if not exist "%CB%" goto :after_fast_cb
+if not exist "%LIVE%" call :sync_live "%CB%"
+goto :exec_cb
+:after_fast_cb
 
 rem Cold passive invocations never block statusLine / hook / MCP startup.
 if "%P%"=="1" if not "%BG%"=="1" goto :cold_passive
@@ -95,19 +100,19 @@ exit /b 0
 
 :cold_use_live
 call :detach_hydrate
-if "%MCP%"=="1" (
-  "%LIVE%" help 2>nul | findstr /i "mcp" >nul 2>&1
-  if errorlevel 1 goto :ps_mcp
-)
+if not "%MCP%"=="1" goto :exec_cold_live
+"%LIVE%" help 2>nul | findstr /i "mcp" >nul 2>&1
+if errorlevel 1 goto :ps_mcp
+:exec_cold_live
 "%LIVE%" %*
 exit /b %errorlevel%
 
 :cold_use_prev
 call :detach_hydrate
-if "%MCP%"=="1" (
-  "%PB%" help 2>nul | findstr /i "mcp" >nul 2>&1
-  if errorlevel 1 goto :ps_mcp
-)
+if not "%MCP%"=="1" goto :exec_cold_prev
+"%PB%" help 2>nul | findstr /i "mcp" >nul 2>&1
+if errorlevel 1 goto :ps_mcp
+:exec_cold_prev
 "%PB%" %*
 exit /b %errorlevel%
 
@@ -117,10 +122,11 @@ call :acquire_lock
 if errorlevel 1 goto :fail_lock
 
 rem Re-check after lock acquisition in case another process hydrated.
-if not "%F%"=="1" if exist "%CB%" (
-  if not exist "%LIVE%" call :sync_live "%CB%"
-  goto :post_lock_cb
-)
+if "%F%"=="1" goto :after_lock_cb
+if not exist "%CB%" goto :after_lock_cb
+if not exist "%LIVE%" call :sync_live "%CB%"
+goto :post_lock_cb
+:after_lock_cb
 
 set "WD=%CDIR%\.w.%RANDOM%.%RANDOM%"
 mkdir "%WD%" >nul 2>&1 || goto :fail_wd
@@ -138,11 +144,11 @@ if not defined HB goto :fail_hydrate
 
 :swap_bin
 call :copy_to_cb
-if not exist "%CB%" (
-  call :cleanup_work
-  call :release_lock
-  goto :fail_install
-)
+if exist "%CB%" goto :cb_installed
+call :cleanup_work
+call :release_lock
+goto :fail_install
+:cb_installed
 call :sync_live "%CB%"
 for %%F in ("%CDIR%\antigravity-hud-v*-windows-%ARCH%.exe") do (
   if /i not "%%~fF"=="%CB%" del /f /q "%%~fF" >nul 2>&1
@@ -196,14 +202,15 @@ del /f /q "%CDIR%\.antigravity-hud.old.*.exe" >nul 2>&1
 exit /b 0
 
 :leave_plugin_cwd
+if not defined R exit /b 0
+if not defined CD exit /b 0
 if /i "%CD%"=="%R%" goto :do_leave_cwd
 call set "_CD2=%%CD:%R%\=%%"
 if /i not "%_CD2%"=="%CD%" goto :do_leave_cwd
 exit /b 0
 :do_leave_cwd
-if defined USERPROFILE (
-  cd /d "%USERPROFILE%" >nul 2>&1 && exit /b 0
-)
+if defined USERPROFILE cd /d "%USERPROFILE%" >nul 2>&1
+if defined USERPROFILE if not errorlevel 1 exit /b 0
 cd /d "%TEMP%" >nul 2>&1
 exit /b 0
 
@@ -211,10 +218,12 @@ exit /b 0
 set "CB=%R%\bin\.antigravity-hud-windows-%ARCH%.exe"
 set "LKD=%R%\bin\.antigravity-hud-build.lock"
 if not "%F%"=="1" if exist "%CB%" goto :exec_git_cb
-if "%P%"=="1" if not "%BG%"=="1" if "%MCP%"=="1" (
-  call :detach_hydrate
-  goto :ps_mcp
-)
+if "%P%"=="1" if not "%BG%"=="1" if "%MCP%"=="1" goto :git_cold_mcp
+goto :git_build_fg
+:git_cold_mcp
+call :detach_hydrate
+goto :ps_mcp
+:git_build_fg
 set "LO=0"
 call :acquire_lock
 if errorlevel 1 goto :fail_lock
@@ -317,6 +326,7 @@ exit /b 0
 :dl_file
 set "_U=%~1"
 set "_O=%~2"
+if not defined _U exit /b 1
 if /i "%_U:~0,7%"=="file://" goto :dl_file_url
 where curl.exe >nul 2>&1
 if errorlevel 1 goto :dl_file_ps
@@ -330,6 +340,7 @@ exit /b %errorlevel%
 
 :dl_file_url
 set "_FP=%_U:~7%"
+if not defined _FP exit /b 1
 if "%_FP:~0,1%"=="/" if "%_FP:~2,1%"==":" set "_FP=%_FP:~1%"
 set "_FP=%_FP:/=\%"
 copy /y "%_FP%" "%_O%" >nul 2>&1
@@ -376,8 +387,11 @@ if not errorlevel 1 (
     call :cap_hash "%%L"
   )
 )
-if defined ACT if "%ACT:~63,1%"=="" set "ACT="
-if defined ACT if not "%ACT:~64,1%"=="" set "ACT="
+if not defined ACT goto :try_ps_hash
+if "%ACT:~63,1%"=="" set "ACT="
+if not defined ACT goto :try_ps_hash
+if not "%ACT:~64,1%"=="" set "ACT="
+:try_ps_hash
 if not defined ACT (
   set "AGY_HF=%WD%\%ARC%"
   for /f "usebackq delims=" %%H in (`powershell.exe -NoProfile -NonInteractive -Command "(Get-FileHash -Algorithm SHA256 -LiteralPath $env:AGY_HF).Hash" 2^>nul`) do set "ACT=%%H"
@@ -412,7 +426,9 @@ set "HB=%WD%\x\antigravity-hud.exe"
 exit /b 0
 
 :match_cs
+if not defined _CF exit /b 0
 if "%_CF:~0,1%"=="*" set "_CF=%_CF:~1%"
+if not defined _CF exit /b 0
 if "%_CF:~0,2%"=="./" set "_CF=%_CF:~2%"
 if /i "%_CF%"=="%ARC%" set "EXP=%_CH%"
 exit /b 0
@@ -425,6 +441,7 @@ if "%_LN%"=="2" (
 exit /b 0
 
 :strip_spaces
+if not defined _RAW exit /b 0
 set "ACT=%_RAW: =%"
 exit /b 0
 

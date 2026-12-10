@@ -1,7 +1,7 @@
 package installer
 
 import (
-	"archive/tar"; "bytes"; "compress/gzip"; "crypto/sha256"; "encoding/hex"; "encoding/json"; "fmt"; "os"; "os/exec"; "path/filepath"; "runtime"; "strings"; "testing"; "time"
+	"archive/tar"; "bytes"; "compress/gzip"; "crypto/sha256"; "encoding/hex"; "encoding/json"; "fmt"; "os"; "os/exec"; "path/filepath"; "regexp"; "runtime"; "strings"; "testing"; "time"
 	"github.com/redpeak5421/antigravity-hud/internal/core"
 )
 
@@ -101,6 +101,46 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	if bytes.IndexByte(cmdRaw, 0) >= 0 || strings.HasPrefix(cmdStr, "#!") || !strings.Contains(cmdStr, "@echo off") || !strings.Contains(cmdStr, "antigravity-hud.exe") || !strings.Contains(cmdStr, "certutil.exe") || !strings.Contains(cmdStr, "tar.exe") || !strings.Contains(cmdStr, core.Version) || !strings.Contains(cmdStr, "Start-Process -WindowStyle Hidden") || !strings.Contains(cmdStr, "PLUGIN_ROOT") || !strings.Contains(cmdStr, "AGY_HUD_PLUGIN_ROOT") || !strings.Contains(cmdStr, `cd /d "%TEMP%"`) || !strings.Contains(cmdStr, ":sync_live") || !strings.Contains(cmdStr, ".hydrate-v") || !bytes.Contains(cmdRaw, []byte("\r\n")) || bytes.Contains(bytes.ReplaceAll(cmdRaw, []byte("\r\n"), nil), []byte("\n")) {
 		t.Fatalf("bin/antigravity-hud.cmd hygiene failed")
 	}
+	// Static cmd.exe batch parser-trap checks (DisableDelayedExpansion & undefined :~ mangling).
+	reIfDef := regexp.MustCompile(`(?i)\bif\s+defined\s+([A-Za-z0-9_]+)\b`)
+	reSetVar := regexp.MustCompile(`(?i)\bset\s+"([A-Za-z0-9_]+)=`)
+	reGoto := regexp.MustCompile(`(?i)\bgoto\s+:?[A-Za-z0-9_]+`)
+	blockDepth := 0
+	var blockLines []string
+	var blockLineNums []int
+	checkBlock := func(ls []string, nums []int) {
+		setVars := map[string]int{}
+		for i, bl := range ls {
+			for _, m := range reSetVar.FindAllStringSubmatch(bl, -1) { setVars[strings.ToLower(m[1])] = nums[i] }
+			if reGoto.MatchString(bl) { t.Fatalf("bin/antigravity-hud.cmd:%d: goto inside parenthesized (...) block: %s", nums[i], bl) }
+		}
+		for i, bl := range ls {
+			low := strings.ToLower(bl)
+			for v, setLn := range setVars {
+				if strings.Contains(low, "%"+v+"%") || strings.Contains(low, "%"+v+":") {
+					t.Fatalf("bin/antigravity-hud.cmd:%d: references %%%s%% set in same (...) block (line %d) under DisableDelayedExpansion: %s", nums[i], v, setLn, bl)
+				}
+			}
+		}
+	}
+	for idx, rawLine := range strings.Split(cmdStr, "\r\n") {
+		ln := strings.TrimSpace(rawLine); low := strings.ToLower(ln)
+		if ln == "" || strings.HasPrefix(low, "rem ") || low == "rem" { continue }
+		for _, m := range reIfDef.FindAllStringSubmatch(ln, -1) {
+			if strings.Contains(low, "%"+strings.ToLower(m[1])+":") {
+				t.Fatalf("bin/antigravity-hud.cmd:%d: unsafe %%VAR:...%% on same line as 'if defined %s': %s", idx+1, m[1], ln)
+			}
+		}
+		if strings.HasPrefix(ln, ")") {
+			if blockDepth > 0 { blockDepth-- }
+			if blockDepth == 0 && len(blockLines) > 0 { checkBlock(blockLines, blockLineNums); blockLines, blockLineNums = nil, nil }
+			if strings.HasSuffix(ln, "(") { blockDepth++ }
+			continue
+		}
+		if blockDepth > 0 { blockLines = append(blockLines, ln); blockLineNums = append(blockLineNums, idx+1) }
+		if strings.HasSuffix(ln, "(") { blockDepth++ }
+	}
+	if blockDepth != 0 { t.Fatalf("bin/antigravity-hud.cmd: unbalanced (...) block depth=%d", blockDepth) }
 	mcpRaw, err := os.ReadFile(filepath.Join(root, "mcp_config.json")); if err != nil { t.Fatalf("read mcp_config.json: %v", err) }
 	if !strings.Contains(string(mcpRaw), `"./bin/antigravity-hud"`) || !strings.Contains(string(mcpRaw), `"cwd"`) || !strings.Contains(string(mcpRaw), `"${PLUGIN_ROOT}"`) || strings.Contains(string(mcpRaw), `"/bin/sh"`) {
 		t.Fatalf("mcp_config.json must invoke ./bin/antigravity-hud with cwd=${PLUGIN_ROOT}: %s", mcpRaw)

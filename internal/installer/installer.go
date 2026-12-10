@@ -100,7 +100,7 @@ func formatCmdShim(tgt string) string {
 		norm := strings.ToLower(strings.ReplaceAll(tgt, `\`, "/"))
 		if !isRegularFile(cmdFB) && strings.Contains(norm, "/plugin_data/"+core.PluginName+"/bin/") { cmdFB = filepath.Join(core.PluginInstallDir(), "bin", core.PluginName+".cmd") }
 		escCmd := strings.ReplaceAll(cmdFB, "%", "%%")
-		return "@echo off\r\n" + cmdShimMarker + "\r\nif exist \"" + esc + "\" (\r\n  \"" + esc + "\" %*\r\n  exit /b %errorlevel%\r\n)\r\ncall \"" + escCmd + "\" %*\r\nexit /b %errorlevel%\r\n"
+		return "@echo off\r\n" + cmdShimMarker + "\r\nif exist \"" + esc + "\" goto :run_exe\r\ncall \"" + escCmd + "\" %*\r\nexit /b %errorlevel%\r\n:run_exe\r\n\"" + esc + "\" %*\r\nexit /b %errorlevel%\r\n"
 	}
 	return "@echo off\r\n" + cmdShimMarker + "\r\n\"" + esc + "\" %*\r\nexit /b %errorlevel%\r\n"
 }
