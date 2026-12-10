@@ -316,7 +316,8 @@ exit /b 0
 :prune_bloat
 if exist "%R%\.git" attrib -r -h -s "%R%\.git\*" /s /d >nul 2>&1
 for %%G in (.git .github cmd internal docs) do if exist "%R%\%%G" rmdir /s /q "%R%\%%G" >nul 2>&1
-for %%F in (.gitignore AGENTS.md ARCHITECTURE.md README.md README.zh-CN.md go.mod go.sum) do if exist "%R%\%%F" del /f /q "%R%\%%F" >nul 2>&1
+for %%F in (.gitignore AGENTS.md ARCHITECTURE.md go.mod go.sum) do if exist "%R%\%%F" del /f /q "%R%\%%F" >nul 2>&1
+if exist "%R%\README*.md" del /f /q "%R%\README*.md" >nul 2>&1
 exit /b 0
 
 :dl_file

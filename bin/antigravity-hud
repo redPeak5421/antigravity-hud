@@ -136,7 +136,7 @@ swap() {
     sync_win_live "$CB"
     for f in "$CD"/antigravity-hud-v*-windows-"$ARCH"*; do [ "$f" = "$CB" ] || rm -f "$f" 2>/dev/null; done
     rm -f "$WE" "$PB" "$CD"/.prev-antigravity-hud* 2>/dev/null
-    [ -f "$R/plugin.json" ] && rm -rf "$R/.git" "$R/.github" "$R/.gitignore" "$R/cmd" "$R/internal" "$R/docs" "$R/AGENTS.md" "$R/ARCHITECTURE.md" "$R/README.md" "$R/README.zh-CN.md" "$R/go.mod" "$R/go.sum" 2>/dev/null
+    [ -f "$R/plugin.json" ] && rm -rf "$R/.git" "$R/.github" "$R/.gitignore" "$R/cmd" "$R/internal" "$R/docs" "$R/AGENTS.md" "$R/ARCHITECTURE.md" "$R"/README*.md "$R/go.mod" "$R/go.sum" 2>/dev/null
     cln; export PLUGIN_ROOT="${PLUGIN_ROOT:-$R}"; post_ok "$CB" "${1:-}" "${2:-}"; [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}
   fi
   dst="$S"
@@ -144,7 +144,7 @@ swap() {
     TS="$D/.antigravity-hud.tmp.$$$EXT"; TF="$TS"
     if cp "$src" "$TS" 2>/dev/null && chmod 755 "$TS" 2>/dev/null && "$TS" --version >/dev/null 2>&1 && mv -f "$TS" "$dst" 2>/dev/null; then
       TF=""; rm -f "$CB" "$PB" "$CD"/antigravity-hud-v*-"$OS"-"$ARCH"* "$CD"/.prev-antigravity-hud* 2>/dev/null
-      [ -f "$R/plugin.json" ] && rm -rf "$R/.git" "$R/.github" "$R/.gitignore" "$R/cmd" "$R/internal" "$R/docs" "$R/AGENTS.md" "$R/ARCHITECTURE.md" "$R/README.md" "$R/README.zh-CN.md" "$R/go.mod" "$R/go.sum" 2>/dev/null
+      [ -f "$R/plugin.json" ] && rm -rf "$R/.git" "$R/.github" "$R/.gitignore" "$R/cmd" "$R/internal" "$R/docs" "$R/AGENTS.md" "$R/ARCHITECTURE.md" "$R"/README*.md "$R/go.mod" "$R/go.sum" 2>/dev/null
       cln; post_ok "$dst" "${1:-}" "${2:-}"; wake_agy; [ "$BG" = 1 ] && bye 0; run "$dst" ${1+"$@"}
     fi
     rm -f "$TS" 2>/dev/null; TF=""

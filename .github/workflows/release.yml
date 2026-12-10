@@ -281,6 +281,10 @@ jobs:
               exit 1
             fi
           done
+          if find "$UNPACK_DIR" -maxdepth 1 -name 'README*.md' | grep -q .; then
+            echo "Unexpected README bloat inside antigravity-hud-plugin.zip" >&2
+            exit 1
+          fi
           if find "$UNPACK_DIR" -name '.antigravity-hud-*' | grep -q .; then
             echo "Unexpected cached binary inside antigravity-hud-plugin.zip" >&2
             exit 1

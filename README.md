@@ -11,7 +11,7 @@ Statusline HUD, PTY mouse wrapper, in-terminal image viewer, and turn checkpoint
 [![Render Latency](https://img.shields.io/badge/Render_p99-%3C_3ms-10B981?style=flat-square)](#architecture)
 [![License](https://img.shields.io/badge/License-MIT-64748B?style=flat-square)](LICENSE)
 
-**English** · [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Français](README.fr.md) · [Deutsch](README.de.md)
 
 [Platforms & Terminals](#platforms--terminals) · [Install](#install) · [Update](#update) · [Uninstall](#uninstall) · [Usage](#usage) · [Configuration](#configuration) · [CLI Reference](#cli-reference)
 

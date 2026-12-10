@@ -11,7 +11,7 @@
 [![Render Latency](https://img.shields.io/badge/Render_p99-%3C_3ms-10B981?style=flat-square)](#架构概览)
 [![License](https://img.shields.io/badge/License-MIT-64748B?style=flat-square)](LICENSE)
 
-[English](README.md) · **简体中文**
+[English](README.md) · **简体中文** · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Русский](README.ru.md) · [Français](README.fr.md) · [Deutsch](README.de.md)
 
 [跨平台与全终端支持](#跨平台与全终端支持) · [一键安装](#一键安装) · [在线更新](#在线更新与免重启热生效) · [纯净卸载](#纯净卸载) · [使用说明](#使用说明) · [配置说明](#配置说明与明细) · [命令行参考](#命令行参考)
 
