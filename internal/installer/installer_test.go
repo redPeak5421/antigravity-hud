@@ -69,8 +69,16 @@ func TestZeroTouchAutoInstallSymlinkMarkerAndDynamicShell(t *testing.T) {
 	if IsOSLinkHandlerInstalled() { t.Fatalf("v3 migration must remove legacy OS link handler and never auto-create it") }
 	origVer := core.Version; core.Version = "9.9.9-upgrade"; t.Cleanup(func() { core.Version = origVer }); autoInstallCache.Store(nil)
 	if _, err := EnsureInstalled(); err != nil { t.Fatalf("upgrade stamp refresh: %v", err) }
-	if rawS, _ := os.ReadFile(AutoInstallStampPath()); !strings.Contains(string(rawS), "9.9.9-upgrade") || !strings.HasPrefix(string(rawS), "v3\n") { t.Fatalf("stamp not refreshed for version upgrade: %s", rawS) }
-	core.Version = origVer; autoInstallCache.Store(nil)
+	if rawS, _ := os.ReadFile(AutoInstallStampPath()); !strings.Contains(string(rawS), "9.9.9-upgrade") || !strings.HasPrefix(string(rawS), "v4\n") { t.Fatalf("stamp not refreshed for version upgrade: %s", rawS) }
+	// v3 -> v4 stamp upgrade preserves user osc8Links while rewriting a stale quoted statusLine command.
+	core.Version = origVer
+	_ = core.WriteJSONAtomic(core.PrimaryUserConfigPath(), map[string]any{"theme": "nord", "osc8Links": true, "osc8Actions": true})
+	_ = core.WriteJSONAtomic(core.SettingsJSONPath(), map[string]any{"statusLine": map[string]any{"type": "command", "command": `"` + plugBin + `" render`, "enabled": true}})
+	_ = core.WriteBytesAtomic(AutoInstallStampPath(), []byte("v3\n"+core.Version+"\n"+plugBin+"\n1\n\n\n\n"), 0o600); autoInstallCache.Store(nil)
+	if chg, err := EnsureInstalled(); err != nil || !chg { t.Fatalf("v3->v4 upgrade: %v %v", chg, err) }
+	if rawC, _ := os.ReadFile(core.PrimaryUserConfigPath()); !strings.Contains(string(rawC), `"osc8Links": true`) { t.Fatalf("v3->v4 must preserve user osc8Links: %s", rawC) }
+	if rawSt, _ := os.ReadFile(core.SettingsJSONPath()); !strings.Contains(string(rawSt), formatRenderCommand(plugBin)) { t.Fatalf("v3->v4 must rewrite stale statusLine command: %s", rawSt) }
+	autoInstallCache.Store(nil)
 	if raw, _ := os.ReadFile(core.SettingsJSONPath()); !strings.Contains(string(raw), plugBin) || !isRegularFile(core.PrimaryUserConfigPath()) { t.Fatalf("settings/config: %s", raw) }
 	if runtime.GOOS != "windows" { if tgt, e := os.Readlink(nonHud); e != nil || tgt != plugBin { t.Fatalf("symlink: %q %v", tgt, e) } }
 	if zraw, _ := os.ReadFile(filepath.Join(home, ".zshrc")); !strings.Contains(string(zraw), "_hud_bin") || !strings.Contains(string(zraw), "uninstalled.marker") || !strings.Contains(string(zraw), "_AGY_HUD_ORIG_FN") || strings.Contains(string(zraw), plugBin) { t.Fatalf("zshrc not dynamic: %s", zraw) }
@@ -142,4 +150,73 @@ func TestMultiShellHooksAndWindowsPathShim(t *testing.T) {
 	if remP, remChg, remErr := managePathLink("", true, "windows"); remErr != nil || !remChg || remP != customCmd { t.Fatalf("win shim remove: %q %v %v", remP, remChg, remErr) }
 	if _, err := os.Stat(customCmd); !os.IsNotExist(err) { t.Fatal("win shim still exists after remove") }
 	if !isBootstrapLauncher(filepath.Join("..", "..", "bin", "antigravity-hud.cmd")) { t.Fatal("expected bin/antigravity-hud.cmd recognized as bootstrap launcher") }
+}
+
+func TestWindowsRenderCmdOneDrivePS5AndCaseInsensitivePath(t *testing.T) {
+	// 1. formatRenderCommandForOS & extractBinaryFromRenderCmd on Windows paths.
+	plainWin := `C:\Users\alice\.gemini\config\plugins\antigravity-hud\bin\antigravity-hud.exe`
+	if got := formatRenderCommandForOS(plainWin, "windows", nil); got != plainWin+" render" || strings.Contains(got, `"`) {
+		t.Fatalf("space-free Windows path must be unquoted: %q", got)
+	} else if ex := extractBinaryFromRenderCmd(got); ex != plainWin {
+		t.Fatalf("extract plain Windows path: got %q want %q", ex, plainWin)
+	}
+
+	spacedWin := `C:\Users\John Doe\.gemini\config\plugins\antigravity-hud\bin\antigravity-hud.exe`
+	shortWin := `C:\Users\JOHNDO~1\.gemini\config\plugins\antigravity-hud\bin\antigravity-hud.exe`
+	if got := formatRenderCommandForOS(spacedWin, "windows", func(string) string { return shortWin }); got != shortWin+" render" || strings.Contains(got, `"`) {
+		t.Fatalf("spaced Windows path with 8.3 short path should use unquoted short path: %q", got)
+	}
+
+	parenWin := `C:\Program Files (x86)\Hud\antigravity-hud.exe`
+	wantParen := `cd . && "` + parenWin + `" render`
+	if got := formatRenderCommandForOS(parenWin, "windows", func(p string) string { return p }); got != wantParen || strings.Contains(got, `\"`) {
+		t.Fatalf("fallback spaced/paren Windows path: got %q want %q", got, wantParen)
+	} else if ex := extractBinaryFromRenderCmd(got); ex != parenWin {
+		t.Fatalf("extract cd-prefixed Windows path: got %q want %q", ex, parenWin)
+	}
+
+	uncPlain := `\\server\share\antigravity-hud.exe`
+	if got := formatRenderCommandForOS(uncPlain, "windows", nil); got != uncPlain+" render" {
+		t.Fatalf("UNC plain path: got %q", got)
+	} else if ex := extractBinaryFromRenderCmd(got); ex != uncPlain {
+		t.Fatalf("extract UNC plain path: got %q want %q", ex, uncPlain)
+	}
+	uncSpaced := `\\server\share\my hud\antigravity-hud.exe`
+	if ex := extractBinaryFromRenderCmd(`"` + uncSpaced + `" render`); ex != uncSpaced {
+		t.Fatalf("extract quoted UNC path must preserve leading \\\\: got %q want %q", ex, uncSpaced)
+	}
+
+	// 2. Windows OneDrive Documents redirection + PS5 Restricted policy gating.
+	home := t.TempDir(); oneDrive := filepath.Join(home, "OneDrive"); odDocs := filepath.Join(oneDrive, "Documents")
+	_ = os.MkdirAll(odDocs, 0o755)
+	for _, kv := range [][2]string{{"HOME", home}, {"OneDrive", oneDrive}, {"OneDriveConsumer", ""}, {"OneDriveCommercial", ""}, {"AGY_HUD_SKIP_SHELL_RC", ""}} { t.Setenv(kv[0], kv[1]) }
+	origPS5 := ps5PolicyAllowedFn; ps5PolicyAllowedFn = func() bool { return false }; t.Cleanup(func() { ps5PolicyAllowedFn = origPS5 })
+	odPS7 := filepath.Join(odDocs, "PowerShell", "Microsoft.PowerShell_profile.ps1")
+	odPS5 := filepath.Join(odDocs, "WindowsPowerShell", "Microsoft.PowerShell_profile.ps1")
+	if _, chg, err := manageAllShellHooks(false, "windows"); err != nil || !chg { t.Fatalf("OneDrive windows hooks: %v %v", chg, err) }
+	if raw, err := os.ReadFile(odPS7); err != nil || !strings.Contains(string(raw), shellHookStartMarker) { t.Fatalf("expected OneDrive PS7 profile wired: %v %q", err, raw) }
+	if _, err := os.Stat(odPS5); !os.IsNotExist(err) { t.Fatalf("must not create brand-new PS5 profile when PS5 ExecutionPolicy is Restricted") }
+	// Pre-existing PS5 profile MUST still be updated even when policy probe returns false.
+	_ = os.MkdirAll(filepath.Dir(odPS5), 0o755); _ = os.WriteFile(odPS5, []byte("# existing ps5\n"), 0o644)
+	if _, chg, err := manageAllShellHooks(false, "windows"); err != nil || !chg { t.Fatalf("update existing PS5 profile: %v %v", chg, err) }
+	if raw, err := os.ReadFile(odPS5); err != nil || !strings.Contains(string(raw), shellHookStartMarker) { t.Fatalf("existing PS5 profile not updated: %v %q", err, raw) }
+	if _, chg, err := manageAllShellHooks(true, "windows"); err != nil || !chg { t.Fatalf("remove OneDrive hooks: %v %v", chg, err) }
+	if raw, _ := os.ReadFile(odPS5); strings.TrimSpace(string(raw)) != "# existing ps5" { t.Fatalf("OneDrive PS5 not restored: %q", raw) }
+	if raw, _ := os.ReadFile(odPS7); strings.Contains(string(raw), shellHookStartMarker) { t.Fatalf("OneDrive PS7 marker left behind: %q", raw) }
+
+	// 3. Case-insensitive path comparison helpers & Windows PATH deduplication.
+	if !samePath(`C:\Users\Alice\.local\bin`, `c:\users\alice\.local\bin`, true) || samePath(`C:\Users\Alice`, `c:\users\alice`, false) {
+		t.Fatal("samePath Windows case-insensitivity failed")
+	}
+	if pathMapKey(`C:\Users\Alice`, true) != `c:\users\alice` {
+		t.Fatal("pathMapKey Windows lowercase failed")
+	}
+	lb := filepath.Join(home, ".local", "bin"); _ = os.MkdirAll(lb, 0o755)
+	t.Setenv("AGY_HUD_BIN_LINK_DIR", "")
+	t.Setenv("PATH", strings.ToUpper(lb)+string(os.PathListSeparator)+lb)
+	origSym := symlinkFn; symlinkFn = func(string, string) error { return os.ErrPermission }; t.Cleanup(func() { symlinkFn = origSym })
+	winBin := filepath.Join(home, ".gemini", "config", "plugins", core.PluginName, "bin", "antigravity-hud.exe")
+	if lp, chg, err := managePathLink(winBin, false, "windows"); err != nil || !chg || !samePath(filepath.Dir(lp), lb, true) {
+		t.Fatalf("case-insensitive Windows PATH shim: %q %v %v", lp, chg, err)
+	}
 }

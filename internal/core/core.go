@@ -1,5 +1,5 @@
 package core
-import ("bytes"; "encoding/json"; "errors"; "io"; "os"; "path/filepath"; "slices"; "strings"; "sync/atomic"; "time")
+import ("bytes"; "encoding/json"; "errors"; "io"; "os"; "path/filepath"; "runtime"; "slices"; "strings"; "sync/atomic"; "time")
 type (
 	DrawerKind string; Preset string; LineLayout string; LineWrap string; IconMode string; BarStyle string
 	Rect struct { X int `json:"x"`; Y int `json:"y"`; W int `json:"w"`; H int `json:"h"`; ID string `json:"id"`; ActionURI string `json:"action_uri,omitempty"`; RightURI string `json:"right_uri,omitempty"`; Tooltip string `json:"tooltip,omitempty"` }
@@ -74,7 +74,7 @@ const (
 	HookSessionStart, HookPreInvocation, HookPostInvocation, HookPreToolUse, HookPostToolUse, HookStop, HookUserPromptSubmit = "SessionStart", "PreInvocation", "PostInvocation", "PreToolUse", "PostToolUse", "Stop", "UserPromptSubmit"
 )
 var (
-	Version          = "0.7.8"
+	Version          = "0.7.9"
 	AllDrawerKinds   = []DrawerKind{DrawerQuota, DrawerContext, DrawerMedia, DrawerGit, DrawerAgents, DrawerTools, DrawerCheckpoints, DrawerTheme}
 	PresetCycleOrder = []Preset{PresetCompact, PresetStandard, PresetFull}
 	BuiltInThemes    = []string{"antigravity", "grok-neon", "catppuccin", "tokyo-night", "nord", "gruvbox", "zen-mono", "light"}
@@ -229,7 +229,13 @@ func WriteBytesAtomic(path string, data []byte, perm os.FileMode) error {
 	tmp, err := os.CreateTemp(dir, ".agy-hud-tmp-*"); if err != nil { return err }
 	tmpName, ok := tmp.Name(), false; defer func() { if !ok { _ = os.Remove(tmpName) } }()
 	if err = tmp.Chmod(perm); err != nil { _ = tmp.Close(); return err }; if _, err = tmp.Write(data); err != nil { _ = tmp.Close(); return err }
-	if err = tmp.Close(); err != nil { return err }; if err = os.Rename(tmpName, path); err != nil { return err }; ok = true; return nil
+	if err = tmp.Close(); err != nil { return err }
+	for attempt := 0; ; attempt++ {
+		if err = os.Rename(tmpName, path); err == nil { break }
+		if runtime.GOOS != "windows" || attempt >= 4 { return err }
+		time.Sleep(10 * time.Millisecond)
+	}
+	ok = true; return nil
 }
 func WriteJSONAtomic(path string, v any) error        { b, err := json.MarshalIndent(v, "", "  "); if err != nil { return err }; return WriteBytesAtomic(path, append(b, '\n'), 0o600) }
 func WriteJSONCompactAtomic(path string, v any) error { b, err := json.Marshal(v); if err != nil { return err }; return WriteBytesAtomic(path, append(b, '\n'), 0o600) }

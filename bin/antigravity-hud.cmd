@@ -43,11 +43,11 @@ set "ARCH=amd64"
 if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "ARCH=arm64"
 if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set "ARCH=arm64"
 
-rem Read version from ..\plugin.json (fallback 0.7.8).
+rem Read version from ..\plugin.json (fallback 0.7.9).
 set "V="
 if exist "%R%\plugin.json" call :read_manifest_ver
 if defined V if /i "%V:~0,1%"=="v" set "V=%V:~1%"
-if not defined V set "V=0.7.8"
+if not defined V set "V=0.7.9"
 
 if "%M%"=="git" goto :git_mode
 
@@ -152,6 +152,7 @@ call :release_lock
 if not defined TARGET goto :fail_install
 
 rem Auto-wire settings.json, shell hooks, and PATH shim silently after hydration.
+if not defined PLUGIN_ROOT set "PLUGIN_ROOT=%R%"
 set "_SKIP_POST=0"
 if /i "%A1%"=="install" if /i "%A2%"=="--auto-silent" set "_SKIP_POST=1"
 if "%_SKIP_POST%"=="0" "%TARGET%" install --auto-silent <nul >nul 2>&1
@@ -221,7 +222,10 @@ exit /b 0
 if exist "%LKD%" call :evict_stale_lock
 if exist "%LKD%" exit /b 0
 set "AGY_HUD_BG_HYDRATE=1"
-start "" /b "%ComSpec%" /d /c ""%~f0"" <nul >nul 2>&1
+set "AGY_HUD_SELF=%~f0"
+powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Start-Process -WindowStyle Hidden -FilePath $env:ComSpec -ArgumentList '/d','/s','/c',([char]34+$env:AGY_HUD_SELF+[char]34)" >nul 2>&1
+if errorlevel 1 start "" /b "%ComSpec%" /d /s /c ""%~f0"" <nul >nul 2>&1
+set "AGY_HUD_SELF="
 set "AGY_HUD_BG_HYDRATE="
 exit /b 0
 
@@ -269,6 +273,7 @@ if defined WD if exist "%WD%" rmdir /s /q "%WD%" >nul 2>&1
 exit /b 0
 
 :prune_bloat
+if exist "%R%\.git" attrib -r -h -s "%R%\.git\*" /s /d >nul 2>&1
 for %%G in (.git .github cmd internal docs) do if exist "%R%\%%G" rmdir /s /q "%R%\%%G" >nul 2>&1
 for %%F in (.gitignore AGENTS.md ARCHITECTURE.md README.md go.mod go.sum) do if exist "%R%\%%F" del /f /q "%R%\%%F" >nul 2>&1
 exit /b 0

@@ -4,21 +4,21 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "./bin/antigravity-hud hook session-start",
+        "command": "cd . && \"./bin/antigravity-hud\" hook session-start",
         "timeout": 25
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "./bin/antigravity-hud hook pre-invocation",
+        "command": "cd . && \"./bin/antigravity-hud\" hook pre-invocation",
         "timeout": 5
       }
     ],
     "PostInvocation": [
       {
         "type": "command",
-        "command": "./bin/antigravity-hud hook post-invocation",
+        "command": "cd . && \"./bin/antigravity-hud\" hook post-invocation",
         "timeout": 5
       }
     ],
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "./bin/antigravity-hud hook pre-tool",
+            "command": "cd . && \"./bin/antigravity-hud\" hook pre-tool",
             "timeout": 5
           }
         ]
@@ -40,7 +40,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "./bin/antigravity-hud hook post-tool",
+            "command": "cd . && \"./bin/antigravity-hud\" hook post-tool",
             "timeout": 5
           }
         ]
@@ -49,7 +49,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "./bin/antigravity-hud hook stop",
+        "command": "cd . && \"./bin/antigravity-hud\" hook stop",
         "timeout": 5
       }
     ]

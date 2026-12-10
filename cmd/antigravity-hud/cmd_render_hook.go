@@ -52,7 +52,13 @@ func runHook(ctx context.Context, args []string, r io.Reader, w io.Writer) {
 	norm := strings.ReplaceAll(ev, "_", "-")
 	if (norm == "session-start" || norm == "sessionstart") && os.Remove(installer.FreshWiredMarkerPath()) == nil {
 		msg := fmt.Sprintf("> **✦ Antigravity HUD v%s auto-installed!** Run `/statusline on` or reopen `agy` once if the HUD bar isn't visible yet.", core.Version)
-		if os.Getenv("AGY_HUD_PTY_ACTIVE") != "1" { msg += " Open a new terminal tab (or `source ~/.zshrc`) once to activate direct mouse-click drawers." }
+		if os.Getenv("AGY_HUD_PTY_ACTIVE") != "1" {
+			if runtime.GOOS == "windows" {
+				msg += " Open a new terminal tab once to activate direct mouse-click drawers."
+			} else {
+				msg += " Open a new terminal tab (or `source ~/.zshrc`) once to activate direct mouse-click drawers."
+			}
+		}
 		out.InjectSteps = append(out.InjectSteps, core.NewUserMarkdownHookOutput(msg, "").InjectSteps...)
 	}
 	if json.NewEncoder(w).Encode(out) != nil { writeSafeHookFallback(w, ev) }

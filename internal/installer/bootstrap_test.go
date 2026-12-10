@@ -1,7 +1,7 @@
 package installer
 
 import (
-	"archive/tar"; "bytes"; "compress/gzip"; "crypto/sha256"; "encoding/hex"; "fmt"; "os"; "os/exec"; "path/filepath"; "runtime"; "strings"; "testing"; "time"
+	"archive/tar"; "bytes"; "compress/gzip"; "crypto/sha256"; "encoding/hex"; "encoding/json"; "fmt"; "os"; "os/exec"; "path/filepath"; "runtime"; "strings"; "testing"; "time"
 	"github.com/redpeak5421/antigravity-hud/internal/core"
 )
 
@@ -95,14 +95,44 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	for dl := time.Now().Add(4 * time.Second); time.Now().Before(dl); time.Sleep(25 * time.Millisecond) { if b, _ := os.ReadFile(filepath.Join(p5, "bin", "antigravity-hud")); bytes.Contains(b, []byte("MCP_V055")) { break } }
 	if out, err := runL(filepath.Join(p5, "bin", "antigravity-hud"), env5, "render"); err != nil || !strings.Contains(out, "MCP_V055:render") { t.Fatalf("BG hydration from cold mcp did not swap launcher: %v %q", err, out) }
 
-	// 7. Cross-platform Windows .cmd launcher & mcp_config.json hygiene checks.
+	// 7. Cross-platform Windows .cmd launcher, hooks.json & mcp_config.json hygiene checks.
 	cmdRaw, err := os.ReadFile(filepath.Join(root, "bin", "antigravity-hud.cmd")); if err != nil { t.Fatalf("read bin/antigravity-hud.cmd: %v", err) }
 	cmdStr := string(cmdRaw)
-	if bytes.IndexByte(cmdRaw, 0) >= 0 || strings.HasPrefix(cmdStr, "#!") || !strings.Contains(cmdStr, "@echo off") || !strings.Contains(cmdStr, "antigravity-hud.exe") || !strings.Contains(cmdStr, "certutil.exe") || !strings.Contains(cmdStr, "tar.exe") || !strings.Contains(cmdStr, core.Version) {
+	if bytes.IndexByte(cmdRaw, 0) >= 0 || strings.HasPrefix(cmdStr, "#!") || !strings.Contains(cmdStr, "@echo off") || !strings.Contains(cmdStr, "antigravity-hud.exe") || !strings.Contains(cmdStr, "certutil.exe") || !strings.Contains(cmdStr, "tar.exe") || !strings.Contains(cmdStr, core.Version) || !strings.Contains(cmdStr, "Start-Process -WindowStyle Hidden") || !strings.Contains(cmdStr, "PLUGIN_ROOT") || !bytes.Contains(cmdRaw, []byte("\r\n")) || bytes.Contains(bytes.ReplaceAll(cmdRaw, []byte("\r\n"), nil), []byte("\n")) {
 		t.Fatalf("bin/antigravity-hud.cmd hygiene failed")
 	}
 	mcpRaw, err := os.ReadFile(filepath.Join(root, "mcp_config.json")); if err != nil { t.Fatalf("read mcp_config.json: %v", err) }
 	if !strings.Contains(string(mcpRaw), `"./bin/antigravity-hud"`) || !strings.Contains(string(mcpRaw), `"cwd"`) || !strings.Contains(string(mcpRaw), `"${PLUGIN_ROOT}"`) || strings.Contains(string(mcpRaw), `"/bin/sh"`) {
 		t.Fatalf("mcp_config.json must invoke ./bin/antigravity-hud with cwd=${PLUGIN_ROOT}: %s", mcpRaw)
+	}
+	hooksRaw, err := os.ReadFile(filepath.Join(root, "hooks.json")); if err != nil { t.Fatalf("read hooks.json: %v", err) }
+	var hooksDoc map[string]any
+	if err := json.Unmarshal(hooksRaw, &hooksDoc); err != nil { t.Fatalf("parse hooks.json: %v", err) }
+	var hookCmds []string
+	var collectHookCmds func(any)
+	collectHookCmds = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if c, ok := x["command"].(string); ok { hookCmds = append(hookCmds, c) }
+			for _, vv := range x { collectHookCmds(vv) }
+		case []any:
+			for _, vv := range x { collectHookCmds(vv) }
+		}
+	}
+	collectHookCmds(hooksDoc)
+	if len(hookCmds) < 6 { t.Fatalf("expected >=6 hook commands in hooks.json, got %d", len(hookCmds)) }
+	sessionStartCmd := ""
+	for _, hc := range hookCmds {
+		if !strings.HasPrefix(hc, `cd . && "./bin/antigravity-hud" hook `) {
+			t.Fatalf("hook command must use cmd.exe+sh safe prefix: %q", hc)
+		}
+		if strings.HasSuffix(hc, "hook session-start") { sessionStartCmd = hc }
+	}
+	if sessionStartCmd == "" { t.Fatal("SessionStart hook command missing") }
+	hookTmp := t.TempDir(); _ = os.MkdirAll(filepath.Join(hookTmp, "bin"), 0o755)
+	_ = os.WriteFile(filepath.Join(hookTmp, "bin", "antigravity-hud"), []byte("#!/bin/sh\nprintf '{\"ok\":true}\\n'\n"), 0o755)
+	hcExec := exec.Command("/bin/sh", "-c", sessionStartCmd); hcExec.Dir = hookTmp; hcExec.Env = append(os.Environ(), "CDPATH=/tmp")
+	if out, err := hcExec.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != `{"ok":true}` {
+		t.Fatalf("SessionStart hook sh -c failed: %v %q", err, string(out))
 	}
 }

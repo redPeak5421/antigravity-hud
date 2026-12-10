@@ -11,13 +11,14 @@ type CheckStatus string
 type shellHookSpec struct { shell, path, block string; removeIfEmpty bool }
 
 var (
-	autoInstallCache atomic.Pointer[autoInstallMemo]
-	symlinkFn        = os.Symlink
+	autoInstallCache   atomic.Pointer[autoInstallMemo]
+	symlinkFn          = os.Symlink
+	ps5PolicyAllowedFn = windowsPS5ScriptAllowed
 )
 func init() { updater.PostUpdateSync = syncAfterUpdate }
 
 const (
-	defaultSettingsSchema, shellHookStartMarker, shellHookEndMarker, cmdShimMarker, freedesktopReservedChars = "https://antigravity.google/schemas/v1/settings.json", "# >>> antigravity-hud >>>", "# <<< antigravity-hud <<<", "rem antigravity-hud PATH shim", " \t\n\"'\\><~|&;$*?=#()`"
+	defaultSettingsSchema, shellHookStartMarker, shellHookEndMarker, cmdShimMarker, freedesktopReservedChars, winCmdNeedQuoteChars = "https://antigravity.google/schemas/v1/settings.json", "# >>> antigravity-hud >>>", "# <<< antigravity-hud <<<", "rem antigravity-hud PATH shim", " \t\n\"'\\><~|&;$*?=#()`", " \t\"&|<>()^%!;=,"
 	CheckOK, CheckWarn, CheckFail, CheckInfo CheckStatus                                                     = "ok", "warn", "fail", "info"
 	zshHookBlock  = shellHookStartMarker + "\nif (( $+functions[agy] )) && [[ \"${functions[agy]}\" != *\"_hud_bin\"* ]]; then\n  typeset -g _AGY_HUD_ORIG_FN=\"${functions[agy]}\"\nfi\nunalias agy 2>/dev/null || true\nagy() {\n  local _run_orig='command agy \"$@\"'\n  [[ -n \"${_AGY_HUD_ORIG_FN:-}\" ]] && _run_orig=\"${_AGY_HUD_ORIG_FN}\"\n  if [[ -n \"${AGY_HUD_NO_WRAP:-}\" || -n \"${AGY_HUD_PTY_ACTIVE:-}\" || -n \"${AGY_HUD_DOCK_ACTIVE:-}\" || ! -t 0 || ! -t 1 ]]; then\n    eval \"$_run_orig\"\n    return $?\n  fi\n  local arg\n  for arg in \"$@\"; do\n    case \"$arg\" in\n      -p|--print|--print=*|-p=*|-h|--help|-v|--version)\n        eval \"$_run_orig\"\n        return $?\n        ;;\n    esac\n  done\n  case \"${1:-}\" in\n    plugin|plugins|conversations|usage|acp|auth|login|logout|doctor|version|help)\n      eval \"$_run_orig\"\n      return $?\n      ;;\n  esac\n  local _hud_cfg=\"${AGY_GEMINI_CONFIG_DIR:-$HOME/.gemini/config}\"\n  local _hud_data=\"${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-$_hud_cfg/plugin_data/antigravity-hud}}\"\n  local _hud_bin=\"$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud\"\n  if [[ ! -e \"$_hud_data/state/uninstalled.marker\" && -x \"$_hud_bin\" ]]; then\n    if [[ -n \"${_AGY_HUD_ORIG_FN:-}\" && \"${_AGY_HUD_ORIG_FN}\" == *\"command agy\"* ]]; then\n      _agy_hud_exec() { \"$_hud_bin\" wrap \"$@\"; }\n      eval \"${_AGY_HUD_ORIG_FN//command agy/_agy_hud_exec}\"\n    else\n      \"$_hud_bin\" wrap \"$@\"\n    fi\n  else\n    eval \"$_run_orig\"\n  fi\n}\n" + shellHookEndMarker
 	bashHookBlock = shellHookStartMarker + "\nunalias agy 2>/dev/null || true\nagy() {\n  if [ -n \"${AGY_HUD_NO_WRAP:-}\" ] || [ -n \"${AGY_HUD_PTY_ACTIVE:-}\" ] || [ -n \"${AGY_HUD_DOCK_ACTIVE:-}\" ] || [ ! -t 0 ] || [ ! -t 1 ]; then\n    command agy \"$@\"\n    return $?\n  fi\n  local arg\n  for arg in \"$@\"; do\n    case \"$arg\" in\n      -p|--print|--print=*|-p=*|-h|--help|-v|--version)\n        command agy \"$@\"\n        return $?\n        ;;\n    esac\n  done\n  case \"${1:-}\" in\n    plugin|plugins|conversations|usage|acp|auth|login|logout|doctor|version|help)\n      command agy \"$@\"\n      return $?\n      ;;\n  esac\n  local _hud_cfg=\"${AGY_GEMINI_CONFIG_DIR:-$HOME/.gemini/config}\"\n  local _hud_data=\"${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-$_hud_cfg/plugin_data/antigravity-hud}}\"\n  local _hud_bin=\"$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud\"\n  [ -x \"${_hud_bin}.exe\" ] && _hud_bin=\"${_hud_bin}.exe\"\n  if [ ! -e \"$_hud_data/state/uninstalled.marker\" ] && [ -x \"$_hud_bin\" ]; then\n    \"$_hud_bin\" wrap \"$@\"\n  else\n    command agy \"$@\"\n  fi\n}\n" + shellHookEndMarker
@@ -66,14 +67,24 @@ func isHudSymlinkTarget(t string) bool      { return strings.Contains(strings.To
 func cmdShimPath(dir string) string         { return filepath.Join(dir, core.PluginName+".cmd") }
 func formatCmdShim(tgt string) string       { return "@echo off\r\n" + cmdShimMarker + "\r\n\"" + strings.ReplaceAll(tgt, "%", "%%") + "\" %*\r\nexit /b %errorlevel%\r\n" }
 func isHudCmdShim(p string) bool            { i, e := os.Lstat(p); if e != nil || !i.Mode().IsRegular() || i.Size() > 4096 { return false }; raw, re := os.ReadFile(p); return re == nil && bytes.Contains(raw, []byte(cmdShimMarker)) }
+func samePath(a, b string, isWin bool) bool { if isWin { return strings.EqualFold(a, b) }; return a == b }
+func pathMapKey(p string, isWin bool) string { if isWin { return strings.ToLower(p) }; return p }
+func collectWindowsDocumentsDirs(home, osDocs string, remove bool) []string {
+	var out []string; seen := map[string]struct{}{}
+	add := func(d string) { d = strings.TrimSpace(d); if d == "" { return }; d = filepath.Clean(d); k := strings.ToLower(d); if _, ok := seen[k]; ok { return }; seen[k] = struct{}{}; out = append(out, d) }
+	if strings.TrimSpace(osDocs) != "" { add(osDocs) }
+	for _, envKey := range []string{"OneDrive", "OneDriveConsumer", "OneDriveCommercial"} { if od := strings.TrimSpace(os.Getenv(envKey)); od != "" { if d := filepath.Join(filepath.Clean(od), "Documents"); remove || isDirPath(d) { add(d) } } }
+	if def := filepath.Join(filepath.Clean(home), "Documents"); remove || len(out) == 0 || isDirPath(def) { add(def) }
+	return out
+}
 func ManagePathSymlink(binPath string, remove bool) (string, bool, error) { return managePathLink(binPath, remove, runtime.GOOS) }
 func managePathLink(binPath string, remove bool, goos string) (string, bool, error) {
 	isWin, ov := goos == "windows", strings.TrimSpace(os.Getenv("AGY_HUD_BIN_LINK_DIR")); binName := core.PluginName; if isWin { binName += ".exe" }
 	home, lb := core.HomeDir(), filepath.Join(core.HomeDir(), ".local", "bin"); homeR, lbR := resolveExistingPath(home), resolveExistingPath(lb); var pDirs []string; seen := map[string]struct{}{}
-	addDir := func(d string) { d = filepath.Clean(core.ExpandHome(d)); if d == "" || !filepath.IsAbs(d) { return }; r := resolveExistingPath(d); if _, ok := seen[r]; !ok { seen[r] = struct{}{}; pDirs = append(pDirs, d) } }
-	if ov != "" { d := filepath.Clean(core.ExpandHome(ov)); if !filepath.IsAbs(d) { if abs, e := filepath.Abs(d); e == nil { d = abs } }; addDir(d) } else { for _, p := range filepath.SplitList(os.Getenv("PATH")) { if d := filepath.Clean(core.ExpandHome(p)); d != "" && filepath.IsAbs(d) && pathWithinDir(d, home) && resolveExistingPath(d) != homeR { addDir(d) } } }
+	addDir := func(d string) { d = filepath.Clean(core.ExpandHome(d)); if d == "" || !filepath.IsAbs(d) { return }; r := pathMapKey(resolveExistingPath(d), isWin); if _, ok := seen[r]; !ok { seen[r] = struct{}{}; pDirs = append(pDirs, d) } }
+	if ov != "" { d := filepath.Clean(core.ExpandHome(ov)); if !filepath.IsAbs(d) { if abs, e := filepath.Abs(d); e == nil { d = abs } }; addDir(d) } else { for _, p := range filepath.SplitList(os.Getenv("PATH")) { if d := filepath.Clean(core.ExpandHome(p)); d != "" && filepath.IsAbs(d) && pathWithinDir(d, home) && !samePath(resolveExistingPath(d), homeR, isWin) { addDir(d) } } }
 	if remove {
-		cands := pDirs; if ov == "" { if _, ok := seen[lbR]; !ok { cands = append([]string{lb}, cands...) } }; remP, chg := "", false
+		cands := pDirs; if ov == "" { if _, ok := seen[pathMapKey(lbR, isWin)]; !ok { cands = append([]string{lb}, cands...) } }; remP, chg := "", false
 		for _, d := range cands {
 			if lp := filepath.Join(d, binName); func() bool { i, e := os.Lstat(lp); if e != nil || i.Mode()&os.ModeSymlink == 0 { return false }; t, re := os.Readlink(lp); return re == nil && isHudSymlinkTarget(t) && os.Remove(lp) == nil }() { remP, chg = lp, true }
 			if sp := cmdShimPath(d); isHudCmdShim(sp) && os.Remove(sp) == nil { remP, chg = sp, true }
@@ -82,9 +93,9 @@ func managePathLink(binPath string, remove bool, goos string) (string, bool, err
 	tgt := filepath.Clean(core.ExpandHome(strings.TrimSpace(binPath))); if tgt == "" || tgt == "." { return "", false, nil }
 	canUse := func(d string, mk bool) bool { if mk { _ = os.MkdirAll(d, 0o755) }; return isDirWritable(d) }
 	hasAgy := func(d string) bool { return isRegularFile(filepath.Join(d, "agy")) || (isWin && (isRegularFile(filepath.Join(d, "agy.exe")) || isRegularFile(filepath.Join(d, "agy.cmd")))) }
-	dir := ""; if ov != "" && len(pDirs) > 0 { dir = pDirs[0] } else if _, inP := seen[lbR]; (inP || hasAgy(lb)) && canUse(lb, true) { dir = lb } else { for _, d := range pDirs { if hasAgy(d) && canUse(d, false) { dir = d; break } }; if dir == "" { for _, d := range pDirs { if canUse(d, false) { dir = d; break } } }; if dir == "" && canUse(lb, true) { dir = lb } }
-	if dir == "" { return "", false, nil }; if err := os.MkdirAll(dir, 0o755); err != nil { return "", false, err }; lp := filepath.Join(dir, binName); if resolveExistingPath(lp) == resolveExistingPath(tgt) { return lp, false, nil }
-	if info, err := os.Lstat(lp); err == nil { if info.Mode()&os.ModeSymlink == 0 { return "", false, nil }; if cur, re := os.Readlink(lp); re == nil && filepath.Clean(cur) == tgt { return lp, false, nil } else if re != nil || !isHudSymlinkTarget(cur) { return "", false, nil } }
+	dir := ""; if ov != "" && len(pDirs) > 0 { dir = pDirs[0] } else if _, inP := seen[pathMapKey(lbR, isWin)]; (inP || hasAgy(lb)) && canUse(lb, true) { dir = lb } else { for _, d := range pDirs { if hasAgy(d) && canUse(d, false) { dir = d; break } }; if dir == "" { for _, d := range pDirs { if canUse(d, false) { dir = d; break } } }; if dir == "" && canUse(lb, true) { dir = lb } }
+	if dir == "" { return "", false, nil }; if err := os.MkdirAll(dir, 0o755); err != nil { return "", false, err }; lp := filepath.Join(dir, binName); if samePath(resolveExistingPath(lp), resolveExistingPath(tgt), isWin) { return lp, false, nil }
+	if info, err := os.Lstat(lp); err == nil { if info.Mode()&os.ModeSymlink == 0 { return "", false, nil }; if cur, re := os.Readlink(lp); re == nil && samePath(filepath.Clean(cur), tgt, isWin) { return lp, false, nil } else if re != nil || !isHudSymlinkTarget(cur) { return "", false, nil } }
 	tmp := filepath.Join(dir, fmt.Sprintf(".%s.lnk.%d.%d", core.PluginName, os.Getpid(), time.Now().UnixNano()))
 	if err := symlinkFn(tgt, tmp); err != nil {
 		if !isWin { return "", false, err }
@@ -96,7 +107,7 @@ func managePathLink(binPath string, remove bool, goos string) (string, bool, err
 }
 func removeLegacyOSLinkHandlers() { d := filepath.Join(core.DataDir(), "integrations"); _ = os.RemoveAll(filepath.Join(d, "AntigravityHUDHandler.app")); _ = os.Remove(filepath.Join(d, "antigravity-hud-handler.desktop")) }
 func autoInstallKey() string { return core.Version + "\x00" + core.PluginInstallDir() + "\x00" + core.SettingsJSONPath() + "\x00" + core.SessionStateDir() + "\x00" + core.HomeDir() + "\x00" + os.Getenv("ZDOTDIR") + "\x00" + os.Getenv("SHELL") + "\x00" + os.Getenv("XDG_CONFIG_HOME") + "\x00" + os.Getenv("AGY_HUD_BIN_LINK_DIR") + "\x00" + os.Getenv("AGY_HUD_SKIP_SHELL_RC") + "\x00" + os.Getenv("PATH") }
-func writeAutoInstallStamp(binPath, linkPath string) { sp, stampP := core.SettingsJSONPath(), AutoInstallStampPath(); var stM int64; if si, e := os.Stat(sp); e == nil { stM = si.ModTime().UnixNano() }; raw := "v3\n" + core.Version + "\n" + binPath + "\n" + strconv.FormatInt(stM, 10) + "\n" + linkPath + "\n" + os.Getenv("AGY_HUD_SKIP_SHELL_RC") + "\n" + os.Getenv("AGY_HUD_BIN_LINK_DIR") + "\n"; if core.WriteBytesAtomic(stampP, []byte(raw), 0o600) == nil { if mi, e := os.Stat(stampP); e == nil { autoInstallCache.Store(&autoInstallMemo{key: autoInstallKey(), stampMtime: mi.ModTime().UnixNano(), settingsMtime: stM}) } } }
+func writeAutoInstallStamp(binPath, linkPath string) { sp, stampP := core.SettingsJSONPath(), AutoInstallStampPath(); var stM int64; if si, e := os.Stat(sp); e == nil { stM = si.ModTime().UnixNano() }; raw := "v4\n" + core.Version + "\n" + binPath + "\n" + strconv.FormatInt(stM, 10) + "\n" + linkPath + "\n" + os.Getenv("AGY_HUD_SKIP_SHELL_RC") + "\n" + os.Getenv("AGY_HUD_BIN_LINK_DIR") + "\n"; if core.WriteBytesAtomic(stampP, []byte(raw), 0o600) == nil { if mi, e := os.Stat(stampP); e == nil { autoInstallCache.Store(&autoInstallMemo{key: autoInstallKey(), stampMtime: mi.ModTime().UnixNano(), settingsMtime: stM}) } } }
 func EnsureInstalled() (bool, error) {
 	if v := strings.TrimSpace(os.Getenv("AGY_HUD_AUTO_INSTALL")); v == "0" || strings.EqualFold(v, "false") { return false, nil }
 	sp, stampP, key := core.SettingsJSONPath(), AutoInstallStampPath(), autoInstallKey(); var stM int64; if si, e := os.Stat(sp); e == nil { stM = si.ModTime().UnixNano() }
@@ -110,7 +121,7 @@ func EnsureInstalled() (bool, error) {
 		if raw, re := os.ReadFile(stampP); re == nil {
 			if ls := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n"); len(ls) > 0 {
 				prevSchema = ls[0]
-				if len(ls) == 7 && ls[0] == "v3" && ls[1] == core.Version && ls[2] == binPath && ls[5] == skipRC && ls[6] == linkEnv && (ls[4] == "" || func() bool { _, le := os.Lstat(ls[4]); return le == nil }()) {
+				if len(ls) == 7 && ls[0] == "v4" && ls[1] == core.Version && samePath(ls[2], binPath, runtime.GOOS == "windows") && ls[5] == skipRC && ls[6] == linkEnv && (ls[4] == "" || func() bool { _, le := os.Lstat(ls[4]); return le == nil }()) {
 					stampMatch, stampLink = true, ls[4]; if stM != 0 && ls[3] == strconv.FormatInt(stM, 10) { autoInstallCache.Store(&autoInstallMemo{key: key, stampMtime: stampMtime, settingsMtime: stM}); return false, nil }
 				}
 			}
@@ -126,10 +137,10 @@ func EnsureInstalled() (bool, error) {
 	}
 	if cfgP := core.PrimaryUserConfigPath(); func() bool { _, se := os.Stat(cfgP); return errors.Is(se, os.ErrNotExist) }() {
 		if err := core.WriteJSONAtomic(cfgP, core.DefaultConfig()); err != nil { return false, err }; changed = true
-	} else if prevSchema != "v3" {
+	} else if prevSchema != "v3" && prevSchema != "v4" {
 		if cm, ex, re := readJSONMapPreserveNumbers(cfgP); re == nil && ex { mChg := false; for _, k := range []string{"osc8Links", "osc8Actions"} { if v, ok := cm[k].(bool); ok && v { cm[k], mChg = false, true } }; if mChg && core.WriteJSONAtomic(cfgP, cm) == nil { changed = true } }
 	}
-	if prevSchema != "v3" { removeLegacyOSLinkHandlers(); resetStuckZenSessionStates() }
+	if prevSchema != "v3" && prevSchema != "v4" { removeLegacyOSLinkHandlers(); resetStuckZenSessionStates() }
 	lp, lchg, _ := ManagePathSymlink(binPath, false); if lchg { changed = true }
 	if skipRC != "1" { if _, hchg, _ := manageAllShellHooks(false, runtime.GOOS); hchg { changed = true } }
 	writeAutoInstallStamp(binPath, lp); return changed, nil
@@ -142,7 +153,17 @@ func isExecutableFile(p string) bool { i, e := os.Stat(p); return p != "" && e =
 func isBootstrapLauncher(p string) bool { if p == "" { return false }; f, e := os.Open(p); if e != nil { return false }; defer f.Close(); var b [160]byte; n, _ := f.Read(b[:]); if n >= 2 && b[0] == '#' && b[1] == '!' { return true }; lo := strings.ToLower(p); return (strings.HasSuffix(lo, ".cmd") || strings.HasSuffix(lo, ".bat")) && (bytes.Contains(b[:n], []byte("Antigravity HUD")) || bytes.Contains(bytes.ToLower(b[:n]), []byte("@echo off"))) }
 func isAntigravityHudCommand(cmd string) bool { return strings.Contains(strings.ToLower(strings.TrimSpace(cmd)), "antigravity-hud") }
 func shellSingleQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-func formatRenderCommand(binPath string) string { b := strings.TrimSpace(binPath); if !strings.ContainsAny(b, " \t\"'\\$") { return b + " render" }; if runtime.GOOS == "windows" { return `"` + strings.ReplaceAll(b, `"`, `\"`) + `" render` }; return shellSingleQuote(b) + " render" }
+func formatRenderCommand(binPath string) string { return formatRenderCommandForOS(binPath, runtime.GOOS, windowsShortPath) }
+func formatRenderCommandForOS(binPath, goos string, shortFn func(string) string) string {
+	b := strings.TrimSpace(binPath)
+	if goos == "windows" {
+		if !strings.ContainsAny(b, winCmdNeedQuoteChars) { return b + " render" }
+		if shortFn != nil { if sb := strings.TrimSpace(shortFn(b)); sb != "" && !strings.ContainsAny(sb, winCmdNeedQuoteChars) { return sb + " render" } }
+		return `cd . && "` + strings.ReplaceAll(b, `"`, "") + `" render`
+	}
+	if !strings.ContainsAny(b, " \t\"'\\$") { return b + " render" }
+	return shellSingleQuote(b) + " render"
+}
 func ResolveBinaryPath(explicit string) string {
 	if s := strings.TrimSpace(explicit); s != "" { return filepath.Clean(core.ExpandHome(s)) }
 	pb := filepath.Join(core.PluginInstallDir(), "bin", binaryFilename()); if isRegularFile(pb) { return pb }
@@ -211,10 +232,16 @@ func resetStuckZenSessionStates() {
 	}
 }
 func shellHookTargets(remove bool, goos string) []shellHookSpec {
-	home, sh, seen := filepath.Clean(core.HomeDir()), strings.TrimSpace(os.Getenv("SHELL")), map[string]struct{}{}; var out []shellHookSpec
-	add := func(s shellHookSpec) { c := filepath.Clean(s.path); if _, ok := seen[c]; !ok { seen[c] = struct{}{}; s.path = c; out = append(out, s) } }
-	if goos == "windows" {
-		for _, sub := range []string{"PowerShell", "WindowsPowerShell"} { add(shellHookSpec{"powershell", filepath.Join(home, "Documents", sub, "Microsoft.PowerShell_profile.ps1"), psHookBlock, false}) }
+	isWin, home, sh, seen := goos == "windows", filepath.Clean(core.HomeDir()), strings.TrimSpace(os.Getenv("SHELL")), map[string]struct{}{}; var out []shellHookSpec
+	add := func(s shellHookSpec) { c := filepath.Clean(s.path); k := pathMapKey(c, isWin); if _, ok := seen[k]; !ok { seen[k] = struct{}{}; s.path = c; out = append(out, s) } }
+	if isWin {
+		docDirs := windowsDocumentsDirs(home)
+		if remove { docDirs = append(docDirs, collectWindowsDocumentsDirs(home, "", true)...) }
+		for _, docDir := range docDirs {
+			add(shellHookSpec{"powershell", filepath.Join(docDir, "PowerShell", "Microsoft.PowerShell_profile.ps1"), psHookBlock, false})
+			ps5Path := filepath.Join(docDir, "WindowsPowerShell", "Microsoft.PowerShell_profile.ps1")
+			if remove || isRegularFile(ps5Path) || ps5PolicyAllowedFn() { add(shellHookSpec{"powershell", ps5Path, psHookBlock, false}) }
+		}
 		for _, bf := range []string{".bashrc", ".bash_profile"} { if p := filepath.Join(home, bf); remove || isRegularFile(p) { add(shellHookSpec{"bash", p, bashHookBlock, false}) } }; return out
 	}
 	add(shellHookSpec{"zsh", filepath.Join(home, ".zshrc"), zshHookBlock, false})
@@ -349,12 +376,14 @@ func DetectMultiplexer() (act string, inst []string) {
 	for _, c := range []string{"tmux", "wezterm", "kitty", "zellij"} { if p, e := exec.LookPath(c); e == nil && p != "" { inst = append(inst, c) } }; return act, inst
 }
 func extractBinaryFromRenderCmd(cmd string) string {
-	cmd = strings.TrimSpace(cmd); if cmd == "" { return "" }; rb := cmd; for _, s := range []string{" render", " statusline"} { if strings.HasSuffix(rb, s) { rb = strings.TrimSpace(strings.TrimSuffix(rb, s)); break } }
+	cmd = strings.TrimSpace(cmd); if cmd == "" { return "" }
+	if strings.HasPrefix(cmd, "cd . &&") { cmd = strings.TrimSpace(strings.TrimPrefix(cmd, "cd . &&")) }
+	rb := cmd; for _, s := range []string{" render", " statusline"} { if strings.HasSuffix(rb, s) { rb = strings.TrimSpace(strings.TrimSuffix(rb, s)); break } }
 	if len(rb) >= 2 && rb[0] == '\'' && rb[len(rb)-1] == '\'' { return strings.ReplaceAll(rb[1:len(rb)-1], `'\''`, `'`) }
-	unDQ := func(s string) string { var b strings.Builder; for i := 0; i < len(s); i++ { if s[i] == '\\' && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\') { b.WriteByte(s[i+1]); i++; continue }; b.WriteByte(s[i]) }; return b.String() }
+	unDQ := func(s string) string { var b strings.Builder; for i := 0; i < len(s); i++ { if s[i] == '\\' && i+1 < len(s) && s[i+1] == '"' { b.WriteByte('"'); i++; continue }; b.WriteByte(s[i]) }; return b.String() }
 	if len(rb) >= 2 && rb[0] == '"' && rb[len(rb)-1] == '"' { return unDQ(rb[1 : len(rb)-1]) }
 	if strings.HasPrefix(cmd, "'") { var b strings.Builder; for i := 1; i < len(cmd); { if cmd[i] == '\'' { if strings.HasPrefix(cmd[i:], `'\''`) { b.WriteByte('\''); i += 4; continue }; return b.String() }; b.WriteByte(cmd[i]); i++ }; return b.String() }
-	if strings.HasPrefix(cmd, `"`) { var b strings.Builder; for i := 1; i < len(cmd); i++ { if cmd[i] == '\\' && i+1 < len(cmd) && (cmd[i+1] == '"' || cmd[i+1] == '\\') { b.WriteByte(cmd[i+1]); i++; continue }; if cmd[i] == '"' { return b.String() }; b.WriteByte(cmd[i]) }; return b.String() }
+	if strings.HasPrefix(cmd, `"`) { var b strings.Builder; for i := 1; i < len(cmd); i++ { if cmd[i] == '\\' && i+1 < len(cmd) && cmd[i+1] == '"' { b.WriteByte('"'); i++; continue }; if cmd[i] == '"' { return b.String() }; b.WriteByte(cmd[i]) }; return b.String() }
 	if f := strings.Fields(rb); len(f) > 0 { return f[0] }; return ""
 }
 

@@ -283,7 +283,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				pb, prevB := filepath.Join(plugDir, "bin", binName(goos)), filepath.Join(core.DataDir(), "bin", ".prev-"+binName(goos)); staged := isReg(pb) && !isLauncherFile(pb) && AtomicReplaceFile(pb, prevB, 0o755) == nil
 				if exec.CommandContext(ctx, agy, "plugin", "install", fmt.Sprintf("%s/%s", web, repo)).Run() == nil {
 					if isLauncherFile(pb) { hc, hcancel := context.WithTimeout(ctx, 30*time.Second); _ = exec.CommandContext(hc, pb, "--version").Run(); hcancel() } else if goos == "windows" && !isReg(pb) { if cl := filepath.Join(plugDir, "bin", core.PluginName+".cmd"); isReg(cl) { hc, hcancel := context.WithTimeout(ctx, 30*time.Second); _ = exec.CommandContext(hc, "cmd", "/c", cl, "--version").Run(); hcancel() } }
-					tv := firstNE(readManifestVer(filepath.Join(plugDir, "plugin.json")), curVer, "0.7.8"); res.Method, res.TargetVersion, res.LatestVersion, res.PluginUpdated, res.PluginDir, res.Updated, res.Message = "agy-plugin", tv, tv, true, plugDir, true, fmt.Sprintf("Updated %s via agy plugin install (v%s)", core.PluginName, tv); if isReg(pb) { res.BinaryPath, res.BinaryUpdated = pb, true }; saveCache(tv, tv); finishUpdate(); return res, nil
+					tv := firstNE(readManifestVer(filepath.Join(plugDir, "plugin.json")), curVer, "0.7.9"); res.Method, res.TargetVersion, res.LatestVersion, res.PluginUpdated, res.PluginDir, res.Updated, res.Message = "agy-plugin", tv, tv, true, plugDir, true, fmt.Sprintf("Updated %s via agy plugin install (v%s)", core.PluginName, tv); if isReg(pb) { res.BinaryPath, res.BinaryUpdated = pb, true }; saveCache(tv, tv); finishUpdate(); return res, nil
 				}
 				if staged { _ = os.Remove(prevB) }
 			}
@@ -291,8 +291,8 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		goBin, gerr := exec.LookPath("go"); if gerr != nil { return nil, errors.New("go toolchain not found") }; wd, werr := os.MkdirTemp("", "agy-main-*"); if werr != nil { return nil, werr }; defer os.RemoveAll(wd)
 		tbP := filepath.Join(wd, "main.tar.gz"); if _, _, err = fetchOK(firstNE(mainTB, fmt.Sprintf("%s/%s/archive/refs/heads/main.tar.gz", web, repo)), false, MaxArchiveBytes, tbP); err != nil { return nil, err }
 		srcRoot, serr := ExtractSourceTarGzStrict(tbP, filepath.Join(wd, "src")); if serr != nil { return nil, serr }; if !isReg(filepath.Join(srcRoot, "go.mod")) { return nil, errors.New("main tarball missing go.mod") }
-		tv, bn := firstNE(readManifestVer(filepath.Join(srcRoot, "plugin.json")), curVer, "0.7.8"), binName(goos); built := filepath.Join(wd, "built", bn); _ = os.MkdirAll(filepath.Dir(built), 0o755)
-		vf := NormalizeVersion(tv); if vf == "" || strings.ContainsAny(vf, " \t\r\n'\"$`\\;") { vf = "0.7.8" }
+		tv, bn := firstNE(readManifestVer(filepath.Join(srcRoot, "plugin.json")), curVer, "0.7.9"), binName(goos); built := filepath.Join(wd, "built", bn); _ = os.MkdirAll(filepath.Dir(built), 0o755)
+		vf := NormalizeVersion(tv); if vf == "" || strings.ContainsAny(vf, " \t\r\n'\"$`\\;") { vf = "0.7.9" }
 		cmd := exec.CommandContext(ctx, goBin, "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w -X github.com/redpeak5421/antigravity-hud/internal/core.Version="+vf, "-o", built, "./cmd/antigravity-hud")
 		cmd.Dir, cmd.Env = srcRoot, append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch); if out, berr := cmd.CombinedOutput(); berr != nil { return nil, fmt.Errorf("go build: %w (%s)", berr, strings.TrimSpace(string(out))) }; _ = os.Chmod(built, 0o755)
 		if err = installArt(built, tv, bn, standalone, func(stage string) error {
