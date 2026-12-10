@@ -17,9 +17,10 @@ const (
 )
 
 var (
-	kernel32WinPaths    = syscall.NewLazyDLL("kernel32.dll")
-	procGetShortPathW   = kernel32WinPaths.NewProc("GetShortPathNameW")
-	shell32WinPaths     = syscall.NewLazyDLL("shell32.dll")
+	kernel32WinPaths         = syscall.NewLazyDLL("kernel32.dll")
+	procGetShortPathW        = kernel32WinPaths.NewProc("GetShortPathNameW")
+	procGetUserDefaultUILang = kernel32WinPaths.NewProc("GetUserDefaultUILanguage")
+	shell32WinPaths          = syscall.NewLazyDLL("shell32.dll")
 	procSHGetFolderPath = shell32WinPaths.NewProc("SHGetFolderPathW")
 )
 
@@ -164,4 +165,12 @@ func windowsPS5ScriptAllowed() bool {
 		}
 	}
 	return false
+}
+
+func windowsSystemIsChinese() bool {
+	if procGetUserDefaultUILang.Find() != nil {
+		return false
+	}
+	r1, _, _ := procGetUserDefaultUILang.Call()
+	return uint16(r1)&0x3ff == 0x04
 }

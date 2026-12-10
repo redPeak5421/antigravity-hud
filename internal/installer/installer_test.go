@@ -339,3 +339,109 @@ func TestCleanupIfPluginRemovedRespectsSwapAndRestoresCleanReinstall(t *testing.
 		t.Fatal("subsequent silent poll must not create uninstalled.marker")
 	}
 }
+
+func TestCleanUninstallRemovesAllArtifactsAndRespectsLogChoice(t *testing.T) {
+	setupFixture := func(t *testing.T) (home, agyDir, cfgDir, plugDir, dataDir, linkDir, xdgData, brainKeep, brainScratch, secCfg, deskFile, logFile string) {
+		t.Helper()
+		home = t.TempDir()
+		agyDir, cfgDir = filepath.Join(home, ".gemini", "antigravity-cli"), filepath.Join(home, ".gemini", "config")
+		plugDir, dataDir = filepath.Join(cfgDir, "plugins", core.PluginName), filepath.Join(cfgDir, "plugin_data", core.PluginName)
+		linkDir, xdgData = filepath.Join(home, "custom-bin"), filepath.Join(home, ".local", "share")
+		for _, kv := range [][2]string{
+			{"HOME", home}, {"ANTIGRAVITY_APP_DATA_DIR", agyDir}, {"AGY_GEMINI_CONFIG_DIR", cfgDir},
+			{"AGY_HUD_DATA_DIR", dataDir}, {"PLUGIN_DATA", dataDir}, {"PLUGIN_ROOT", ""},
+			{"AGY_HUD_CONFIG", ""}, {"AGY_HUD_AUTO_INSTALL", ""}, {"AGY_HUD_BIN_LINK_DIR", linkDir},
+			{"AGY_HUD_SKIP_SHELL_RC", ""}, {"AGY_HUD_SKIP_OS_REGISTER", "1"}, {"AGY_HUD_SKIP_AGY_UNINSTALL", "1"},
+			{"XDG_DATA_HOME", xdgData}, {"ZDOTDIR", ""}, {"XDG_CONFIG_HOME", ""}, {"SHELL", "/bin/zsh"},
+		} {
+			t.Setenv(kv[0], kv[1])
+		}
+		for _, d := range []string{filepath.Join(plugDir, "bin"), linkDir, agyDir, filepath.Join(xdgData, "applications")} {
+			_ = os.MkdirAll(d, 0o755)
+		}
+		_ = os.WriteFile(filepath.Join(plugDir, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.7.13"}`), 0o644)
+		plugBin := filepath.Join(plugDir, "bin", binaryFilename())
+		_ = os.WriteFile(plugBin, []byte("#!/bin/sh\necho ok\n"), 0o755)
+		_ = os.WriteFile(core.SettingsJSONPath(), []byte(`{"bigInt":9007199254740993,"statusLine":{"type":"command","command":"/usr/local/bin/other-hud","padding":1}}`), 0o600)
+		_ = os.WriteFile(filepath.Join(home, ".zshrc"), []byte("# user zshrc\n"), 0o644)
+
+		if _, err := Install(InstallOptions{BinPath: plugBin, SetupLinks: true}); err != nil {
+			t.Fatalf("Install fixture: %v", err)
+		}
+		// Seed secondary config, caches, staged media, stashes, checkpoints, OS desktop file, brain scratch, sibling staging dir, and logs.
+		secCfg = core.SecondaryUserConfigPath()
+		_ = core.WriteJSONAtomic(secCfg, map[string]any{"theme": "nord"})
+		deskFile = filepath.Join(xdgData, "applications", "antigravity-hud-handler.desktop")
+		_ = os.WriteFile(deskFile, []byte("[Desktop Entry]\n"), 0o644)
+		_ = core.WriteBytesAtomic(filepath.Join(core.StagedMediaDir("c1"), "img.png"), []byte("png"), 0o600)
+		_ = core.WriteJSONAtomic(core.StashesIndexPath(), []byte("[]"))
+		_ = core.AppendJSONL(core.CheckpointsLogPath("c1"), core.CheckpointEntry{Turn: 1, CommitSHA: "abc1234"})
+		brainKeep = filepath.Join(core.BrainDir("c1"), ".system_generated", "logs", "transcript.jsonl")
+		_ = core.WriteBytesAtomic(brainKeep, []byte("{}\n"), 0o600)
+		brainScratch = filepath.Join(core.BrainDir("c1"), "scratch", "hud-staged")
+		_ = core.WriteBytesAtomic(filepath.Join(brainScratch, "a.png"), []byte("png"), 0o600)
+		_ = os.MkdirAll(filepath.Join(filepath.Dir(plugDir), "."+core.PluginName+".stage-999"), 0o755)
+		logFile = core.PluginLogPath()
+		if !isRegularFile(logFile) {
+			t.Fatalf("expected Install() to create lifecycle log at %s", logFile)
+		}
+		return
+	}
+
+	t.Run("keep logs", func(t *testing.T) {
+		home, _, _, plugDir, dataDir, linkDir, _, brainKeep, brainScratch, secCfg, deskFile, logFile := setupFixture(t)
+		logsInfo := DiscoverPluginLogs()
+		if len(logsInfo.Files) == 0 || logsInfo.TotalBytes <= 0 {
+			t.Fatalf("DiscoverPluginLogs failed: %+v", logsInfo)
+		}
+		rep, err := CleanUninstall(CleanUninstallOptions{RestorePrevious: true, DeleteLogs: false, SkipAgyPluginCLI: true})
+		if err != nil {
+			t.Fatalf("CleanUninstall(keep logs): %v", err)
+		}
+		if !rep.WasInstalled || !rep.PluginDirRemoved || !rep.RestoredPrevious || rep.RestoredCommand != "/usr/local/bin/other-hud" || !rep.LogsKept || rep.LogsDeleted || rep.DataDirRemoved {
+			t.Fatalf("unexpected report: %+v", rep)
+		}
+		for _, gone := range []string{
+			plugDir, secCfg, filepath.Dir(secCfg), deskFile, brainScratch,
+			filepath.Join(dataDir, "config.json"), filepath.Join(dataDir, "cache"), filepath.Join(dataDir, "state"),
+			filepath.Join(dataDir, "staged"), filepath.Join(dataDir, "stashes"), filepath.Join(dataDir, "checkpoints"),
+			filepath.Join(dataDir, "integrations"), filepath.Join(linkDir, binaryFilename()),
+			filepath.Join(filepath.Dir(plugDir), "."+core.PluginName+".stage-999"),
+		} {
+			if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+				t.Errorf("expected %s to be deleted during clean uninstall", gone)
+			}
+		}
+		if !isRegularFile(logFile) {
+			t.Fatalf("expected plugin log %s to be preserved when DeleteLogs=false", logFile)
+		}
+		if !isRegularFile(brainKeep) {
+			t.Fatalf("non-HUD brain transcript %s must NEVER be deleted", brainKeep)
+		}
+		if raw, _ := os.ReadFile(core.SettingsJSONPath()); !strings.Contains(string(raw), "9007199254740993") || !strings.Contains(string(raw), "/usr/local/bin/other-hud") || strings.Contains(string(raw), "antigravity-hud") {
+			t.Fatalf("settings.json not cleanly restored: %s", raw)
+		}
+		if zraw, _ := os.ReadFile(filepath.Join(home, ".zshrc")); strings.TrimSpace(string(zraw)) != "# user zshrc" {
+			t.Fatalf(".zshrc not cleanly restored: %q", zraw)
+		}
+	})
+
+	t.Run("delete logs", func(t *testing.T) {
+		_, _, _, plugDir, dataDir, _, _, brainKeep, brainScratch, _, _, logFile := setupFixture(t)
+		rep, err := CleanUninstall(CleanUninstallOptions{RestorePrevious: true, DeleteLogs: true, SkipAgyPluginCLI: true})
+		if err != nil {
+			t.Fatalf("CleanUninstall(delete logs): %v", err)
+		}
+		if !rep.PluginDirRemoved || !rep.DataDirRemoved || !rep.LogsDeleted || rep.LogsKept {
+			t.Fatalf("unexpected report: %+v", rep)
+		}
+		for _, gone := range []string{plugDir, dataDir, logFile, brainScratch} {
+			if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+				t.Errorf("expected %s to be completely removed when DeleteLogs=true", gone)
+			}
+		}
+		if !isRegularFile(brainKeep) {
+			t.Fatalf("non-HUD brain transcript %s must NEVER be deleted", brainKeep)
+		}
+	})
+}

@@ -90,7 +90,7 @@ What happens automatically when you launch `agy` after `agy plugin install` (zer
   - Installs CLI access onto `PATH`: an atomic `antigravity-hud` symlink in `~/.local/bin` (or an active user-writable `$PATH` directory) on Unix, or a **no-admin `antigravity-hud.cmd` PATH shim** on Windows whenever symlink creation is unavailable.
   - Installs idempotent, dynamic path-free `agy` PTY wrapper hooks across **`zsh`** (`~/.zshrc` & `$ZDOTDIR/.zshrc`), **`bash`** (`~/.bashrc` & existing `~/.bash_profile`), **`fish`** (`~/.config/fish/conf.d/antigravity-hud.fish`), and **Windows `PowerShell`** (`Documents\PowerShell\Microsoft.PowerShell_profile.ps1` & `Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1`; opt out with `AGY_HUD_SKIP_SHELL_RC=1` or `--shell-hook=false`), and notifies active sessions to repaint.
   - On the very first launch before `settings.json` ever had `statusLine`, `agy` loads `settings.json` at process startup — if the HUD bar isn't already visible in that initial session, run `/statusline on` or reopen `agy` once (and open a new terminal tab or reload your shell profile once to activate direct mouse-click drawers).
-- Explicit `antigravity-hud uninstall` (optional `--restore`) removes the managed symlink / Windows `.cmd` PATH shim and all managed shell hooks, and writes `uninstalled.marker` so auto-install stays off until you either run `antigravity-hud install` manually or re-run `agy plugin install ...`.
+- **Pure / Clean Uninstall (`antigravity-hud uninstall` / `clean-uninstall` / `purge`):** Automatically unregisters and deletes the plugin bundle (`plugins/antigravity-hud`), removes `statusLine` (restoring any previously backed-up command by default), cleans all managed shell hooks (deleting HUD-created empty PowerShell/fish profile files), removes PATH symlinks / Windows `.cmd` shims, unregisters OS `agy-hud://` link handlers, and wipes all plugin configs, caches, session state, staged media, stashes, checkpoints, `brain/*/scratch/hud-staged`, and temp artifacts — while **prompting interactively to confirm whether to also delete plugin logs (`plugin_data/antigravity-hud/logs/`)** (scriptable via `--delete-logs`, `--keep-logs`, or `-y`). Pass `--soft` to only unwire hooks/`statusLine` without deleting data files.
 - `antigravity-hud install [--stack] [--shell-hook=false]` remains available for custom flags (such as rendering below `agy`'s default bar or disabling the PTY wrapper) or manual repair, and `antigravity-hud doctor` runs zero-network diagnostics.
 
 Alternative installs from source:
@@ -207,7 +207,8 @@ antigravity-hud theme [name|next|list]
 antigravity-hud action <agy-hud://...>                Dispatch an interactive action URI
 antigravity-hud install [--stack] [--shell-hook=false]  # optional custom flags or manual repair (auto-wired on first session)
 antigravity-hud update [--check|--version vX.Y.Z|--main|--force|--repo owner/repo|--json]
-antigravity-hud uninstall [--restore]                 Remove statusLine, PATH symlink & shell hook (writes uninstalled.marker)
+antigravity-hud uninstall [--delete-logs|--keep-logs|-y|--soft] [--restore]   Clean uninstall (auto-removes all plugin files & hooks; prompts for logs)
+antigravity-hud clean-uninstall [--delete-logs|--keep-logs|-y]                Alias for pure/clean uninstall (`purge`)
 antigravity-hud setup-links                           Generate tmux, WezTerm, and OS agy-hud:// handlers
 antigravity-hud doctor                                Run CLI, settings, binary, and cached-update checks
 antigravity-hud hook <event>                          Lifecycle hook handler for hooks.json
@@ -269,7 +270,7 @@ agy plugin install https://github.com/redpeak5421/antigravity-hud
   - Unix 平台在 `~/.local/bin`（或用户可写 `$PATH` 目录）维护 `antigravity-hud` 软链接；**Windows 平台在无管理员权限/未开启开发者模式时自动降级写入轻量 `antigravity-hud.cmd` PATH 垫片**。
   - 自动幂等写入无硬编码路径动态 `agy` PTY 封装钩子，全面覆盖 **`zsh`**（`~/.zshrc` 及 `$ZDOTDIR/.zshrc`）、**`bash`**（`~/.bashrc` 及已有 `~/.bash_profile`）、**`fish`**（`~/.config/fish/conf.d/antigravity-hud.fish`）与 **Windows `PowerShell`**（PowerShell 7 与 Windows PowerShell 5.1 配置文件，可通过 `AGY_HUD_SKIP_SHELL_RC=1` 或 `--shell-hook=false` 关闭）。
   - 若全新机器首次启动 `agy` 时 `settings.json` 原先尚无 `statusLine` 而未在当次立即显示，运行一次 `/statusline on` 或重开一次 `agy` 即可；新开终端标签页（或重载一次 Shell 配置）即可启用直连 PTY/ConPTY 鼠标单击抽屉。
-- 显式运行 `antigravity-hud uninstall`（可选 `--restore`）会移除托管软链接 / Windows `.cmd` PATH 垫片及所有已写入的 Shell 钩子，并写入 `uninstalled.marker` 停止自动安装，直到手动运行 `antigravity-hud install` 或重新执行 `agy plugin install ...`。
+- **纯净卸载（`antigravity-hud uninstall` / `clean-uninstall` / `purge`）：** 自动注销并删除插件目录（`plugins/antigravity-hud`）、移除 `settings.json` 中的 `statusLine`（默认自动恢复先前备份的原状态栏命令）、清理全部 Shell 钩子（并删除仅由插件创建的空 PowerShell/fish 配置文件）、移除 PATH 软链接 / Windows `.cmd` 垫片、反注册并删除系统 `agy-hud://` 协议处理器，同时彻底清理所有插件配置、缓存、会话状态、暂存图片、草稿箱、检查点、`brain/*/scratch/hud-staged` 与临时文件；对**插件日志文件（`plugin_data/antigravity-hud/logs/`）会交互式询问用户确认是否一并删除**（非交互场景可用 `--delete-logs`、`--keep-logs` 或 `-y` 指定）。若只想临时解绑保留文件，可附加 `--soft`。
 - 如需自定义参数或手动修复，仍可运行 `antigravity-hud install [--stack] [--shell-hook=false]`；使用 `antigravity-hud doctor` 进行零网络诊断。源码安装方式见上方 [Install](#install)。
 
 ### 在线更新与免重启热生效

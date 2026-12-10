@@ -85,7 +85,7 @@ func cleanupIfPluginRemovedWithExe(exeOverride, pluginRootEnv string) bool {
 	if strings.TrimSpace(pluginRootEnv) != "" || isRegularFile(filepath.Join(core.PluginInstallDir(), "plugin.json")) { return false }
 	exe := strings.TrimSpace(exeOverride); if exe == "" { var err error; if exe, err = os.Executable(); err != nil || strings.TrimSpace(exe) == "" { return false } }
 	if !pathWithinDir(exe, filepath.Join(core.DataDir(), "bin")) || IsPluginSwapInProgress() { return false }
-	if isRegularFile(AutoInstallStampPath()) { _, _ = Uninstall(true); _ = os.Remove(UninstalledMarkerPath()) }
+	if isRegularFile(AutoInstallStampPath()) { _, _ = CleanUninstall(CleanUninstallOptions{RestorePrevious: true, DeleteLogs: false, SkipAgyPluginCLI: true, ExecutablePath: exe}) }
 	return true
 }
 func resolveExistingPath(p string) string  { c := filepath.Clean(p); if r, e := filepath.EvalSymlinks(c); e == nil && r != "" { return filepath.Clean(r) }; for cur, tail := c, ""; ; { par := filepath.Dir(cur); if par == cur { return c }; if tail == "" { tail = filepath.Base(cur) } else { tail = filepath.Join(filepath.Base(cur), tail) }; if r, e := filepath.EvalSymlinks(par); e == nil && r != "" { return filepath.Join(filepath.Clean(r), tail) }; cur = par } }
@@ -100,9 +100,9 @@ func formatCmdShim(tgt string) string {
 		norm := strings.ToLower(strings.ReplaceAll(tgt, `\`, "/"))
 		if !isRegularFile(cmdFB) && strings.Contains(norm, "/plugin_data/"+core.PluginName+"/bin/") { cmdFB = filepath.Join(core.PluginInstallDir(), "bin", core.PluginName+".cmd") }
 		escCmd := strings.ReplaceAll(cmdFB, "%", "%%")
-		return "@echo off\r\n" + cmdShimMarker + "\r\nif exist \"" + esc + "\" goto :run_exe\r\ncall \"" + escCmd + "\" %*\r\nexit /b %errorlevel%\r\n:run_exe\r\n\"" + esc + "\" %*\r\nexit /b %errorlevel%\r\n"
+		return "@echo off\r\n" + cmdShimMarker + "\r\nif exist \"" + esc + "\" goto :run_exe\r\ncall \"" + escCmd + "\" %* & exit /b\r\n:run_exe\r\n\"" + esc + "\" %* & exit /b\r\n"
 	}
-	return "@echo off\r\n" + cmdShimMarker + "\r\n\"" + esc + "\" %*\r\nexit /b %errorlevel%\r\n"
+	return "@echo off\r\n" + cmdShimMarker + "\r\n\"" + esc + "\" %* & exit /b\r\n"
 }
 func isHudCmdShim(p string) bool            { i, e := os.Lstat(p); if e != nil || !i.Mode().IsRegular() || i.Size() > 4096 { return false }; raw, re := os.ReadFile(p); return re == nil && bytes.Contains(raw, []byte(cmdShimMarker)) }
 func samePath(a, b string, isWin bool) bool { if isWin { return strings.EqualFold(a, b) }; return a == b }
@@ -186,7 +186,9 @@ func EnsureInstalled() (bool, error) {
 	if prevSchema != "v3" && prevSchema != "v4" && prevSchema != "v5" && prevSchema != "v6" { removeLegacyOSLinkHandlers(); resetStuckZenSessionStates() }
 	lp, lchg, _ := ManagePathSymlink(binPath, false); if lchg { changed = true }
 	if skipRC != "1" { if _, hchg, _ := manageAllShellHooks(false, runtime.GOOS); hchg { changed = true } }
-	writeAutoInstallStamp(binPath, lp); return changed, nil
+	writeAutoInstallStamp(binPath, lp)
+	if changed { core.AppendPluginLog("auto-install", binPath) }
+	return changed, nil
 }
 func syncAfterUpdate(binPath string) { if IsUninstalled() { return }; inst := isRegularFile(filepath.Join(core.PluginInstallDir(), "plugin.json")); if !inst { if st, ex, e := readJSONMapPreserveNumbers(core.SettingsJSONPath()); e == nil && ex { if sl, ok := st["statusLine"].(map[string]any); ok { if ec, _ := sl["command"].(string); isAntigravityHudCommand(ec) { inst = true } } } }; if !inst { return }; autoInstallCache.Store(nil); _ = os.Remove(AutoInstallStampPath()); _, _ = EnsureInstalled(); if strings.TrimSpace(binPath) != "" && !pathWithinDir(binPath, core.PluginInstallDir()) { _, _, _ = ManagePathSymlink(binPath, false) } }
 func binaryFilename() string { if runtime.GOOS == "windows" { return core.PluginName + ".exe" }; return core.PluginName }
@@ -274,7 +276,8 @@ func Install(opts InstallOptions) (*InstallReport, error) {
 	if lp, lchg, lerr := ManagePathSymlink(binPath, false); lerr == nil { rep.BinLinkPath, rep.BinLinkUpdated = lp, lchg }
 	if os.Getenv("AGY_HUD_SKIP_SHELL_RC") != "1" { rem := opts.ShellHook != nil && !*opts.ShellHook; hp, chg, herr := manageAllShellHooks(rem, runtime.GOOS); if herr != nil { return rep, herr }; rep.ShellHookPath = hp; if chg { rep.ShellHookUpdated = true; rep.ShellHookRemoved = rem } }
 	writeAutoInstallStamp(binPath, rep.BinLinkPath)
-	if opts.SetupLinks { lr, err := SetupOSLinksWithOptions(LinksSetupOptions{BinPath: binPath, RegisterWithOS: true}); if err != nil { return rep, fmt.Errorf("installer: setup links: %w", err) }; rep.LinksReport = lr }; return rep, nil
+	if opts.SetupLinks { lr, err := SetupOSLinksWithOptions(LinksSetupOptions{BinPath: binPath, RegisterWithOS: true}); if err != nil { return rep, fmt.Errorf("installer: setup links: %w", err) }; rep.LinksReport = lr }
+	core.AppendPluginLog("install", rep.Command); return rep, nil
 }
 func Uninstall(restorePrevious bool) (*UninstallReport, error) {
 	sp := core.SettingsJSONPath(); rep := &UninstallReport{SettingsPath: sp, DataDir: core.DataDir()}
@@ -310,9 +313,9 @@ func shellHookTargets(remove bool, goos string) []shellHookSpec {
 		docDirs := windowsDocumentsDirs(home)
 		if remove { docDirs = append(docDirs, collectWindowsDocumentsDirs(home, "", true)...) }
 		for _, docDir := range docDirs {
-			add(shellHookSpec{"powershell", filepath.Join(docDir, "PowerShell", "Microsoft.PowerShell_profile.ps1"), psHookBlock, false})
+			add(shellHookSpec{"powershell", filepath.Join(docDir, "PowerShell", "Microsoft.PowerShell_profile.ps1"), psHookBlock, true})
 			ps5Path := filepath.Join(docDir, "WindowsPowerShell", "Microsoft.PowerShell_profile.ps1")
-			if remove || isRegularFile(ps5Path) || ps5PolicyAllowedFn() { add(shellHookSpec{"powershell", ps5Path, psHookBlock, false}) }
+			if remove || isRegularFile(ps5Path) || ps5PolicyAllowedFn() { add(shellHookSpec{"powershell", ps5Path, psHookBlock, true}) }
 		}
 		for _, bf := range []string{".bashrc", ".bash_profile"} { if p := filepath.Join(home, bf); remove || isRegularFile(p) { add(shellHookSpec{"bash", p, bashHookBlock, false}) } }; return out
 	}
@@ -333,7 +336,7 @@ func manageShellHook(spec shellHookSpec, remove bool) (bool, error) {
 	if remove {
 		if ei < 0 { return false, nil }; if ei < len(ex) && ex[ei] == '\r' { ei++ }; if ei < len(ex) && ex[ei] == '\n' { ei++ }; bef, aft := ex[:si], ex[ei:]
 		if strings.HasSuffix(bef, "\n\n") && (aft == "" || strings.HasPrefix(aft, "\n")) { bef = strings.TrimSuffix(bef, "\n") }; out = bef + aft
-		if spec.removeIfEmpty && strings.TrimSpace(out) == "" { return true, os.Remove(spec.path) }
+		if spec.removeIfEmpty && strings.TrimSpace(out) == "" { err := os.Remove(spec.path); if err == nil && spec.shell == "powershell" { _ = os.Remove(filepath.Dir(spec.path)) }; return true, err }
 	} else if ei >= 0 { out = ex[:si] + spec.block + ex[ei:] } else if ex == "" { out = spec.block + "\n" } else { sep := "\n"; if !strings.HasSuffix(ex, "\n") { sep = "\n\n" } else if strings.HasSuffix(ex, "\n\n") { sep = "" }; out = ex + sep + spec.block + "\n" }
 	if out == ex { return false, nil }; _ = os.MkdirAll(filepath.Dir(spec.path), 0o755); return true, core.WriteBytesAtomic(spec.path, []byte(out), perm)
 }

@@ -48,12 +48,12 @@ set "ARCH=amd64"
 if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "ARCH=arm64"
 if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set "ARCH=arm64"
 
-rem Read version from ..\plugin.json (fallback 0.7.13).
+rem Read version from ..\plugin.json (fallback 0.8.13).
 set "V="
 if exist "%R%\plugin.json" call :read_manifest_ver
-if not defined V set "V=0.7.13"
+if not defined V set "V=0.8.13"
 if /i "%V:~0,1%"=="v" set "V=%V:~1%"
-if not defined V set "V=0.7.13"
+if not defined V set "V=0.8.13"
 
 if "%M%"=="git" goto :git_mode
 
@@ -104,8 +104,7 @@ if not "%MCP%"=="1" goto :exec_cold_live
 "%LIVE%" help 2>nul | findstr /i "mcp" >nul 2>&1
 if errorlevel 1 goto :ps_mcp
 :exec_cold_live
-"%LIVE%" %*
-exit /b %errorlevel%
+"%LIVE%" %* & exit /b
 
 :cold_use_prev
 call :detach_hydrate
@@ -113,8 +112,7 @@ if not "%MCP%"=="1" goto :exec_cold_prev
 "%PB%" help 2>nul | findstr /i "mcp" >nul 2>&1
 if errorlevel 1 goto :ps_mcp
 :exec_cold_prev
-"%PB%" %*
-exit /b %errorlevel%
+"%PB%" %* & exit /b
 
 :hydrate_fg
 set "LO=0"
@@ -174,8 +172,7 @@ call :release_lock
 del /f /q "%PB%" "%CDIR%\.prev-antigravity-hud*" >nul 2>&1
 :exec_cb
 if "%BG%"=="1" exit /b 0
-"%CB%" %*
-exit /b %errorlevel%
+"%CB%" %* & exit /b
 
 :copy_to_cb
 set "TB=%CDIR%\.hud.tmp.%RANDOM%.exe"
@@ -237,8 +234,7 @@ call :release_lock
 if not exist "%CB%" goto :fail_build
 :exec_git_cb
 if "%BG%"=="1" exit /b 0
-"%CB%" %*
-exit /b %errorlevel%
+"%CB%" %* & exit /b
 
 :check_cfg_dir
 set "_GC="

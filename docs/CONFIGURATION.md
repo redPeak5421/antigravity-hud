@@ -78,14 +78,14 @@ Configuration is resolved from **lowest to highest precedence** across 4 layers 
 
 ### Multi-Shell Auto-Hooks & Windows No-Admin PATH Shim / 多 Shell 自动钩子与 Windows 免管理员 PATH 垫片
 
-During zero-touch auto-bootstrap (or `antigravity-hud install`), `antigravity-hud` idempotently wires the dynamic path-free `agy` PTY/ConPTY wrapper across all detected shells (`antigravity-hud uninstall` cleans every managed entry):
+During zero-touch auto-bootstrap (or `antigravity-hud install`), `antigravity-hud` idempotently wires the dynamic path-free `agy` PTY/ConPTY wrapper across all detected shells (`antigravity-hud uninstall` performs a clean uninstall removing every managed hook, plugin file, cache, config, and shim, while prompting whether to delete plugin logs; pass `--delete-logs`, `--keep-logs`, or `--soft` as needed):
 - **`zsh`:** `~/.zshrc` (and `$ZDOTDIR/.zshrc`)
 - **`bash`:** `~/.bashrc` (and `~/.bash_profile` if already present, pure bash syntax)
 - **`fish`:** `~/.config/fish/conf.d/antigravity-hud.fish` (managed when `~/.config/fish` exists or `$SHELL` ends with `/fish`)
 - **Windows `PowerShell`:** `Documents\PowerShell\Microsoft.PowerShell_profile.ps1` (PowerShell 7+) and `Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1` (Windows PowerShell 5.1)
 - **CLI `PATH` Access:** Atomic symlink (`antigravity-hud`) on macOS/Linux/WSL2; automatic no-admin `antigravity-hud.cmd` shim on Windows when `os.Symlink` is unavailable.
 
-在零接触自举（或运行 `antigravity-hud install`）期间，会自动幂等配置全部已检测 Shell 的动态无路径 `agy` PTY/ConPTY 钩子（`zsh`、`bash`、`fish` 与 Windows PowerShell 7 / 5.1），并在 Unix 下创建 `PATH` 软链接、在 Windows 无管理员权限/开发者模式时自动降级写入轻量 `antigravity-hud.cmd` PATH 垫片；运行 `antigravity-hud uninstall` 会一键完整清理上述所有托管项。
+在零接触自举（或运行 `antigravity-hud install`）期间，会自动幂等配置全部已检测 Shell 的动态无路径 `agy` PTY/ConPTY 钩子（`zsh`、`bash`、`fish` 与 Windows PowerShell 7 / 5.1），并在 Unix 下创建 `PATH` 软链接、在 Windows 无管理员权限/开发者模式时自动降级写入轻量 `antigravity-hud.cmd` PATH 垫片；运行 `antigravity-hud uninstall`（或 `clean-uninstall` / `purge`）默认执行纯净卸载，一键删除全部插件文件、钩子、配置、缓存与垫片，并对插件日志（`plugin_data/antigravity-hud/logs/`）询问确认是否一并删除（支持 `--delete-logs`、`--keep-logs`、`-y` 与 `--soft`）。
 
 ---
 

@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bytes"; "context"; "encoding/json"; "errors"; "flag"; "fmt"; "io"; "net/url"; "os"; "os/exec"; "os/signal"; "path/filepath"; "runtime"; "slices"; "strconv"; "strings"; "time"
+	"bufio"; "bytes"; "cmp"; "context"; "encoding/json"; "errors"; "flag"; "fmt"; "io"; "net/url"; "os"; "os/exec"; "os/signal"; "path/filepath"; "runtime"; "slices"; "strconv"; "strings"; "time"
 	"github.com/redpeak5421/antigravity-hud/internal/actions"; "github.com/redpeak5421/antigravity-hud/internal/checkpoint"; "github.com/redpeak5421/antigravity-hud/internal/config"
 	"github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/dashboard"; "github.com/redpeak5421/antigravity-hud/internal/dock"
 	"github.com/redpeak5421/antigravity-hud/internal/imgviewer"; "github.com/redpeak5421/antigravity-hud/internal/installer"; "github.com/redpeak5421/antigravity-hud/internal/media"
@@ -29,10 +29,10 @@ func runWithIO(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	case "config", "cfg": return runConfig(sa, stdout, stderr); case "preset", "presets": return runPresetOrTheme(true, sa, stdout, stderr)
 	case "theme", "themes": return runPresetOrTheme(false, sa, stdout, stderr); case "action", "act": return runAction(sa, stdout, stderr)
 	case "install": return runInstall(sa, stdout, stderr); case "update", "upgrade", "self-update": return runUpdate(ctx, sa, stdout, stderr)
-	case "uninstall": return runUninstall(sa, stdout, stderr); case "doctor", "diag": return runDoctor(sa, stdout, stderr)
+	case "uninstall", "remove": return runUninstall(sa, stdin, stdout, stderr, false); case "clean-uninstall", "purge", "uninstall-clean": return runUninstall(sa, stdin, stdout, stderr, true); case "doctor", "diag": return runDoctor(sa, stdout, stderr)
 	case "setup-links", "links": return runSetupLinks(sa, stdout, stderr); case "bench", "benchmark": return runBench(ctx, sa, stdout, stderr)
 	case "mcp": return runMCP(ctx, stdin, stdout); case "version", "--version", "-v": _, _ = fmt.Fprintf(stdout, "%s %s\n", core.PluginName, core.Version); return 0
-	case "help", "--help", "-h": _, _ = fmt.Fprintf(stdout, "%s v%s — Mouse-Interactive HUD for Antigravity CLI\nUsage: antigravity-hud [render|statusline|wrap|dock|dashboard|media|undo|stash|config|preset|theme|action|install|update|uninstall|setup-links|doctor|hook|mcp|bench|version]\n", core.PluginName, core.Version); return 0
+	case "help", "--help", "-h": _, _ = fmt.Fprintf(stdout, "%s v%s — Mouse-Interactive HUD for Antigravity CLI\nUsage: antigravity-hud [render|statusline|wrap|dock|dashboard|media|undo|stash|config|preset|theme|action|install|update|uninstall|clean-uninstall|setup-links|doctor|hook|mcp|bench|version]\n", core.PluginName, core.Version); return 0
 	default: _, _ = fmt.Fprintf(stderr, "antigravity-hud: unknown subcommand %q (run 'antigravity-hud help')\n", first); return 1
 	}
 }
@@ -179,7 +179,69 @@ func runDock(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 func thumbRender(p string, c, r int) string { s, e := media.RenderImagePreview(p, c, r, "halfblock"); if e != nil { return "" }; return s }
 func runDashboard(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int { if err := dashboard.RunCLI(ctx, args, dashboard.Options{RenderPreviewFunc: render.Render, ThumbnailRenderFunc: thumbRender, SaveConfigFunc: config.SaveUserConfig, ActionDeps: buildActionDeps(stdout), In: stdin, Out: stdout}); err != nil { return failCmd(stderr, "dashboard", err) }; return 0 }
 func runInstall(args []string, stdout, stderr io.Writer) int { fs := flag.NewFlagSet("install", flag.ContinueOnError); fs.SetOutput(stderr); bin, pad, stk, pr, th, sl, sh, as, js := fs.String("bin", "", ""), fs.Int("padding", 0, ""), fs.Bool("stack", false, ""), fs.String("preset", "", ""), fs.String("theme", "", ""), fs.Bool("setup-links", false, ""), fs.Bool("shell-hook", true, ""), fs.Bool("auto-silent", false, ""), fs.Bool("json", false, ""); if _, e := parseInterspersedFlags(fs, args); e != nil { return 1 }; if *as { if !installer.IsUninstalled() { _, _ = installer.EnsureInstalled(); updater.InvalidateSnapshotCaches(); installer.NotifyActiveSessions() }; return 0 }; opts := installer.InstallOptions{BinPath: *bin, Padding: *pad, StackWithDefault: *stk, Theme: *th, SetupLinks: *sl, ShellHook: sh}; if strings.TrimSpace(*pr) != "" { opts.Preset = core.NormalizePreset(*pr) }; rep, err := installer.Install(opts); if err != nil { return failCmd(stderr, "install", err) }; installer.NotifyActiveSessions(); if cfg := config.Load(""); cfg.Display.ShowClipboard || cfg.Display.ShowRecentScreenshots { maybeSpawnBgCacheRefresh() }; if *js { return encJSON(stdout, rep) }; _, _ = fmt.Fprintf(stdout, "✓ Wired statusLine in %s\n  Command: %s\n  Config:  %s\n", rep.SettingsPath, rep.Command, rep.ConfigPath); if rep.BinLinkPath != "" { _, _ = fmt.Fprintf(stdout, "  Link:    %s\n", rep.BinLinkPath) }; if rep.ShellHookPath != "" { if rep.ShellHookRemoved || (!*sh && rep.ShellHookUpdated) { _, _ = fmt.Fprintf(stdout, "  Shell:   removed legacy agy() wrapper from %s (native agy restored)\n", rep.ShellHookPath) } else if rep.ShellHookUpdated { _, _ = fmt.Fprintf(stdout, "  Shell:   updated agy() wrapper in %s\n", rep.ShellHookPath) } else { _, _ = fmt.Fprintf(stdout, "  Shell:   agy() wrapper already up to date in %s\n", rep.ShellHookPath) } }; return 0 }
-func runUninstall(args []string, stdout, stderr io.Writer) int { fs := flag.NewFlagSet("uninstall", flag.ContinueOnError); fs.SetOutput(stderr); res, js := fs.Bool("restore", false, ""), fs.Bool("json", false, ""); if _, e := parseInterspersedFlags(fs, args); e != nil { return 1 }; rep, err := installer.Uninstall(*res); if err != nil { return failCmd(stderr, "uninstall", err) }; if *js { return encJSON(stdout, rep) }; if !rep.WasInstalled { _, _ = fmt.Fprintf(stdout, "antigravity-hud was not active in %s (no changes made).\n", rep.SettingsPath) } else if rep.RestoredPrevious { _, _ = fmt.Fprintf(stdout, "✓ Removed antigravity-hud and restored previous statusLine (%s) in %s\n", rep.RestoredCommand, rep.SettingsPath) } else { _, _ = fmt.Fprintf(stdout, "✓ Cleanly removed statusLine from %s (%d user settings preserved)\n", rep.SettingsPath, rep.PreservedKeysCount) }; return 0 }
+func runUninstall(args []string, stdin io.Reader, stdout, stderr io.Writer, forceClean bool) int {
+	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError); fs.SetOutput(stderr)
+	clean, purge, soft, keepData := fs.Bool("clean", false, ""), fs.Bool("purge", false, ""), fs.Bool("soft", false, ""), fs.Bool("keep-data", false, "")
+	res, delLogs, purgeLogs, keepLogs := fs.Bool("restore", false, ""), fs.Bool("delete-logs", false, ""), fs.Bool("purge-logs", false, ""), fs.Bool("keep-logs", false, "")
+	yesLong, yesShort, js := fs.Bool("yes", false, ""), fs.Bool("y", false, ""), fs.Bool("json", false, "")
+	if _, e := parseInterspersedFlags(fs, args); e != nil { return 1 }
+	restoreExplicit := false; fs.Visit(func(f *flag.Flag) { if f.Name == "restore" { restoreExplicit = true } })
+	if (*soft || *keepData) && !forceClean && !*clean && !*purge {
+		rep, err := installer.Uninstall(*res); if err != nil { return failCmd(stderr, "uninstall", err) }; if *js { return encJSON(stdout, rep) }
+		if !rep.WasInstalled { _, _ = fmt.Fprintf(stdout, "antigravity-hud was not active in %s (no changes made).\n", rep.SettingsPath) } else if rep.RestoredPrevious { _, _ = fmt.Fprintf(stdout, "✓ Removed antigravity-hud and restored previous statusLine (%s) in %s\n", rep.RestoredCommand, rep.SettingsPath) } else { _, _ = fmt.Fprintf(stdout, "✓ Cleanly removed statusLine from %s (%d user settings preserved)\n", rep.SettingsPath, rep.PreservedKeysCount) }; return 0
+	}
+	wantDeleteLogs := *delLogs || *purgeLogs
+	if wantDeleteLogs && *keepLogs { return failCmd(stderr, "uninstall", errors.New("cannot combine --delete-logs and --keep-logs")) }
+	restoreVal := true; if restoreExplicit { restoreVal = *res }
+	zh := installer.IsChineseLocale(config.Load("").Language)
+	logsInfo := installer.DiscoverPluginLogs()
+	deleteLogs := false
+	switch {
+	case wantDeleteLogs: deleteLogs = true
+	case *keepLogs: deleteLogs = false
+	case *yesLong || *yesShort: deleteLogs = true
+	case len(logsInfo.Files) > 0 && !*js && (isTTY(stdin, stdout) || os.Getenv("AGY_HUD_FORCE_PROMPT") == "1"):
+		logTarget := cmp.Or(logsInfo.Dir, core.DataDir())
+		if zh {
+			_, _ = fmt.Fprintf(stdout, "? 检测到插件日志文件 (%s, %d 个文件, %s)，是否一并删除？[y/N]: ", logTarget, len(logsInfo.Files), render.FormatBytes(logsInfo.TotalBytes))
+		} else {
+			_, _ = fmt.Fprintf(stdout, "? Found plugin log files (%s, %d file(s), %s). Delete logs as well? [y/N]: ", logTarget, len(logsInfo.Files), render.FormatBytes(logsInfo.TotalBytes))
+		}
+		ans, _ := bufio.NewReader(stdin).ReadString('\n')
+		switch strings.ToLower(strings.TrimSpace(ans)) {
+		case "y", "yes", "是", "确认": deleteLogs = true
+		}
+	}
+	rep, err := installer.CleanUninstall(installer.CleanUninstallOptions{RestorePrevious: restoreVal, DeleteLogs: deleteLogs})
+	if err != nil { return failCmd(stderr, "uninstall", err) }
+	if *js { return encJSON(stdout, rep) }
+	if zh {
+		if !rep.WasInstalled && len(rep.RemovedPaths) == 0 && !rep.LogsDeleted && !rep.LogsKept {
+			_, _ = fmt.Fprintln(stdout, "未检测到已安装的 antigravity-hud 插件或落盘文件（无需清理）。"); return 0
+		}
+		_, _ = fmt.Fprintln(stdout, "✓ 已完成 Antigravity HUD 纯净卸载")
+		if rep.PluginDirRemoved { _, _ = fmt.Fprintf(stdout, "  插件目录: 已删除 %s\n", rep.PluginDir) }
+		if rep.RestoredPrevious { _, _ = fmt.Fprintf(stdout, "  状态栏:   已恢复原有 statusLine (%s)\n", rep.RestoredCommand) } else if rep.RemovedCommand != "" { _, _ = fmt.Fprintf(stdout, "  状态栏:   已移除 statusLine（保留其余 %d 项用户配置）\n", rep.PreservedKeysCount) }
+		if len(rep.ShellHooksRemoved) > 0 { _, _ = fmt.Fprintf(stdout, "  Shell 钩子: 已清理 %d 处 (%s)\n", len(rep.ShellHooksRemoved), strings.Join(rep.ShellHooksRemoved, ", ")) }
+		if len(rep.BinLinksRemoved) > 0 { _, _ = fmt.Fprintf(stdout, "  PATH 入口: 已删除 %s\n", strings.Join(rep.BinLinksRemoved, ", ")) }
+		if len(rep.OSHandlersRemoved) > 0 { _, _ = fmt.Fprintf(stdout, "  系统协议: 已移除 %d 项\n", len(rep.OSHandlersRemoved)) }
+		if rep.DataDirRemoved { _, _ = fmt.Fprintf(stdout, "  插件数据: 已彻底删除 %s\n", rep.DataDir) } else if rep.LogsKept { _, _ = fmt.Fprintf(stdout, "  插件数据: 已删除全部配置/缓存/状态，仅保留日志目录 %s\n", rep.PreservedLogDir) }
+		if rep.LogsDeleted { _, _ = fmt.Fprintf(stdout, "  日志文件: 已按确认删除 (%d 个文件, %s)\n", len(rep.LogFiles), render.FormatBytes(rep.LogBytes)) } else if rep.LogsKept { _, _ = fmt.Fprintf(stdout, "  日志文件: 已保留 (%d 个文件, %s -> %s)\n", len(rep.LogFiles), render.FormatBytes(rep.LogBytes), rep.PreservedLogDir) } else { _, _ = fmt.Fprintln(stdout, "  日志文件: 无落盘日志") }
+		return 0
+	}
+	if !rep.WasInstalled && len(rep.RemovedPaths) == 0 && !rep.LogsDeleted && !rep.LogsKept {
+		_, _ = fmt.Fprintln(stdout, "antigravity-hud was not installed (no plugin files found)."); return 0
+	}
+	_, _ = fmt.Fprintln(stdout, "✓ Cleanly uninstalled Antigravity HUD")
+	if rep.PluginDirRemoved { _, _ = fmt.Fprintf(stdout, "  Plugin:   removed %s\n", rep.PluginDir) }
+	if rep.RestoredPrevious { _, _ = fmt.Fprintf(stdout, "  Settings: restored previous statusLine (%s) in %s\n", rep.RestoredCommand, rep.SettingsPath) } else if rep.RemovedCommand != "" { _, _ = fmt.Fprintf(stdout, "  Settings: removed statusLine from %s (%d user keys preserved)\n", rep.SettingsPath, rep.PreservedKeysCount) }
+	if len(rep.ShellHooksRemoved) > 0 { _, _ = fmt.Fprintf(stdout, "  Hooks:    removed %d shell hook(s) (%s)\n", len(rep.ShellHooksRemoved), strings.Join(rep.ShellHooksRemoved, ", ")) }
+	if len(rep.BinLinksRemoved) > 0 { _, _ = fmt.Fprintf(stdout, "  PATH:     removed %s\n", strings.Join(rep.BinLinksRemoved, ", ")) }
+	if len(rep.OSHandlersRemoved) > 0 { _, _ = fmt.Fprintf(stdout, "  Handlers: removed %d OS link handler(s)\n", len(rep.OSHandlersRemoved)) }
+	if rep.DataDirRemoved { _, _ = fmt.Fprintf(stdout, "  Data:     removed %s\n", rep.DataDir) } else if rep.LogsKept { _, _ = fmt.Fprintf(stdout, "  Data:     removed all configs/caches/state; kept logs in %s\n", rep.PreservedLogDir) }
+	if rep.LogsDeleted { _, _ = fmt.Fprintf(stdout, "  Logs:     deleted (%d file(s), %s)\n", len(rep.LogFiles), render.FormatBytes(rep.LogBytes)) } else if rep.LogsKept { _, _ = fmt.Fprintf(stdout, "  Logs:     preserved (%d file(s), %s in %s)\n", len(rep.LogFiles), render.FormatBytes(rep.LogBytes), rep.PreservedLogDir) } else { _, _ = fmt.Fprintln(stdout, "  Logs:     none found") }
+	return 0
+}
 func runDoctor(args []string, stdout, stderr io.Writer) int { fs := flag.NewFlagSet("doctor", flag.ContinueOnError); fs.SetOutput(stderr); js := fs.Bool("json", false, ""); if _, e := parseInterspersedFlags(fs, args); e != nil { return 1 }; rep, err := installer.Doctor(); if err != nil { return failCmd(stderr, "doctor", err) }; if *js { _ = encJSON(stdout, rep) } else { _, _ = fmt.Fprint(stdout, installer.FormatDoctorReport(rep)) }; if !rep.Healthy { return 1 }; return 0 }
 func runSetupLinks(args []string, stdout, stderr io.Writer) int { fs := flag.NewFlagSet("setup-links", flag.ContinueOnError); fs.SetOutput(stderr); bin, out, tos, reg, js := fs.String("bin", "", ""), fs.String("out", "", ""), fs.String("os", "", ""), fs.Bool("register", false, ""), fs.Bool("json", false, ""); if _, e := parseInterspersedFlags(fs, args); e != nil { return 1 }; rep, err := installer.SetupOSLinksWithOptions(installer.LinksSetupOptions{BinPath: *bin, OutputDir: *out, TargetOS: *tos, RegisterWithOS: *reg}); if err != nil { return failCmd(stderr, "setup-links", err) }; if *js { return encJSON(stdout, rep) }; _, _ = fmt.Fprintf(stdout, "✓ Generated %d integration files in %s\n", len(rep.GeneratedFiles), rep.IntegrationsDir); return 0 }
 func runUpdate(ctx context.Context, args []string, stdout, stderr io.Writer) int { fs := flag.NewFlagSet("update", flag.ContinueOnError); fs.SetOutput(stderr); chk, ver, mn, frc, repo, js := fs.Bool("check", false, ""), fs.String("version", "", ""), fs.Bool("main", false, ""), fs.Bool("force", false, ""), fs.String("repo", "", ""), fs.Bool("json", false, ""); pos, err := parseInterspersedFlags(fs, args); if err != nil { if errors.Is(err, flag.ErrHelp) { return 0 }; return 1 }; if len(pos) > 0 { return failCmd(stderr, "update", fmt.Errorf("unexpected args: %s", strings.Join(pos, " "))) }; res, err := updater.Run(ctx, updater.Options{Repo: strings.TrimSpace(*repo), CheckOnly: *chk, Version: strings.TrimSpace(*ver), Main: *mn, Force: *frc}); if err != nil { return failCmd(stderr, "update", err) }; if *js { enc := json.NewEncoder(stdout); enc.SetIndent("", "  "); _ = enc.Encode(res); return 0 }; _, _ = fmt.Fprintf(stdout, "✓ %s\n  Repo: %s (%s) Current: v%s Target: v%s\n", res.Message, res.Repo, res.Source, res.CurrentVersion, res.TargetVersion); return 0 }
