@@ -288,7 +288,8 @@ func TestWindowsConPTYAndCursedRendererTracking(t *testing.T) {
 		"\x1b[!p" // DECSTR soft reset
 	out, saw, _ := tr.ProcessWithMeta([]byte(burst))
 	if !saw { t.Fatal("expected sawEraseOrJump") }
-	if bytes.Contains(out, []byte("\x1b[?9001h")) || bytes.Contains(out, []byte("\x1b[?1002h")) {
+	strippedOut := bytes.ReplaceAll(out, []byte(SeqEnableClickMouse), nil)
+	if bytes.Contains(strippedOut, []byte("\x1b[?9001h")) || bytes.Contains(strippedOut, []byte("\x1b[?1002h")) {
 		t.Fatalf("must strip child ?9001h/?1002h from outer terminal: %q", out)
 	}
 	if !bytes.Contains(out, []byte(SeqDisableWin32Input)) || !bytes.Contains(out, []byte(SeqEnableClickMouse)) {
@@ -388,7 +389,8 @@ func TestLivePTYAgyMouseActiveDragCopyAndClickForward(t *testing.T) {
 
 	// Verify ?9001h and ?1002h were neutralized before reaching outer terminal
 	outMu.Lock(); initOut := outBuf.String(); outMu.Unlock()
-	if strings.Contains(initOut, "\x1b[?9001h") || strings.Contains(initOut, "\x1b[?1002h") {
+	strippedInit := strings.ReplaceAll(initOut, SeqEnableClickMouse, "")
+	if strings.Contains(strippedInit, "\x1b[?9001h") || strings.Contains(strippedInit, "\x1b[?1002h") {
 		t.Fatalf("child ?9001h/?1002h leaked to outer stdout: %q", initOut)
 	}
 	if !strings.Contains(initOut, SeqDisableWin32Input) { t.Fatalf("expected ?9001l in %q", initOut) }
@@ -423,6 +425,153 @@ func TestLivePTYAgyMouseActiveDragCopyAndClickForward(t *testing.T) {
 
 	_, _ = io.WriteString(inW, "EXIT\n"); _ = inW.Close()
 	select { case e := <-done: if e != nil { t.Fatalf("Run err: %v", e) }; case <-time.After(5 * time.Second): t.Fatal("Run hang") }
+}
+
+func TestHoverWin9001NonBMPEmojiAndDeferredRepaint(t *testing.T) {
+	// 1. SeqEnableClickMouse matches full ?1000h+?1002h+?1003h+?1006h and defaultScrollSuspendTTL is 750ms
+	if SeqEnableClickMouse != "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h" {
+		t.Fatalf("SeqEnableClickMouse=%q", SeqEnableClickMouse)
+	}
+	if defaultScrollSuspendTTL != 750*time.Millisecond {
+		t.Fatalf("defaultScrollSuspendTTL=%v want 750ms", defaultScrollSuspendTTL)
+	}
+
+	// 2. Standalone ?9001h MUST reassert SeqDisableWin32Input + SeqEnableClickMouse when not suspended
+	tr := NewOutputTracker(24); tr.SetTermSize(24, 120)
+	out := tr.Process([]byte("\x1b[?9001h"))
+	if string(out) != SeqDisableWin32Input+SeqEnableClickMouse {
+		t.Fatalf("standalone ?9001h out=%q want %q", out, SeqDisableWin32Input+SeqEnableClickMouse)
+	}
+	tr.SetMouseSuspended(true)
+	if outSusp := tr.Process([]byte("\x1b[?9001h")); string(outSusp) != SeqDisableWin32Input {
+		t.Fatalf("suspended ?9001h out=%q want %q", outSusp, SeqDisableWin32Input)
+	}
+	tr.SetMouseSuspended(false)
+
+	// 3. ConPTY mangled non-BMP emoji row matching & column offset
+	cases := []struct {
+		row     int
+		screen  string
+		plain   string
+		wantOff int
+	}{
+		{2, "  [?? #1 clip.png 1440×900 ×]", "[🖼 #1 clip.png 1440×900 ×]", 2},
+		{3, "  [? #1 clip.png 1440×900 ×]", "[🖼 #1 clip.png 1440×900 ×]", 1},
+		{4, "  │ ?  Quota Details 92%", "│ 🔋 Quota Details 92%", 2},
+		{5, "  │ ? Clipboard 1200x800", "│ 📋 Clipboard 1200x800", 1},
+		{6, "  ✦ Pro │ ? repo", "✦ Pro │ 📁 repo", 2},
+	}
+	for _, tc := range cases {
+		tr.Process([]byte(fmt.Sprintf("\x1b[%d;1H\x1b[2K%s", tc.row, tc.screen)))
+		if !tr.RowMatchesPlainLine(tc.row, tc.plain) {
+			t.Fatalf("row %d RowMatchesPlainLine failed: screen=%q plain=%q", tc.row, tc.screen, tc.plain)
+		}
+		if off := tr.RowColOffset(tc.row, tc.plain); off != tc.wantOff {
+			t.Fatalf("row %d RowColOffset=%d want %d (screen=%q plain=%q)", tc.row, off, tc.wantOff, tc.screen, tc.plain)
+		}
+	}
+	hmEmoji := &core.PtyHitmap{
+		SessionID: "conv-emoji", LineCount: 1,
+		PlainLines: []string{"[🖼 #1 clip.png 1440×900 ×]"},
+		Rects:      []core.Rect{{X: 7, Y: 0, W: 8, H: 1, ID: "media.clip", ActionURI: "agy-hud://media/viewer/1"}},
+	}
+	// On row 3 ("  [? #1 clip.png ...]"), "clip.png" starts at 0-based col 8 (1-based col 9); offset=1 -> relX=7 -> hits media.clip!
+	if inHud, hit := HitTestWithScreen(hmEmoji, 0, 24, tr, 9, 3); !inHud || hit == nil || hit.ID != "media.clip" {
+		t.Fatalf("emoji row HitTestWithScreen=(%v, %+v)", inHud, hit)
+	}
+
+	// 4. Supervisor hover: no \x1b[2K on col 0, deferred repaint after quiet guard & PTY output, RightURI-only, multi-row rects
+	tmp := t.TempDir(); t.Setenv("PLUGIN_DATA", tmp); t.Setenv("ANTIGRAVITY_APP_DATA_DIR", tmp); t.Setenv("TERM", "xterm-256color"); t.Setenv("NO_COLOR", "")
+	hm := core.PtyHitmap{
+		SessionID: "conv-hov", WrapID: "w-hov", LineCount: 2,
+		PlainLines:  []string{"✦ Gemini │ [◈ Std ▾] │ [RightOnly]", "│ BoxRow2   [MultiRow] │ tail"},
+		StyledLines: []string{"\x1b[38;2;56;189;248m✦ Gemini\x1b[0m │ [◈ Std ▾] │ [RightOnly]", "│ BoxRow2   [MultiRow] │ tail"},
+		Rects: []core.Rect{
+			{X: 11, Y: 0, W: 9, H: 1, ID: "pill.preset", ActionURI: "agy-hud://preset/next"},
+			{X: 23, Y: 0, W: 11, H: 1, ID: "pill.right", RightURI: "agy-hud://copy?text=ok"},
+			{X: 12, Y: 0, W: 10, H: 2, ID: "pill.multi", ActionURI: "agy-hud://drawer/toggle/context"},
+		},
+	}
+	_ = core.WriteJSONCompactAtomic(core.PtyHitmapPath("w-hov"), hm)
+	var outMu sync.Mutex; var outBuf bytes.Buffer
+	outW := &syncBufWriter{mu: &outMu, buf: &outBuf}
+	tr2 := NewOutputTracker(24); tr2.SetTermSize(24, 120)
+	s := &supervisor{
+		opts: Options{HoverQuietGuard: 30 * time.Millisecond, ScrollSuspendTTL: 80 * time.Millisecond},
+		wrapID: "w-hov", realStdout: outW, tracker: tr2, rows: 24, cols: 120,
+		overlayBuf: make([]byte, 0, 512), ptyOutNotify: make(chan struct{}, 1),
+	}
+	defer func() {
+		s.outMu.Lock()
+		s.stopHoverTimerLocked(); s.stopScrollTimerLocked(); s.stopFrameTimerLocked()
+		s.stdoutClosed = true
+		s.outMu.Unlock()
+	}()
+	waitOut := func(sub string) {
+		t.Helper()
+		for dl := time.Now().Add(2 * time.Second); time.Now().Before(dl); time.Sleep(5 * time.Millisecond) {
+			outMu.Lock(); ok := strings.Contains(outBuf.String(), sub); outMu.Unlock()
+			if ok { return }
+		}
+		outMu.Lock(); got := outBuf.String(); outMu.Unlock()
+		t.Fatalf("timeout waiting for %q in %q", sub, got)
+	}
+
+	// Render HUD at rows 10..11 via handlePTYOutput (sets lastChildOutputAt = now -> quiet guard active!)
+	s.handlePTYOutput([]byte("\x1b[10;1H" + hm.StyledLines[0] + "\r\n" + hm.StyledLines[1]))
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+
+	// Feed Windows lowercase 'm' SGR hover motion over [◈ Std ▾] (col 14, row 10) while quiet guard is active
+	router := NewInputRouter()
+	acts := router.Feed([]byte("\x1b[<35;14;10m"))
+	if len(acts) != 1 || acts[0].Kind != ActionMouse { t.Fatalf("router win hover=%+v", acts) }
+	s.handleMouseEvent(acts[0].Mouse, router, func() {})
+
+	// Immediately after quiet-guarded motion, nothing painted yet; hoverTimer repaints after quiet guard settles!
+	outMu.Lock(); imm := outBuf.String(); outMu.Unlock()
+	if strings.Contains(imm, "\x1b[4m[◈ Std ▾]\x1b[24m") {
+		t.Fatalf("should have deferred during quiet guard, got immediate: %q", imm)
+	}
+	waitOut("\x1b[4m[◈ Std ▾]\x1b[24m")
+	outMu.Lock(); painted := outBuf.String(); outMu.Unlock()
+	if strings.Contains(painted, "\x1b[2K") {
+		t.Fatalf("paintHoverLocked(c==0) must NOT emit \\x1b[2K: %q", painted)
+	}
+	if !strings.Contains(painted, "\x1b[10;1H") || !strings.Contains(painted, "\x1b[0m") {
+		t.Fatalf("paintHoverLocked(c==0) expected CUP(10,1) + SGR reset: %q", painted)
+	}
+
+	// Periodic child output clears hoveredID -> hoverTimer automatically repaints underline while mouse stays put!
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+	s.handlePTYOutput([]byte("\x1b[10;1H" + hm.StyledLines[0] + "\r\n" + hm.StyledLines[1]))
+	waitOut("\x1b[4m[◈ Std ▾]\x1b[24m")
+
+	// RightURI-only rect (col 26, row 10) must be underlined on hover
+	time.Sleep(40 * time.Millisecond)
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+	acts = router.Feed([]byte("\x1b[<35;26;10m"))
+	s.handleMouseEvent(acts[0].Mouse, router, func() {})
+	waitOut("\x1b[4m[RightOnly]\x1b[24m")
+
+	// Multi-row rect (pill.multi at X=12, Y=0, W=10, H=2): hover row 11 col 15 underlines BOTH row 10 and row 11, then moving off restores BOTH!
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+	acts = router.Feed([]byte("\x1b[<35;15;11m"))
+	s.handleMouseEvent(acts[0].Mouse, router, func() {})
+	waitOut("\x1b[10;1H")
+	waitOut("\x1b[11;1H")
+	outMu.Lock(); multiOut := outBuf.String(); outMu.Unlock()
+	if strings.Count(multiOut, "\x1b[4m") < 2 {
+		t.Fatalf("expected multi-row hover underline on both rows, got %q", multiOut)
+	}
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+	acts = router.Feed([]byte("\x1b[<35;1;1m"))
+	s.handleMouseEvent(acts[0].Mouse, router, func() {})
+	waitOut("\x1b[10;1H")
+	waitOut("\x1b[11;1H")
+	outMu.Lock(); restoreOut := outBuf.String(); outMu.Unlock()
+	if strings.Contains(restoreOut, "\x1b[4m") {
+		t.Fatalf("expected clean multi-row restore without underline, got %q", restoreOut)
+	}
 }
 
 type syncBufWriter struct { mu *sync.Mutex; buf *bytes.Buffer }

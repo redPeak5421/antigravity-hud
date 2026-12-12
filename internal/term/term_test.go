@@ -50,6 +50,30 @@ func TestTermCore(t *testing.T) {
 	select { case <-pCh: case <-time.After(2 * time.Second): t.Fatal("poll watch timeout") }
 }
 
+func TestParseSGRWindowsLowercaseMotionAndDrag(t *testing.T) {
+	evs := ParseAll([]byte("\x1b[<35;14;10m\x1b[<32;14;10m\x1b[<39;14;10m\x1b[<0;14;10M\x1b[<0;14;10m"))
+	if len(evs) != 5 { t.Fatalf("want 5 events, got %d: %+v", len(evs), evs) }
+	// Windows Console / Windows Terminal / ConPTY hover motion: cb=35 with lowercase 'm'
+	if evs[0].Kind != EventMouse || evs[0].Mouse.Button != MouseButtonNone || evs[0].Mouse.Action != MouseActionMotion || evs[0].Mouse.X != 13 || evs[0].Mouse.Y != 9 {
+		t.Fatalf("win hover motion=%+v", evs[0])
+	}
+	// Motion bit + left button with lowercase 'm' => drag
+	if evs[1].Kind != EventMouse || evs[1].Mouse.Button != MouseButtonLeft || evs[1].Mouse.Action != MouseActionDrag {
+		t.Fatalf("win drag=%+v", evs[1])
+	}
+	// Shift + hover motion (35|4=39) with lowercase 'm' => motion with Shift=true
+	if evs[2].Kind != EventMouse || evs[2].Mouse.Button != MouseButtonNone || evs[2].Mouse.Action != MouseActionMotion || !evs[2].Mouse.Shift {
+		t.Fatalf("win shift hover=%+v", evs[2])
+	}
+	// Without motion bit: 'M' is press, 'm' is release
+	if evs[3].Mouse.Button != MouseButtonLeft || evs[3].Mouse.Action != MouseActionPress {
+		t.Fatalf("press=%+v", evs[3])
+	}
+	if evs[4].Mouse.Button != MouseButtonLeft || evs[4].Mouse.Action != MouseActionRelease {
+		t.Fatalf("release=%+v", evs[4])
+	}
+}
+
 func BenchmarkParseEvents(b *testing.B) {
 	stream := []byte("\x1b[<35;52;39M\x1b[<0;52;39M\x1b[<0;52;39m\x1b[1;5:2C\x1b[113;1:1u\x1b[27;5;99~hello world\r\n")
 	b.SetBytes(int64(len(stream))); b.ReportAllocs(); b.ResetTimer()

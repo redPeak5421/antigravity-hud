@@ -1,7 +1,7 @@
 package dashboard
 
 import (
-	"cmp"; "context"; "encoding/json"; "flag"; "fmt"; "image"; _ "image/gif"; _ "image/jpeg"; _ "image/png"
+	"cmp"; "context"; "encoding/json"; "flag"; "fmt"
 	"io"; "net/url"; "os"; "path/filepath"; "slices"; "strconv"; "strings"; "sync"; "time"; "unsafe"
 	"github.com/redpeak5421/antigravity-hud/internal/actions"; "github.com/redpeak5421/antigravity-hud/internal/core"
 	"github.com/redpeak5421/antigravity-hud/internal/i18n"; "github.com/redpeak5421/antigravity-hud/internal/media"
@@ -77,12 +77,12 @@ func (s *State) persistStudioConfig() error {
 	ui.ConversationID, ui.ActivePreset, ui.ActiveTheme, ui.ActiveLanguage, ui.UpdatedAt = s.SessionID, cfg.Preset, cfg.Theme, cfg.Language, time.Now().UTC(); if s.Opts.Snapshot == nil { _ = core.WriteJSONAtomic(sp, ui); if !s.Opts.ActionDeps.DisableSIGWINCH { actions.NotifyActiveSessions() } }; s.Snap.UI = ui; return nil
 }
 func (s *State) SaveConfig() error { if err := s.persistStudioConfig(); err != nil { return err }; s.StatusBanner = fmt.Sprintf(s.catalog().BannerSavedConfigFmt, filepath.Base(core.PrimaryUserConfigPath())); return nil }
-func (s *State) HitTest(x, y int) *core.Rect { var best *core.Rect; for i, bestA := len(s.LastOutput.Rects)-1, int(^uint(0)>>1); i >= 0; i-- { if r := s.LastOutput.Rects[i]; r.Contains(x, y) && (best == nil || r.W*r.H < bestA) { cp := r; best, bestA = &cp, r.W*r.H } }; return best }
+func (s *State) HitTest(x, y int) *core.Rect { var best *core.Rect; for i, bestA := len(s.LastOutput.Rects)-1, int(^uint(0)>>1); i >= 0; i-- { if r := s.LastOutput.Rects[i]; (r.ActionURI != "" || r.RightURI != "") && r.Contains(x, y) && (best == nil || r.W*r.H < bestA) { cp := r; best, bestA = &cp, r.W*r.H } }; return best }
 func (s *State) setTab(t int) { s.ActiveTab, s.MediaZoomOpen, s.Cursor, s.ScrollOffset, s.lastBodyRows, s.lastBodyMax, s.lastTogglesStartRow = min(4, max(1, t)), false, 0, 0, 0, 0, 0; s.clampCursor() }
 func (s *State) StepEvent(ev term.InputEvent) bool {
 	if ev.Kind == term.EventMouse {
 		switch m := ev.Mouse; m.Action {
-		case term.MouseActionMotion: id := ""; if h := s.HitTest(m.X, m.Y); h != nil { id = h.ID }; if id != s.HoveredID { s.HoveredID = id; return true }
+		case term.MouseActionMotion, term.MouseActionDrag: id := ""; if h := s.HitTest(m.X, m.Y); h != nil { id = h.ID }; if id != s.HoveredID { s.HoveredID = id; return true }
 		case term.MouseActionPress: if h := s.HitTest(m.X, m.Y); h != nil { u := h.ActionURI; if (m.Button == term.MouseButtonRight || m.Shift) && h.RightURI != "" { u = h.RightURI }; return s.executeDashboardURI(u) }
 		case term.MouseActionWheelUp: if s.ActiveTab == TabGitMedia && s.MediaZoomOpen { return s.executeDashboardURI("dash://media/prev") }; if s.ActiveTab == TabGitMedia && s.SelectedMedia > 0 { s.SelectedMedia-- }; if s.ScrollOffset > 0 { s.ScrollOffset-- }; if s.Cursor > 0 { s.Cursor-- }; return true
 		case term.MouseActionWheelDown: if s.ActiveTab == TabGitMedia && s.MediaZoomOpen { return s.executeDashboardURI("dash://media/next") }; if s.ActiveTab == TabGitMedia { if e := s.MediaEntries(); s.SelectedMedia < len(e)-1 { s.SelectedMedia++ } }; s.ScrollOffset++; s.Cursor++; s.clampCursor(); return true
@@ -192,7 +192,7 @@ func (fb *frameBuilder) hdr(st, s string)            { fb.addRow(); fb.raw(st); 
 func (fb *frameBuilder) chip(st string, m uiMeta)    { x0 := fb.col(); fb.raw(st); fb.textW("[", 1); fb.textW(m.lbl, len(m.lbl)); fb.textW("]", 1); fb.raw(term.SeqResetSGR); fb.endBtn(x0, m.id, m.uri, "", m.tip) }
 func (fb *frameBuilder) meter(pct float64, w int) { f := int(min(100, max(0, pct)) / 100.0 * float64(w)); rem := max(0, w-f); if f <= 64 && rem <= 64 { fb.buf = append(append(fb.buf, blocks64[:f*3]...), shades64[:rem*3]...) } else { for range f { fb.buf = append(fb.buf, "█"...) }; for range rem { fb.buf = append(fb.buf, "░"...) } }; fb.rows[fb.cur].col += f + rem }
 func (fb *frameBuilder) spark(vals []int) { mv := 1; for _, v := range vals { if v > mv { mv = v } }; for _, v := range vals { fb.buf = append(fb.buf, brailleSpk[max(0, v)*6/mv]...) }; fb.rows[fb.cur].col += len(vals) }
-func (fb *frameBuilder) endBtn(x0 int, id, uri, rURI, tip string) { if w := fb.rows[fb.cur].col - x0; uri != "" && w > 0 { fb.rects = append(fb.rects, core.Rect{X: x0, W: w, H: 1, ID: id, ActionURI: uri, RightURI: rURI, Tooltip: tip}) } }
+func (fb *frameBuilder) endBtn(x0 int, id, uri, rURI, tip string) { if w := fb.rows[fb.cur].col - x0; (uri != "" || rURI != "") && w > 0 { fb.rects = append(fb.rects, core.Rect{X: x0, W: w, H: 1, ID: id, ActionURI: uri, RightURI: rURI, Tooltip: tip}) } }
 func (fb *frameBuilder) btn(id, st, lbl, uri, rURI, tip string) { x0 := fb.col(); if st != "" { fb.styled(st, lbl) } else { fb.text(lbl) }; fb.endBtn(x0, id, uri, rURI, tip) }
 func (fb *frameBuilder) startLn() int { if len(fb.lineOff) > 0 { fb.out = append(fb.out, '\n') }; return len(fb.out) }
 func (fb *frameBuilder) endLn(s int)  { fb.lineOff = append(fb.lineOff, [2]int{s, len(fb.out)}) }
@@ -200,7 +200,7 @@ func (fb *frameBuilder) emitBox(bdr, l, r string, cols int) { s := fb.startLn();
 func (fb *frameBuilder) emitRow(idx, innerW int, bdr string, rects []core.Rect) []core.Rect {
 	y, rs, s := len(fb.lineOff), fb.rows[idx], fb.startLn(); fb.out = append(append(append(fb.out, bdr...), "│ "...), term.SeqResetSGR...)
 	if rs.col <= innerW { fb.out = append(fb.out, fb.buf[rs.s:rs.e]...); if pad := innerW - rs.col; pad > 0 { fb.out = append(fb.out, repSpaces(pad)...) } } else { fb.out = append(fb.out, term.PadRightANSI(string(fb.buf[rs.s:rs.e]), innerW)...) }
-	fb.out = append(append(append(fb.out, bdr...), " │"...), term.SeqResetSGR...); fb.endLn(s); for k := rs.r0; k < rs.r1; k++ { r := fb.rects[k]; if r.ActionURI == "" || r.W <= 0 || r.X >= innerW { continue }; if r.X+r.W > innerW { r.W = innerW - r.X }; if r.W > 0 { r.X += 2; r.Y = y; rects = append(rects, r) } }; return rects
+	fb.out = append(append(append(fb.out, bdr...), " │"...), term.SeqResetSGR...); fb.endLn(s); for k := rs.r0; k < rs.r1; k++ { r := fb.rects[k]; if (r.ActionURI == "" && r.RightURI == "") || r.W <= 0 || r.X >= innerW { continue }; if r.X+r.W > innerW { r.W = innerW - r.X }; if r.W > 0 { r.X += 2; r.Y = y; rects = append(rects, r) } }; return rects
 }
 func (fb *frameBuilder) clipCol(b0, r0, targetW int) { r := &fb.rows[fb.cur]; for k := r0; k < len(fb.rects); k++ { if fb.rects[k].X >= targetW { fb.rects[k].W = 0 } else if fb.rects[k].X+fb.rects[k].W > targetW { fb.rects[k].W = targetW - fb.rects[k].X } }; if r.col <= targetW { fb.sp(targetW - r.col) } else { fb.buf = append(fb.buf[:b0], term.PadRightANSI(string(fb.buf[b0:]), targetW)...); r.col = targetW } }
 func getPal(name string) dashPalette { if p, ok := palMap[strings.ToLower(strings.TrimSpace(name))]; ok { return p }; return palMap["antigravity"] }
@@ -236,7 +236,7 @@ func RenderFrame(state *State, cols, height int) core.RenderOutput {
 	fh := cat.DashFooterHelp; if inLB { fh = cat.DashLightboxFooterHelp } else if state.ActiveTab == TabGitMedia { fh = cat.DashTab3FooterHelp }
 	fb.styled(pal.muted, fh); fb.finishBody(); rects = fb.emitRow(helpIdx, innerW, pal.border, rects); fb.emitBox(pal.border, "└", "┘", cols); state.lastRectCap = max(state.lastRectCap, len(rects))
 	fullText := string(fb.out); lines := make([]string, len(fb.lineOff)); for i, se := range fb.lineOff { lines[i] = fullText[se[0]:se[1]] }
-	if state.HoveredID != "" { mod := false; for _, r := range rects { if r.ID != state.HoveredID || r.ActionURI == "" { continue }; for dy := range max(1, r.H) { if ry := r.Y + dy; ry >= 0 && ry < len(lines) { hp := pal.hover; if strings.Contains(lines[ry], "▀") && strings.Contains(lines[ry], "\x1b[38;2;") { hp = "\x1b[4m" }; lines[ry] = term.HighlightCellSpan(lines[ry], r.X, r.W, hp); mod = true } } }; if mod { fullText = strings.Join(lines, "\n") } }
+	if state.HoveredID != "" { mod := false; for _, r := range rects { if r.ID != state.HoveredID || (r.ActionURI == "" && r.RightURI == "") { continue }; for dy := range max(1, r.H) { if ry := r.Y + dy; ry >= 0 && ry < len(lines) { hp := pal.hover; if (strings.Contains(lines[ry], "\x1b[48;2;") || strings.Contains(lines[ry], "▀")) && strings.Contains(lines[ry], "\x1b[38;2;") { hp = "\x1b[4m" }; lines[ry] = term.HighlightCellSpan(lines[ry], r.X, r.W, hp); mod = true } } }; if mod { fullText = strings.Join(lines, "\n") } }
 	state.LastOutput = core.RenderOutput{Lines: lines, Text: fullText, Rects: rects, Width: cols}; return state.LastOutput
 }
 
@@ -349,10 +349,9 @@ func renderTab4(fb *frameBuilder, st *State, innerW int, pal dashPalette, cat *i
 func RenderHalfBlockPreview(path string, maxCols, maxRows int) ([]string, error) {
 	if maxCols < 4 { maxCols = 16 }; if maxRows < 2 { maxRows = 6 }; info, err := os.Stat(path); if err != nil { return nil, err }; mod, sz := info.ModTime().UnixNano(), info.Size()
 	thumbMu.RLock(); for i := range thumbCache { if e := &thumbCache[i]; e.path == path && e.modUnix == mod && e.size == sz && e.cols == maxCols && e.rows == maxRows && len(e.lines) > 0 { out := append([]string(nil), e.lines...); thumbMu.RUnlock(); return out, nil } }; thumbMu.RUnlock()
-	f, err := os.Open(path); if err != nil { return nil, err }; defer f.Close(); img, _, err := image.Decode(f); if err != nil { return nil, err }; b := img.Bounds(); srcW, srcH := b.Dx(), b.Dy(); if srcW <= 0 || srcH <= 0 { return nil, fmt.Errorf("dashboard: empty image bounds") }
-	scale := min(float64(maxCols)/float64(srcW), float64(maxRows*2)/float64(srcH)); cols, pixH := max(2, min(maxCols, int(float64(srcW)*scale))), max(2, min(maxRows*2, int(float64(srcH)*scale))); if pixH%2 != 0 { pixH++ }; if pixH > maxRows*2 { pixH = maxRows * 2 }
-	rgba, isRGBA := img.(*image.RGBA); px := func(sx, sy int) (uint8, uint8, uint8) { if isRGBA { o := rgba.PixOffset(sx, sy); return rgba.Pix[o], rgba.Pix[o+1], rgba.Pix[o+2] }; r, g, bl, _ := img.At(sx, sy).RGBA(); return uint8(r >> 8), uint8(g >> 8), uint8(bl >> 8) }
-	rows, lines, buf := pixH/2, make([]string, 0, pixH/2), make([]byte, 0, cols*40)
-	for row := range rows { buf = buf[:0]; sy1, sy2 := min(b.Max.Y-1, b.Min.Y+(row*2)*srcH/pixH), min(b.Max.Y-1, b.Min.Y+(row*2+1)*srcH/pixH); var pr1, pg1, pb1, pr2, pg2, pb2 uint8; for col := range cols { sx := min(b.Max.X-1, b.Min.X+col*srcW/cols); r1, g1, b1 := px(sx, sy1); r2, g2, b2 := px(sx, sy2); if col == 0 || r1 != pr1 || g1 != pg1 || b1 != pb1 || r2 != pr2 || g2 != pg2 || b2 != pb2 { buf = append(append(append(append(append(append(append(append(append(append(append(append(buf, "\x1b[38;2;"...), u8Str[r1]...), ';'), u8Str[g1]...), ';'), u8Str[b1]...), ";48;2;"...), u8Str[r2]...), ';'), u8Str[g2]...), ';'), u8Str[b2]...); buf = append(buf, 'm'); pr1, pg1, pb1, pr2, pg2, pb2 = r1, g1, b1, r2, g2, b2 }; buf = append(buf, "▀"...) }; lines = append(lines, string(append(buf, term.SeqResetSGR...))) }
+	raw, err := media.RenderImagePreview(path, maxCols, maxRows, "halfblock"); if err != nil { return nil, err }
+	raw = strings.TrimRight(raw, "\n"); if raw == "" { return nil, fmt.Errorf("dashboard: empty image preview") }
+	lines := strings.Split(raw, "\n")
+	for i, ln := range lines { if !strings.HasSuffix(ln, term.SeqResetSGR) { lines[i] = ln + term.SeqResetSGR } }
 	thumbMu.Lock(); thumbCache[thumbNext%len(thumbCache)] = thumbEntry{path, mod, sz, maxCols, maxRows, append([]string(nil), lines...)}; thumbNext++; thumbMu.Unlock(); return lines, nil
 }

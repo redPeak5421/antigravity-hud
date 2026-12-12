@@ -57,8 +57,8 @@ func EnableRawMode(fd int) (*RawState, error) { orig, err := getTermios(fd); if 
 func (s *RawState) Restore() error   { if s == nil { return nil }; return Restore(s.fd, s) }
 func Restore(fd int, s *RawState) error { if s == nil { return nil }; s.mu.Lock(); defer s.mu.Unlock(); if s.restored { return nil }; s.restored = true; return setTermios(fd, &s.orig) }
 func IsTerminal(fd int) bool         { _, err := getTermios(fd); return err == nil }
-func GetWinSize(fd int) (int, int, error) { if ws, err := ioctlGetWinSize(fd); err == nil && ws.Cols > 0 && ws.Rows > 0 { return ws.Cols, ws.Rows, nil } else { return envInt("AGY_HUD_WIDTH", envInt("COLUMNS", 120)), envInt("AGY_HUD_HEIGHT", envInt("LINES", 24)), err } }
-func GetTerminalSize(fd int) WinSize { if ws, err := ioctlGetWinSize(fd); err == nil && ws.Cols > 0 && ws.Rows > 0 { return ws }; c, r, _ := GetWinSize(fd); return WinSize{Cols: max(1, c), Rows: max(1, r)} }
+func GetWinSize(fd int) (int, int, error) { if fd >= 0 { if ws, err := ioctlGetWinSize(fd); err == nil && ws.Cols > 0 && ws.Rows > 0 { return ws.Cols, ws.Rows, nil } else { return envInt("AGY_HUD_WIDTH", envInt("COLUMNS", 120)), envInt("AGY_HUD_HEIGHT", envInt("LINES", 24)), err } }; return envInt("AGY_HUD_WIDTH", envInt("COLUMNS", 120)), envInt("AGY_HUD_HEIGHT", envInt("LINES", 24)), errors.New("term: invalid fd") }
+func GetTerminalSize(fd int) WinSize { if fd >= 0 { if ws, err := ioctlGetWinSize(fd); err == nil && ws.Cols > 0 && ws.Rows > 0 { return ws } }; c, r, _ := GetWinSize(fd); return WinSize{Cols: max(1, c), Rows: max(1, r)} }
 func uniqueWatchDirs(paths []string) []string { seen, out := make(map[string]struct{}, len(paths)), make([]string, 0, len(paths)); for _, p := range paths { if p == "" { continue }; d := filepath.Clean(p); if info, e := os.Stat(d); e != nil || !info.IsDir() { d = filepath.Dir(d) }; if _, ok := seen[d]; !ok { seen[d] = struct{}{}; out = append(out, d) } }; return out }
 func watchPathsPoll(ctx context.Context, paths []string, interval time.Duration) (<-chan struct{}, error) {
 	snap := func() uint64 {
@@ -200,7 +200,7 @@ func parseCSI(seq []byte) (InputEvent, int, bool) {
 			case ch == 'M' || ch == 'm':
 				if !dig || part != 2 { return InputEvent{}, j + 1, false }; vals[2] = iff(neg, -cur, cur); if vals[0] < 0 { return InputEvent{}, j + 1, false }
 				cb, low := vals[0], vals[0]&3; m := MouseEvent{X: max(0, vals[1]-1), Y: max(0, vals[2]-1), RawX: vals[1], RawY: vals[2], Shift: cb&4 != 0, Alt: cb&8 != 0, Ctrl: cb&16 != 0}
-				if cb&64 != 0 { m.Button, m.Action = wheelBtn[low], wheelAct[low] } else { m.Button = clickBtn[low]; m.Action = iff(ch == 'm', MouseActionRelease, iff(cb&32 == 0, MouseActionPress, iff(m.Button == MouseButtonNone, MouseActionMotion, MouseActionDrag))) }
+				if cb&64 != 0 { m.Button, m.Action = wheelBtn[low], wheelAct[low] } else { m.Button = clickBtn[low]; m.Action = iff(cb&32 != 0, iff(m.Button == MouseButtonNone, MouseActionMotion, MouseActionDrag), iff(ch == 'm', MouseActionRelease, MouseActionPress)) }
 				return InputEvent{Kind: EventMouse, Mouse: m}, j + 1, false
 			default: return InputEvent{}, j + 1, false
 			}

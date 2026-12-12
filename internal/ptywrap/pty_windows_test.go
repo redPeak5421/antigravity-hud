@@ -31,4 +31,11 @@ func TestWindowsConPTYHelpers(t *testing.T) {
 	if err := error(&exitCodeError{code: 42}); !errors.As(err, &ec) || ec.ExitCode() != 42 {
 		t.Fatalf("exitCodeError not recognized: %v", err)
 	}
+	if SeqEnableClickMouse != "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h" {
+		t.Fatalf("SeqEnableClickMouse=%q", SeqEnableClickMouse)
+	}
+	tr := NewOutputTracker(24)
+	if out := tr.Process([]byte("\x1b[?9001h")); string(out) != SeqDisableWin32Input+SeqEnableClickMouse {
+		t.Fatalf("windows ?9001h reset out=%q", out)
+	}
 }
