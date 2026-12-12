@@ -1,16 +1,23 @@
 package imgviewer
 
 import (
-	"context"; "fmt"; "io"; "math"; "os"; "path/filepath"; "strconv"; "strings"; "unsafe"
+	"bytes"; "context"; "fmt"; "io"; "math"; "os"; "path/filepath"; "strconv"; "strings"; "time"; "unsafe"
 	"github.com/redpeak5421/antigravity-hud/internal/actions"; "github.com/redpeak5421/antigravity-hud/internal/config"; "github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/i18n"
 	"github.com/redpeak5421/antigravity-hud/internal/media"; "github.com/redpeak5421/antigravity-hud/internal/telemetry"; "github.com/redpeak5421/antigravity-hud/internal/term"; "github.com/redpeak5421/antigravity-hud/internal/width"
 )
 
 const ( panStep, maxPlacementCache = 0.25, 64; fCNav, fCZoom, fCPinDel, fPan, fFit, fNav, fPin uint8 = 1, 2, 4, 8, 16, 32, 64 )
 
+// Live capability probe: Kitty graphics query on scratch image id 31, XTWINOPS cell-size report (16t) and Primary DA. Terminals
+// answer in order, so the DA1 reply ends the probe; replies arriving after probeWait still upgrade the viewer (within probeWindow).
+const (
+	capProbeQuery, kittyProbeCleanup = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[16t\x1b[c", "\x1b_Ga=d,d=I,i=31,q=2\x1b\\"
+	probeWait, probeWindow           = 40 * time.Millisecond, 1500 * time.Millisecond
+)
+
 var (
 	zoomSteps, spaces256, dashes256 = [5]float64{1.0, 1.5, 2.0, 3.0, 4.0}, strings.Repeat(" ", 256), strings.Repeat("─", 256)
-	protoMap                        = map[string]string{"kitty": "kitty", "iterm2": "iterm2", "iterm": "iterm2", "osc1337": "iterm2", "halfblock": "halfblock", "unicode": "halfblock", "truecolor": "halfblock", "ansi": "halfblock", "block": "halfblock"}
+	protoMap                        = map[string]string{"kitty": "kitty", "iterm2": "iterm2", "iterm": "iterm2", "osc1337": "iterm2", "sixel": "sixel", "halfblock": "halfblock", "unicode": "halfblock", "truecolor": "halfblock", "ansi": "halfblock", "block": "halfblock", "quadrant": "halfblock"}
 	keyURI                          = map[term.KeyCode]string{term.KeyEsc: "viewer://close", term.KeyCtrlC: "viewer://close", term.KeyEnter: "viewer://close", term.KeyDelete: "viewer://item/delete", term.KeyBackspace: "viewer://item/delete", term.KeyTab: "viewer://nav/next", term.KeyShiftTab: "viewer://nav/prev"}
 	runeURI                         = map[rune]string{'q': "viewer://close", '+': "viewer://zoom/in", '=': "viewer://zoom/in", '-': "viewer://zoom/out", '_': "viewer://zoom/out", '0': "viewer://zoom/fit", 'f': "viewer://zoom/fit", 'm': "viewer://mode/toggle", 'p': "viewer://item/pin", 'x': "viewer://item/delete", '[': "viewer://nav/prev", ']': "viewer://nav/next", 'n': "viewer://nav/next"}
 	keyVec                          = map[term.KeyCode][3]float64{term.KeyLeft: {-panStep, 0, -1}, term.KeyRight: {panStep, 0, 1}, term.KeyUp: {0, -panStep, -1}, term.KeyDown: {0, panStep, 1}}
@@ -33,6 +40,8 @@ type (
 	hbFrameKey        struct { path string; mtime, size int64; cols, rows, z100, px100, py100, cRows int; bCol string }
 	State             struct { Opts Options; SessionID string; Config core.Config; UI core.SessionUIState; Items []ViewerItem; Selected int; Zoom, PanX, PanY float64; ProtocolMode, HoveredID, StatusMsg string; LastOutput core.RenderOutput; LastWinRect core.Rect; QuitRequested bool; nativeProtocol string; cache map[placementCacheKey]*media.HiResPlacement; clipTempPath string; initialized bool; hbKey hbFrameKey; hbFramed []string; outBuf, rBuf, tmp, lblBuf []byte; lineOff [][2]int; tbRects []core.Rect }
 	vPal              struct { noColor bool; c [7]string; reset string }; rowBuf struct { col int; buf []byte; rects []core.Rect }; tbBtn struct { id, label, color, uri, tip string; w int }
+	probeResult       struct { Kitty, Sixel bool; CellW, CellH int }
+	probeReader       struct { ch chan []byte; res chan probeResult; cur []byte }
 )
 
 func b2s(b []byte) string { return unsafe.String(unsafe.SliceData(b), len(b)) }
@@ -45,22 +54,59 @@ func repSp(n int) string { if n <= 0 { return "" }; if n <= len(spaces256) { ret
 func repDs(n int) string { if n <= 0 { return "" }; if n <= 256 { return dashes256[:n*3] }; return strings.Repeat("─", n) }
 func resolvePal(th string) vPal { if strings.TrimSpace(os.Getenv("NO_COLOR")) != "" || strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") { return vPal{noColor: true} }; c, ok := palettes[strings.ToLower(strings.TrimSpace(th))]; if !ok { c = palettes["antigravity"] }; return vPal{c: c, reset: term.SeqResetSGR} }
 
-// resolveGraphicsProtocol auto-detects Kitty Graphics (Kitty, Ghostty, WezTerm, Konsole), iTerm2 OSC 1337
-// (iTerm2, WezTerm, Rio, Tabby, Mintty), and 24-bit half-block fallback (Windows Terminal, Alacritty, VS Code, Cursor, Zed, JetBrains, Apple Terminal, tmux/Zellij).
+// resolveGraphicsProtocol maps explicit modes, then defers to media.ResolvePreviewMode (AGY_HUD_IMAGE_PROTOCOL + the shared
+// terminal table): Kitty Graphics (Kitty, Ghostty, Konsole, Warp), iTerm2 OSC 1337 (iTerm2, WezTerm, Rio, Tabby, Mintty), Sixel
+// (Foot, mlterm; Windows Terminal/XTerm/Contour via the live DA1 probe in Run) and 24-bit quadrant-block fallback elsewhere.
 func resolveGraphicsProtocol(mode string) string {
-	if p := protoMap[strings.ToLower(strings.TrimSpace(mode))]; p != "" { return p }
-	if env := strings.ToLower(strings.TrimSpace(os.Getenv("AGY_HUD_IMAGE_PROTOCOL"))); env != "" && env != "auto" { if p := protoMap[env]; p != "" { return p }; return "halfblock" }
-	if os.Getenv("TMUX") != "" || os.Getenv("ZELLIJ") != "" || os.Getenv("ZELLIJ_SESSION_NAME") != "" { return "halfblock" }
-	t, tp, te, lc := strings.ToLower(strings.TrimSpace(os.Getenv("TERM"))), strings.ToLower(strings.TrimSpace(os.Getenv("TERM_PROGRAM"))), strings.ToLower(strings.TrimSpace(os.Getenv("TERMINAL_EMULATOR"))), strings.ToLower(strings.TrimSpace(os.Getenv("LC_TERMINAL")))
-	if strings.HasPrefix(t, "screen") || strings.Contains(te, "jetbrains") || strings.Contains(t, "alacritty") { return "halfblock" }
-	switch tp { case "vscode", "cursor", "zed", "apple_terminal", "alacritty", "hyper", "warpterminal": return "halfblock"; case "ghostty", "kitty", "konsole": return "kitty"; case "iterm.app", "wezterm", "rio", "tabby", "mintty": return "iterm2" }
-	if os.Getenv("WT_SESSION") != "" { return "halfblock" }
-	if strings.Contains(t, "ghostty") || os.Getenv("GHOSTTY_RESOURCES_DIR") != "" || strings.Contains(t, "kitty") || os.Getenv("KITTY_WINDOW_ID") != "" || os.Getenv("KONSOLE_VERSION") != "" || os.Getenv("KONSOLE_DBUS_SESSION") != "" { return "kitty" }
-	if lc == "iterm2" || os.Getenv("ITERM_SESSION_ID") != "" || os.Getenv("WEZTERM_PANE") != "" || os.Getenv("WEZTERM_EXECUTABLE") != "" || strings.Contains(t, "rio") || os.Getenv("TABBY_CONFIG_DIRECTORY") != "" || strings.Contains(t, "mintty") { return "iterm2" }
-	return "halfblock"
+	if p := protoMap[strings.ToLower(strings.TrimSpace(mode))]; p != "" { return p }; return media.ResolvePreviewMode("auto")
+}
+func isHD(p string) bool { return p == "kitty" || p == "iterm2" || p == "sixel" }
+
+// parseProbeReplies strips capability replies (Kitty APC "_G...", DA1 "[?...c", XTWINOPS "[6;H;Wt") out of buf into res and returns
+// the remaining user bytes, an incomplete trailing reply prefix to retry with the next chunk, and whether DA1 (the end marker) arrived.
+func parseProbeReplies(buf []byte, res *probeResult) (user, pending []byte, done bool) {
+	for i := 0; i < len(buf); {
+		if buf[i] != 0x1b || i+1 >= len(buf) { user = append(user, buf[i]); i++; continue }
+		switch j := i + 1; buf[j] {
+		case '_':
+			end := bytes.Index(buf[j:], []byte("\x1b\\")); if end < 0 { return user, buf[i:], done }
+			if body := buf[j+1 : j+end]; len(body) > 0 && body[0] == 'G' { if bytes.Contains(body, []byte("i=31")) && bytes.Contains(body, []byte(";OK")) { res.Kitty = true } } else { user = append(user, buf[i:j+end+2]...) }; i = j + end + 2
+		case '[':
+			k := j + 1; for k < len(buf) && buf[k] >= 0x30 && buf[k] <= 0x3F { k++ }
+			if k >= len(buf) { if k > j+1 && (buf[j+1] == '?' || buf[j+1] == '6') { return user, buf[i:], done }; return append(user, buf[i:]...), nil, done }
+			params, fin := buf[j+1:k], buf[k]
+			switch {
+			case fin == 'c' && len(params) > 0 && params[0] == '?': for _, p := range bytes.Split(params[1:], []byte{';'}) { if string(p) == "4" { res.Sixel = true } }; done = true
+			case fin == 't' && bytes.HasPrefix(params, []byte("6;")): if f := bytes.Split(params[2:], []byte{';'}); len(f) == 2 { if ch, e1 := strconv.Atoi(string(f[0])); e1 == nil { if cw, e2 := strconv.Atoi(string(f[1])); e2 == nil && ch > 0 && cw > 0 { res.CellW, res.CellH = cw, ch } } }
+			default: user = append(user, buf[i:k+1]...)
+			}; i = k + 1
+		default: user = append(user, buf[i]); i++
+		}
+	}
+	return user, nil, done
 }
 
-func NewState(opts Options) *State { sid := actions.ResolveSessionID(""); if ex := strings.TrimSpace(opts.SessionID); ex != "" { sid = core.SanitizeID(ex) }; pm := protoMap[strings.ToLower(strings.TrimSpace(opts.Protocol))]; if pm == "" { pm = "auto" }; np := ""; if pm == "kitty" || pm == "iterm2" { np = pm }; st := &State{Opts: opts, SessionID: sid, Zoom: 1, ProtocolMode: pm, nativeProtocol: np, cache: map[placementCacheKey]*media.HiResPlacement{}}; st.Reload(); return st }
+// startCapProbe writes capProbeQuery and tees in through a filter that swallows probe replies (even late ones, within probeWindow)
+// while forwarding every user keystroke/mouse byte unchanged to the returned reader; the parsed result is delivered once on res.
+func startCapProbe(in io.Reader, out io.Writer) *probeReader {
+	p, start := &probeReader{ch: make(chan []byte, 64), res: make(chan probeResult, 1)}, time.Now(); _, _ = io.WriteString(out, capProbeQuery)
+	go func() {
+		defer close(p.ch); var res probeResult; var pend []byte; probing, buf := true, make([]byte, 4096)
+		for {
+			n, err := in.Read(buf)
+			if n > 0 {
+				data := append(pend, buf[:n]...); pend = nil
+				if probing { user, rest, done := parseProbeReplies(data, &res); if done || time.Since(start) > probeWindow { probing = false; p.res <- res; user = append(user, rest...); rest = nil }; pend, data = append([]byte(nil), rest...), user }
+				if len(data) > 0 { p.ch <- append([]byte(nil), data...) }
+			}
+			if err != nil { if len(pend) > 0 { p.ch <- pend }; if probing { p.res <- res }; return }
+		}
+	}()
+	return p
+}
+func (p *probeReader) Read(b []byte) (int, error) { for len(p.cur) == 0 { c, ok := <-p.ch; if !ok { return 0, io.EOF }; p.cur = c }; n := copy(b, p.cur); p.cur = p.cur[n:]; return n, nil }
+
+func NewState(opts Options) *State { sid := actions.ResolveSessionID(""); if ex := strings.TrimSpace(opts.SessionID); ex != "" { sid = core.SanitizeID(ex) }; pm := protoMap[strings.ToLower(strings.TrimSpace(opts.Protocol))]; if pm == "" { pm = "auto" }; np := ""; if isHD(pm) { np = pm }; st := &State{Opts: opts, SessionID: sid, Zoom: 1, ProtocolMode: pm, nativeProtocol: np, cache: map[placementCacheKey]*media.HiResPlacement{}}; st.Reload(); return st }
 func (s *State) Close() { s.removeClipTemp() }
 func (s *State) EffectiveProtocol() string { if s == nil { return resolveGraphicsProtocol("auto") }; return resolveGraphicsProtocol(s.ProtocolMode) }
 func (s *State) removeClipTemp() { if s == nil || s.clipTempPath == "" { return }; old := s.clipTempPath; _ = os.Remove(old); s.clipTempPath = ""; for k := range s.cache { if k.path == old { delete(s.cache, k) } } }
@@ -112,7 +158,7 @@ func (s *State) stepZoom(dir int) bool {
 }
 func (s *State) zoomFit() bool { if len(s.Items) == 0 { return false }; ch := math.Abs(s.Zoom-1) > 0.001 || math.Abs(s.PanX) > 0.001 || math.Abs(s.PanY) > 0.001; s.Zoom, s.PanX, s.PanY = 1, 0, 0; if ch { s.StatusMsg = i18n.Lookup(s.Config.Language).ViewerBtnFit }; return ch }
 func (s *State) panBy(dx, dy float64) bool { if len(s.Items) == 0 || s.Zoom <= 1.001 { return false }; nx, ny := min(1.0, max(-1.0, s.PanX+dx)), min(1.0, max(-1.0, s.PanY+dy)); if math.Abs(nx-s.PanX) < 0.001 && math.Abs(ny-s.PanY) < 0.001 { return false }; s.PanX, s.PanY = nx, ny; return true }
-func (s *State) toggleMode() bool { cat, cur := i18n.Lookup(s.Config.Language), s.EffectiveProtocol(); if cur == "kitty" || cur == "iterm2" { s.nativeProtocol, s.ProtocolMode, s.StatusMsg = cur, "halfblock", cat.ViewerModeBlock; return true }; if s.nativeProtocol == "kitty" || s.nativeProtocol == "iterm2" { s.ProtocolMode, s.StatusMsg = s.nativeProtocol, cat.ViewerModeHD; return true }; if a := resolveGraphicsProtocol("auto"); a == "kitty" || a == "iterm2" { s.ProtocolMode, s.StatusMsg = a, cat.ViewerModeHD; return true }; s.ProtocolMode, s.StatusMsg = "halfblock", cat.ViewerModeBlock; return true }
+func (s *State) toggleMode() bool { cat, cur := i18n.Lookup(s.Config.Language), s.EffectiveProtocol(); if isHD(cur) { s.nativeProtocol, s.ProtocolMode, s.StatusMsg = cur, "halfblock", cat.ViewerModeBlock; return true }; if isHD(s.nativeProtocol) { s.ProtocolMode, s.StatusMsg = s.nativeProtocol, cat.ViewerModeHD; return true }; if a := resolveGraphicsProtocol("auto"); isHD(a) { s.ProtocolMode, s.StatusMsg = a, cat.ViewerModeHD; return true }; s.ProtocolMode, s.StatusMsg = "halfblock", cat.ViewerModeBlock; return true }
 func (s *State) togglePin() bool { if len(s.Items) == 0 || s.Selected < 0 || s.Selected >= len(s.Items) || s.Items[s.Selected].Kind != "staged" { return false }; it := s.Items[s.Selected]; u, err := media.TogglePin(s.SessionID, it.ID); if err != nil || u == nil { return false }; s.Items[s.Selected].Pinned = u.Pinned; s.syncSnap(); cat := i18n.Lookup(s.Config.Language); if u.Pinned { s.StatusMsg = cat.ViewerBtnPinned + " · " + it.Name } else { s.StatusMsg = cat.ViewerBtnPin + " · " + it.Name }; return true }
 func (s *State) deleteSelected() bool {
 	if len(s.Items) == 0 || s.Selected < 0 || s.Selected >= len(s.Items) { return false }; pi, it, cat := s.Selected, s.Items[s.Selected], i18n.Lookup(s.Config.Language)
@@ -122,7 +168,7 @@ func (s *State) deleteSelected() bool {
 func (s *State) syncSnap() { sp := core.SnapshotCachePath(s.SessionID); var snap core.HudSnapshot; if core.ReadJSONSafe(sp, &snap) == nil { if f, e := media.ListStaged(s.SessionID); e == nil { snap.StagedMedia = f; _ = core.WriteJSONCompactAtomic(sp, &snap) } } }
 func (s *State) getPlacement(it ViewerItem, cw, ch int, pxW, pxH float64) (*media.HiResPlacement, placementCacheKey, error) {
 	if it.Path == "" { return nil, placementCacheKey{}, fmt.Errorf("imgviewer: empty image path") }
-	info, err := os.Stat(it.Path); if err != nil { return nil, placementCacheKey{}, err }; pxW, pxH, proto := defPos(pxW, 20), defPos(pxH, 40), s.EffectiveProtocol()
+	info, err := os.Stat(it.Path); if err != nil { return nil, placementCacheKey{}, err }; pxW, pxH, proto := defPos(pxW, 24), defPos(pxH, 48), s.EffectiveProtocol()
 	k := placementCacheKey{it.Path, info.ModTime().UnixNano(), info.Size(), proto, cw, ch, int(math.Round(pxW * 10)), int(math.Round(pxH * 10)), int(math.Round(s.Zoom * 100)), int(math.Round(s.PanX * 100)), int(math.Round(s.PanY * 100))}
 	if s.cache == nil { s.cache = map[placementCacheKey]*media.HiResPlacement{} }; if c := s.cache[k]; c != nil { return c, k, nil }
 	p, err := media.BuildHiResPlacement(media.HiResPlacementSpec{Path: it.Path, Protocol: proto, CanvasCols: cw, CanvasRows: ch, CellPxW: pxW, CellPxH: pxH, Zoom: s.Zoom, PanX: s.PanX, PanY: s.PanY})
@@ -132,7 +178,7 @@ func (s *State) startLn() int { if len(s.lineOff) > 0 { s.outBuf = append(s.outB
 func (s *State) endLn(st int) { s.lineOff = append(s.lineOff, [2]int{st, len(s.outBuf)}) }
 func (s *State) mkLbl(pre, body, suf string) string { n0 := len(s.lblBuf); s.lblBuf = append(append(append(s.lblBuf, pre...), body...), suf...); return b2s(s.lblBuf[n0:]) }
 func RenderFrame(state *State, cols, rows int, cellPxW, cellPxH float64) FrameResult {
-	if state == nil { state = NewState(Options{}) }; if cols <= 0 { cols = 100 }; if rows <= 0 { rows = 28 }; cols, rows = max(20, cols), max(7, rows); cellPxW, cellPxH = defPos(cellPxW, 20), defPos(cellPxH, 40)
+	if state == nil { state = NewState(Options{}) }; if cols <= 0 { cols = 100 }; if rows <= 0 { rows = 28 }; cols, rows = max(20, cols), max(7, rows); cellPxW, cellPxH = defPos(cellPxW, 24), defPos(cellPxH, 48)
 	cat, pal := i18n.Lookup(state.Config.Language), resolvePal(state.Config.Theme)
 	mx, my := 0, 0; if cols >= 88 && rows >= 22 { mx, my = 2, 1 }; winW, winH := cols-mx*2, rows-my*2; innerW := max(2, winW-4); winRect := core.Rect{X: mx, Y: my, W: winW, H: winH, ID: "viewer:window"}
 	lm, bCol := repSp(mx), pal.c[5]; if pal.noColor { bCol = "" }; hasFilm := len(state.Items) > 1 && winH >= 7; chrome := 4; if hasFilm { chrome = 5 }; cRows, cX, cY := max(2, winH-chrome), mx+2, my+3; cEndY := cY + cRows - 1
@@ -179,7 +225,7 @@ func RenderFrame(state *State, cols, rows int, cellPxW, cellPxH float64) FrameRe
 	out := core.RenderOutput{Lines: lines, Text: fullText, Rects: rects, Width: cols}; state.LastOutput, state.LastWinRect = out, winRect; return FrameResult{out, overlay, winRect, cY, cEndY}
 }
 func buildToolbar(state *State, item *ViewerItem, innerW int, pal vPal, cat i18n.Catalog) rowBuf {
-	rw, proto := rowBuf{buf: state.rBuf[:0], rects: state.tbRects[:0]}, state.EffectiveProtocol(); modes, mCol, mTip := [3]string{state.mkLbl("[▀ ", cat.ViewerModeBlock, "]"), "[▀ 24b]", "[▀]"}, pal.c[3], cat.ViewerModeBlock; if proto == "kitty" || proto == "iterm2" { modes, mCol, mTip = [3]string{state.mkLbl("[✦ ", cat.ViewerModeHD, "]"), "[✦ HD]", "[✦]"}, pal.c[2], cat.ViewerModeHD }
+	rw, proto := rowBuf{buf: state.rBuf[:0], rects: state.tbRects[:0]}, state.EffectiveProtocol(); modes, mCol, mTip := [3]string{state.mkLbl("[▀ ", cat.ViewerModeBlock, "]"), "[▀ 24b]", "[▀]"}, pal.c[3], cat.ViewerModeBlock; if isHD(proto) { modes, mCol, mTip = [3]string{state.mkLbl("[✦ ", cat.ViewerModeHD, "]"), "[✦ HD]", "[✦]"}, pal.c[2], cat.ViewerModeHD }
 	if item == nil { mb := modes[0]; if term.VisibleWidth(mb)+6 > innerW { mb = modes[1] }; rw.bt(pal, "viewer:mode", mCol, mb, "viewer://mode/toggle", mTip, term.VisibleWidth(mb)); if av := innerW - rw.col - 2; av > 4 { t := width.Truncate(cat.Tab3MediaEmpty, av, "…"); rw.tx("  ", 2); rw.txC(pal, pal.c[1], t, term.VisibleWidth(t)) }; return rw }
 	tb := state.tmp[:0]; d1, s1 := 0, 0; if item.Width > 0 && item.Height > 0 { tb = strconv.AppendInt(append(strconv.AppendInt(tb, int64(item.Width), 10), "×"...), int64(item.Height), 10); d1 = len(tb) }; if item.Bytes > 0 { if len(tb) > 0 { tb = append(tb, " · "...) }; tb = appendBytes(tb, item.Bytes); s1 = len(tb) } else { s1 = d1 }; if item.EstTokens > 0 { if len(tb) > 0 { tb = append(tb, " · "...) }; tb = append(append(strconv.AppendInt(append(tb, '~'), int64(item.EstTokens), 10), ' '), cat.UnitTokShort...) }
 	tiny := b2s(tb[:d1]); if tiny == "" { tiny = b2s(tb[:s1]) }; metas := [4]string{b2s(tb), b2s(tb[:s1]), tiny, ""}; var zb [16]byte; zPct := b2s(append(strconv.AppendInt(zb[:0], int64(math.Round(state.Zoom*100)), 10), '%')); zCol := pal.c[1]; if state.Zoom > 1.001 { zCol = pal.c[0] }
@@ -209,17 +255,26 @@ func Run(ctx context.Context, opts Options) error {
 	if ctx == nil { ctx = context.Background() }; ctx, cancel := context.WithCancel(ctx); defer cancel(); in, out := opts.In, opts.Out; if in == nil { in = os.Stdin }; if out == nil { out = os.Stdout }
 	sigCh, modalChild, inFD, outFD := term.WatchTerminationSignals(ctx), os.Getenv("AGY_HUD_MODAL_CHILD") == "1", -1, -1; if f, ok := in.(*os.File); ok { inFD = int(f.Fd()); if !modalChild && term.IsTerminal(inFD) { if raw, err := term.EnableRawMode(inFD); err == nil { defer func() { _ = raw.Restore() }() } } }
 	if f, ok := out.(*os.File); ok { outFD = int(f.Fd()) }; scr := term.NewScreen(out); if err := scr.Enter(true, true, true); err != nil { return err }
-	kittyActive, lastKey := false, ""; defer func() { if kittyActive { _, _ = io.WriteString(out, media.KittyDeleteAllSeq) }; _ = scr.Cleanup() }(); st := NewState(opts); defer st.Close()
+	gfxActive, lastKey := "", ""; defer func() { if gfxActive == "kitty" { _, _ = io.WriteString(out, media.KittyDeleteAllSeq) }; _ = scr.Cleanup() }(); st := NewState(opts); defer st.Close()
+	cellW, cellH := 0.0, 0.0; var probeCh <-chan probeResult
+	applyProbe := func(r probeResult) bool {
+		if r.CellW > 0 && r.CellH > 0 { cellW, cellH = float64(r.CellW), float64(r.CellH) }; if r.Kitty { _, _ = io.WriteString(out, kittyProbeCleanup) }; if st.ProtocolMode != "auto" { return false }
+		if r.Kitty { st.nativeProtocol, st.ProtocolMode = "kitty", "kitty"; return true }; if r.Sixel { st.nativeProtocol, st.ProtocolMode = "sixel", "sixel"; return true }; return false
+	}
+	if env := strings.ToLower(strings.TrimSpace(os.Getenv("AGY_HUD_IMAGE_PROTOCOL"))); st.ProtocolMode == "auto" && (env == "" || env == "auto") && os.Getenv("TMUX") == "" && os.Getenv("ZELLIJ") == "" && os.Getenv("ZELLIJ_SESSION_NAME") == "" && resolveGraphicsProtocol("auto") == "halfblock" && (modalChild || (outFD >= 0 && term.IsTerminal(outFD))) {
+		pr := startCapProbe(in, out); in = pr; tm := time.NewTimer(probeWait); select { case r := <-pr.res: applyProbe(r); case <-tm.C: probeCh = pr.res }; tm.Stop()
+	}
 	redraw := func(forceFull bool) {
-		pxW, pxH, ws := 20.0, 40.0, term.GetTerminalSize(outFD); if !modalChild && (ws.XPixel <= 0 || ws.YPixel <= 0) && inFD >= 0 { if iw := term.GetTerminalSize(inFD); iw.XPixel > 0 && iw.YPixel > 0 { ws.XPixel, ws.YPixel = iw.XPixel, iw.YPixel; if ws.Cols <= 0 { ws.Cols = iw.Cols }; if ws.Rows <= 0 { ws.Rows = iw.Rows } } }
-		if ws.Cols > 0 && ws.Rows > 0 && ws.XPixel > 0 && ws.YPixel > 0 { pxW, pxH = float64(ws.XPixel)/float64(ws.Cols), float64(ws.YPixel)/float64(ws.Rows) }
+		pxW, pxH, ws := 24.0, 48.0, term.GetTerminalSize(outFD); if !modalChild && (ws.XPixel <= 0 || ws.YPixel <= 0) && inFD >= 0 { if iw := term.GetTerminalSize(inFD); iw.XPixel > 0 && iw.YPixel > 0 { ws.XPixel, ws.YPixel = iw.XPixel, iw.YPixel; if ws.Cols <= 0 { ws.Cols = iw.Cols }; if ws.Rows <= 0 { ws.Rows = iw.Rows } } }
+		if ws.Cols > 0 && ws.Rows > 0 && ws.XPixel > 0 && ws.YPixel > 0 { pxW, pxH = float64(ws.XPixel)/float64(ws.Cols), float64(ws.YPixel)/float64(ws.Rows) } else if cellW > 0 && cellH > 0 { pxW, pxH = cellW, cellH } else if st.EffectiveProtocol() == "sixel" { pxW, pxH = 10, 20 }
 		cols, rows := ws.Cols, ws.Rows; if opts.Width > 0 { cols = opts.Width }; if opts.Height > 0 { rows = opts.Height }; if cols <= 0 { cols = 100 }; if rows <= 0 { rows = 28 }; f := RenderFrame(st, cols, rows, pxW, pxH)
-		if f.Overlay.Protocol == "kitty" && f.Overlay.EscapePayload != "" && !forceFull && f.Overlay.PlacementKey == lastKey && kittyActive { var b strings.Builder; b.Grow(rows * 32); for r := range rows { if r >= f.CanvasTopY && r <= f.CanvasBotY { continue }; b.WriteString("\x1b["); b.WriteString(strconv.Itoa(r + 1)); b.WriteString(";1H"); if r < len(f.Output.Lines) { b.WriteString(term.TruncateANSI(f.Output.Lines[r], cols)); b.WriteString(term.SeqResetSGR) }; b.WriteString("\x1b[K") }; _ = scr.WriteSyncFrame(b.String()); return }
-		var b strings.Builder; isK := f.Overlay.Protocol == "kitty" && f.Overlay.EscapePayload != ""; if isK || kittyActive { b.WriteString(media.KittyDeleteAllSeq); kittyActive, lastKey = false, "" }; b.WriteString(term.BuildSyncLinesFrame(f.Output.Lines, cols, rows))
-		if (isK || f.Overlay.Protocol == "iterm2") && f.Overlay.EscapePayload != "" { fmt.Fprintf(&b, "\x1b[%d;%dH", f.Overlay.TopRow, f.Overlay.LeftCol); b.WriteString(f.Overlay.EscapePayload) }; _ = scr.WriteSyncFrame(b.String()); if isK { kittyActive, lastKey = true, f.Overlay.PlacementKey }
+		proto, hasP := f.Overlay.Protocol, f.Overlay.EscapePayload != ""; persist := hasP && (proto == "kitty" || proto == "sixel")
+		if persist && !forceFull && gfxActive == proto && f.Overlay.PlacementKey == lastKey { var b strings.Builder; b.Grow(rows * 32); for r := range rows { if r >= f.CanvasTopY && r <= f.CanvasBotY { continue }; b.WriteString("\x1b["); b.WriteString(strconv.Itoa(r + 1)); b.WriteString(";1H"); if r < len(f.Output.Lines) { b.WriteString(term.TruncateANSI(f.Output.Lines[r], cols)); b.WriteString(term.SeqResetSGR) }; b.WriteString("\x1b[K") }; _ = scr.WriteSyncFrame(b.String()); return }
+		var b strings.Builder; if (proto == "kitty" && hasP) || gfxActive == "kitty" { b.WriteString(media.KittyDeleteAllSeq) }; gfxActive, lastKey = "", ""; b.WriteString(term.BuildSyncLinesFrame(f.Output.Lines, cols, rows))
+		if hasP && isHD(proto) { fmt.Fprintf(&b, "\x1b[%d;%dH", f.Overlay.TopRow, f.Overlay.LeftCol); b.WriteString(f.Overlay.EscapePayload) }; _ = scr.WriteSyncFrame(b.String()); if persist { gfxActive, lastKey = proto, f.Overlay.PlacementKey }
 	}
 	redraw(true); inCh, rsCh := term.StartInputReader(ctx, in), term.WatchResize(ctx); wCh, _ := term.WatchPaths(ctx, core.StagedMediaDir(st.SessionID), core.SessionStateDir(), core.PrimaryUserConfigPath())
-	for { select { case <-ctx.Done(): return nil; case <-sigCh: return nil; case <-rsCh: redraw(true); case _, ok := <-wCh: if !ok { wCh = nil; continue }; st.Reload(); redraw(false); case ev, ok := <-inCh: if !ok { return nil }; if st.StepEvent(ev) { if st.QuitRequested { return nil }; redraw(false) } else if st.QuitRequested { return nil } } }
+	for { select { case <-ctx.Done(): return nil; case <-sigCh: return nil; case <-rsCh: redraw(true); case r, ok := <-probeCh: probeCh = nil; if ok && applyProbe(r) { redraw(true) }; case _, ok := <-wCh: if !ok { wCh = nil; continue }; st.Reload(); redraw(false); case ev, ok := <-inCh: if !ok { return nil }; if st.StepEvent(ev) { if st.QuitRequested { return nil }; redraw(false) } else if st.QuitRequested { return nil } } }
 }
 func isClipTarget(t string) bool { t = strings.ToLower(strings.TrimSpace(t)); return t == "clipboard" || t == "clip" }
 func matchTarget(items []ViewerItem, target string) int {
