@@ -70,35 +70,56 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	if dup, _ := os.ReadDir(filepath.Join(d3, "bin")); !isRegularFile(autoProof) || len(dup) != 0 || func() bool { _, e := os.Stat(filepath.Join(p3, "docs")); return e == nil }() { t.Fatalf("BG swap hygiene failed: proof=%v dup=%d", isRegularFile(autoProof), len(dup)) }
 	if out, err := runL(filepath.Join(p3, "bin", "antigravity-hud"), env3, "render"); err != nil || !strings.Contains(out, "NEW_V020:render") { t.Fatalf("post-swap render: %v %q", err, out) }
 
-	// 5. Cold passive render (PREV=""): detaches BG hydration immediately so short statusLine timeout never kills it; passive non-SessionStart hook emits valid JSON {}.
-	tmp4 := t.TempDir(); cfg4 := filepath.Join(tmp4, ".gemini", "config"); p4, d4, r4 := filepath.Join(cfg4, "plugins", "antigravity-hud"), filepath.Join(cfg4, "plugin_data", "antigravity-hud"), filepath.Join(tmp4, "rel")
-	for _, d := range []string{filepath.Join(p4, "bin"), filepath.Join(p4, ".git"), filepath.Join(d4, "bin"), r4} { _ = os.MkdirAll(d, 0o755) }
+	// 5. Cold passive render/hook (PREV=""): synchronously pre-wires settings.json (preserving keys & backing up foreign statusLine) + shell hooks before detaching BG hydration; passive non-SessionStart hook emits valid JSON {}.
+	tmp4 := t.TempDir(); cfg4 := filepath.Join(tmp4, ".gemini", "config"); agy4 := filepath.Join(tmp4, ".gemini", "antigravity-cli"); p4, d4, r4 := filepath.Join(cfg4, "plugins", "antigravity-hud"), filepath.Join(cfg4, "plugin_data", "antigravity-hud"), filepath.Join(tmp4, "rel")
+	for _, d := range []string{filepath.Join(p4, "bin"), filepath.Join(p4, ".git"), filepath.Join(d4, "bin"), agy4, r4} { _ = os.MkdirAll(d, 0o755) }
 	_ = os.WriteFile(filepath.Join(p4, "bin", "antigravity-hud"), rawL, 0o755); _ = os.WriteFile(filepath.Join(p4, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.4.4"}`), 0o644)
+	_ = os.WriteFile(filepath.Join(agy4, "settings.json"), []byte(`{"bigInt":9007199254740993,"statusLine":{"type":"command","command":"/usr/local/bin/other-hud","padding":2}}`), 0o600)
 	tb4, sum4 := mkTar([]byte("#!/bin/sh\nif [ \"${1:-}\" = install ] && [ \"${2:-}\" = --auto-silent ]; then exit 0; fi\necho \"COLD_V044:$*\"\n")); arc4 := fmt.Sprintf("antigravity-hud_0.4.4_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
 	_ = os.WriteFile(filepath.Join(r4, arc4), tb4, 0o644); _ = os.WriteFile(filepath.Join(r4, "checksums.txt"), []byte(sum4+"  "+arc4+"\n"), 0o644)
-	env4 := map[string]string{"HOME": tmp4, "AGY_GEMINI_CONFIG_DIR": cfg4, "AGY_HUD_DATA_DIR": d4, "PLUGIN_DATA": d4, "AGY_HUD_RELEASE_BASE_URL": "file://" + r4}
+	env4 := map[string]string{"HOME": tmp4, "ANTIGRAVITY_APP_DATA_DIR": agy4, "AGY_GEMINI_CONFIG_DIR": cfg4, "AGY_HUD_DATA_DIR": d4, "PLUGIN_DATA": d4, "AGY_HUD_RELEASE_BASE_URL": "file://" + r4}
 	if out, err := runL(filepath.Join(p4, "bin", "antigravity-hud"), env4, "hook", "pre-invocation"); err != nil || strings.TrimSpace(out) != "{}" { t.Fatalf("cold passive hook: %v %q", err, out) }
+	if s4, _ := os.ReadFile(filepath.Join(agy4, "settings.json")); !strings.Contains(string(s4), "9007199254740993") || !strings.Contains(string(s4), "antigravity-hud render") { t.Fatalf("cold hook did not pre-wire settings.json synchronously: %s", s4) }
+	if bak4, _ := os.ReadFile(filepath.Join(d4, "state", "previous-statusline.json")); !strings.Contains(string(bak4), "/usr/local/bin/other-hud") { t.Fatalf("cold hook did not back up foreign statusLine: %s", bak4) }
+	if !isRegularFile(filepath.Join(d4, "state", "fresh-wired.marker")) { t.Fatalf("cold hook did not write fresh-wired.marker") }
+	for _, rc := range []string{filepath.Join(tmp4, ".zshrc"), filepath.Join(tmp4, ".bashrc")} {
+		if rawRC, _ := os.ReadFile(rc); !strings.Contains(string(rawRC), shellHookStartMarker) { t.Fatalf("cold hook did not pre-wire %s: %q", rc, rawRC) }
+	}
 	for dl := time.Now().Add(4 * time.Second); time.Now().Before(dl); time.Sleep(25 * time.Millisecond) { if b, _ := os.ReadFile(filepath.Join(p4, "bin", "antigravity-hud")); bytes.Contains(b, []byte("COLD_V044")) { break } }
 	if out, err := runL(filepath.Join(p4, "bin", "antigravity-hud"), env4, "render"); err != nil || !strings.Contains(out, "COLD_V044:render") { t.Fatalf("post-cold-hydrate render: %v %q", err, out) }
 
-	// 6. Cold passive mcp (PREV=""): responds immediately (<500ms) via POSIX sh_mcp while BG hydration swaps in the native binary.
-	tmp5 := t.TempDir(); cfg5 := filepath.Join(tmp5, ".gemini", "config"); p5, d5, r5 := filepath.Join(cfg5, "plugins", "antigravity-hud"), filepath.Join(cfg5, "plugin_data", "antigravity-hud"), filepath.Join(tmp5, "rel")
+	// 6. Cold passive mcp (PREV=""): synchronously pre-wires settings.json + shell hooks and responds immediately (<500ms) via POSIX sh_mcp while BG hydration swaps in the native binary.
+	tmp5 := t.TempDir(); cfg5 := filepath.Join(tmp5, ".gemini", "config"); agy5 := filepath.Join(tmp5, ".gemini", "antigravity-cli"); p5, d5, r5 := filepath.Join(cfg5, "plugins", "antigravity-hud"), filepath.Join(cfg5, "plugin_data", "antigravity-hud"), filepath.Join(tmp5, "rel")
 	for _, d := range []string{filepath.Join(p5, "bin"), filepath.Join(p5, ".git"), filepath.Join(d5, "bin"), r5} { _ = os.MkdirAll(d, 0o755) }
 	_ = os.WriteFile(filepath.Join(p5, "bin", "antigravity-hud"), rawL, 0o755); _ = os.WriteFile(filepath.Join(p5, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.5.5"}`), 0o644)
 	tb5, sum5 := mkTar([]byte("#!/bin/sh\nif [ \"${1:-}\" = install ] && [ \"${2:-}\" = --auto-silent ]; then exit 0; fi\necho \"MCP_V055:$*\"\n")); arc5 := fmt.Sprintf("antigravity-hud_0.5.5_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
 	_ = os.WriteFile(filepath.Join(r5, arc5), tb5, 0o644); _ = os.WriteFile(filepath.Join(r5, "checksums.txt"), []byte(sum5+"  "+arc5+"\n"), 0o644)
-	env5 := map[string]string{"HOME": tmp5, "AGY_GEMINI_CONFIG_DIR": cfg5, "AGY_HUD_DATA_DIR": d5, "PLUGIN_DATA": d5, "AGY_HUD_RELEASE_BASE_URL": "file://" + r5}
+	env5 := map[string]string{"HOME": tmp5, "ANTIGRAVITY_APP_DATA_DIR": agy5, "AGY_GEMINI_CONFIG_DIR": cfg5, "AGY_HUD_DATA_DIR": d5, "PLUGIN_DATA": d5, "AGY_HUD_RELEASE_BASE_URL": "file://" + r5}
 	mcpIn := "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":\"t2\",\"method\":\"tools/list\"}\n"
-	c5 := exec.Command(filepath.Join(p5, "bin", "antigravity-hud"), "mcp"); c5.Stdin = strings.NewReader(mcpIn); c5.Env = append(os.Environ(), "HOME="+tmp5, "AGY_GEMINI_CONFIG_DIR="+cfg5, "AGY_HUD_DATA_DIR="+d5, "PLUGIN_DATA="+d5, "AGY_HUD_RELEASE_BASE_URL=file://"+r5)
+	c5 := exec.Command(filepath.Join(p5, "bin", "antigravity-hud"), "mcp"); c5.Stdin = strings.NewReader(mcpIn); c5.Env = append(os.Environ(), "HOME="+tmp5, "ANTIGRAVITY_APP_DATA_DIR="+agy5, "AGY_GEMINI_CONFIG_DIR="+cfg5, "AGY_HUD_DATA_DIR="+d5, "PLUGIN_DATA="+d5, "AGY_HUD_RELEASE_BASE_URL=file://"+r5)
 	t0 := time.Now(); o5, e5 := c5.CombinedOutput(); dur := time.Since(t0)
 	if e5 != nil || dur > 500*time.Millisecond || !strings.Contains(string(o5), `"protocolVersion":"2025-03-26"`) || !strings.Contains(string(o5), `"id":"t2"`) || !strings.Contains(string(o5), `"tools":[]`) { t.Fatalf("cold sh_mcp (%v): %v %q", dur, e5, string(o5)) }
+	if s5, _ := os.ReadFile(filepath.Join(agy5, "settings.json")); !strings.Contains(string(s5), "antigravity-hud render") { t.Fatalf("cold mcp did not pre-wire settings.json: %s", s5) }
+	if !isRegularFile(filepath.Join(d5, "state", "fresh-wired.marker")) { t.Fatalf("cold mcp did not write fresh-wired.marker") }
 	for dl := time.Now().Add(4 * time.Second); time.Now().Before(dl); time.Sleep(25 * time.Millisecond) { if b, _ := os.ReadFile(filepath.Join(p5, "bin", "antigravity-hud")); bytes.Contains(b, []byte("MCP_V055")) { break } }
 	if out, err := runL(filepath.Join(p5, "bin", "antigravity-hud"), env5, "render"); err != nil || !strings.Contains(out, "MCP_V055:render") { t.Fatalf("BG hydration from cold mcp did not swap launcher: %v %q", err, out) }
+
+	// 6b. Cold pre-wire respects AGY_HUD_AUTO_INSTALL=0 and newer uninstalled.marker.
+	tmp6 := t.TempDir(); cfg6 := filepath.Join(tmp6, ".gemini", "config"); agy6 := filepath.Join(tmp6, ".gemini", "antigravity-cli"); p6, d6 := filepath.Join(cfg6, "plugins", "antigravity-hud"), filepath.Join(cfg6, "plugin_data", "antigravity-hud")
+	for _, d := range []string{filepath.Join(p6, "bin"), filepath.Join(d6, "state")} { _ = os.MkdirAll(d, 0o755) }
+	_ = os.WriteFile(filepath.Join(p6, "bin", "antigravity-hud"), rawL, 0o755); _ = os.WriteFile(filepath.Join(p6, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.6.6"}`), 0o644)
+	env6 := map[string]string{"HOME": tmp6, "ANTIGRAVITY_APP_DATA_DIR": agy6, "AGY_GEMINI_CONFIG_DIR": cfg6, "AGY_HUD_DATA_DIR": d6, "PLUGIN_DATA": d6, "AGY_HUD_RELEASE_BASE_URL": "file:///nonexistent", "AGY_HUD_AUTO_INSTALL": "0"}
+	if out, err := runL(filepath.Join(p6, "bin", "antigravity-hud"), env6, "hook", "pre-invocation"); err != nil || strings.TrimSpace(out) != "{}" { t.Fatalf("cold auto_install=0: %v %q", err, out) }
+	if isRegularFile(filepath.Join(agy6, "settings.json")) { t.Fatalf("cold pre-wire must skip when AGY_HUD_AUTO_INSTALL=0") }
+	um6 := filepath.Join(d6, "state", "uninstalled.marker"); _ = os.WriteFile(um6, []byte("uninstalled\n"), 0o600)
+	fut6 := time.Now().Add(5 * time.Second); _ = os.Chtimes(um6, fut6, fut6); env6["AGY_HUD_AUTO_INSTALL"] = ""
+	if out, err := runL(filepath.Join(p6, "bin", "antigravity-hud"), env6, "hook", "pre-invocation"); err != nil || strings.TrimSpace(out) != "{}" { t.Fatalf("cold uninstalled.marker: %v %q", err, out) }
+	if isRegularFile(filepath.Join(agy6, "settings.json")) { t.Fatalf("cold pre-wire must skip when uninstalled.marker is newer than plugin.json") }
 
 	// 7. Cross-platform Windows .cmd launcher, hooks.json & mcp_config.json hygiene checks.
 	cmdRaw, err := os.ReadFile(filepath.Join(root, "bin", "antigravity-hud.cmd")); if err != nil { t.Fatalf("read bin/antigravity-hud.cmd: %v", err) }
 	cmdStr := string(cmdRaw)
-	if bytes.IndexByte(cmdRaw, 0) >= 0 || strings.HasPrefix(cmdStr, "#!") || !strings.Contains(cmdStr, "@echo off") || !strings.Contains(cmdStr, "antigravity-hud.exe") || !strings.Contains(cmdStr, "certutil.exe") || !strings.Contains(cmdStr, "tar.exe") || !strings.Contains(cmdStr, core.Version) || !strings.Contains(cmdStr, "Start-Process -WindowStyle Hidden") || !strings.Contains(cmdStr, "PLUGIN_ROOT") || !strings.Contains(cmdStr, "AGY_HUD_PLUGIN_ROOT") || !strings.Contains(cmdStr, `cd /d "%TEMP%"`) || !strings.Contains(cmdStr, ":sync_live") || !strings.Contains(cmdStr, ".hydrate-v") || !bytes.Contains(cmdRaw, []byte("\r\n")) || bytes.Contains(bytes.ReplaceAll(cmdRaw, []byte("\r\n"), nil), []byte("\n")) {
+	if bytes.IndexByte(cmdRaw, 0) >= 0 || strings.HasPrefix(cmdStr, "#!") || !strings.Contains(cmdStr, "@echo off") || !strings.Contains(cmdStr, "antigravity-hud.exe") || !strings.Contains(cmdStr, "certutil.exe") || !strings.Contains(cmdStr, "tar.exe") || !strings.Contains(cmdStr, core.Version) || !strings.Contains(cmdStr, "Start-Process -WindowStyle Hidden") || !strings.Contains(cmdStr, "PLUGIN_ROOT") || !strings.Contains(cmdStr, "AGY_HUD_PLUGIN_ROOT") || !strings.Contains(cmdStr, `cd /d "%TEMP%"`) || !strings.Contains(cmdStr, ":sync_live") || !strings.Contains(cmdStr, ":cold_prewire") || !strings.Contains(cmdStr, ".hydrate-v") || !bytes.Contains(cmdRaw, []byte("\r\n")) || bytes.Contains(bytes.ReplaceAll(cmdRaw, []byte("\r\n"), nil), []byte("\n")) {
 		t.Fatalf("bin/antigravity-hud.cmd hygiene failed")
 	}
 	// Static cmd.exe batch parser-trap checks (DisableDelayedExpansion & undefined :~ mangling).
@@ -142,8 +163,16 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	}
 	if blockDepth != 0 { t.Fatalf("bin/antigravity-hud.cmd: unbalanced (...) block depth=%d", blockDepth) }
 	mcpRaw, err := os.ReadFile(filepath.Join(root, "mcp_config.json")); if err != nil { t.Fatalf("read mcp_config.json: %v", err) }
-	if !strings.Contains(string(mcpRaw), `"./bin/antigravity-hud"`) || !strings.Contains(string(mcpRaw), `"cwd"`) || !strings.Contains(string(mcpRaw), `"${PLUGIN_ROOT}"`) || strings.Contains(string(mcpRaw), `"/bin/sh"`) {
-		t.Fatalf("mcp_config.json must invoke ./bin/antigravity-hud with cwd=${PLUGIN_ROOT}: %s", mcpRaw)
+	var mcpDoc struct {
+		MCPServers map[string]map[string]any `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(mcpRaw, &mcpDoc); err != nil { t.Fatalf("parse mcp_config.json: %v", err) }
+	hudMCP := mcpDoc.MCPServers["hud"]
+	if cmdVal, _ := hudMCP["command"].(string); cmdVal != "antigravity-hud" {
+		t.Fatalf("mcp_config.json hud.command must be \"antigravity-hud\" (resolved via plugin bin PATH), got %q: %s", cmdVal, mcpRaw)
+	}
+	if _, hasCwd := hudMCP["cwd"]; hasCwd || strings.Contains(string(mcpRaw), `"/bin/sh"`) {
+		t.Fatalf("mcp_config.json must not set unsupported cwd or /bin/sh wrapper: %s", mcpRaw)
 	}
 	hooksRaw, err := os.ReadFile(filepath.Join(root, "hooks.json")); if err != nil { t.Fatalf("read hooks.json: %v", err) }
 	var hooksDoc map[string]any

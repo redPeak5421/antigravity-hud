@@ -210,7 +210,7 @@ func findAgyForPluginCLI(selfExe string) string {
 	}
 	if isWin {
 		if la := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); la != "" {
-			cands = append(cands, filepath.Join(la, "Programs", "Antigravity", "agy.exe"), filepath.Join(la, "Programs", "agy", "agy.exe"))
+			cands = append(cands, filepath.Join(la, "agy", "bin", "agy.exe"), filepath.Join(la, "Programs", "Antigravity", "agy.exe"), filepath.Join(la, "Programs", "agy", "agy.exe"))
 		}
 	}
 	for _, c := range cands {

@@ -48,12 +48,12 @@ set "ARCH=amd64"
 if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "ARCH=arm64"
 if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set "ARCH=arm64"
 
-rem Read version from ..\plugin.json (fallback 0.8.13).
+rem Read version from ..\plugin.json (fallback 0.8.14).
 set "V="
 if exist "%R%\plugin.json" call :read_manifest_ver
-if not defined V set "V=0.8.13"
+if not defined V set "V=0.8.14"
 if /i "%V:~0,1%"=="v" set "V=%V:~1%"
-if not defined V set "V=0.8.13"
+if not defined V set "V=0.8.14"
 
 if "%M%"=="git" goto :git_mode
 
@@ -92,6 +92,7 @@ goto :hydrate_fg
 :cold_passive
 if exist "%LIVE%" goto :cold_use_live
 if exist "%PB%" goto :cold_use_prev
+call :cold_prewire
 if "%SS%"=="1" goto :hydrate_fg
 call :detach_hydrate
 if "%MCP%"=="1" goto :ps_mcp
@@ -255,6 +256,58 @@ set "AGY_PJ=%R%\plugin.json"
 for /f "usebackq delims=" %%V in (`powershell.exe -NoProfile -NonInteractive -Command "try{(Get-Content -Raw -LiteralPath $env:AGY_PJ|ConvertFrom-Json).version}catch{}" 2^>nul`) do set "V=%%V"
 exit /b 0
 
+:pick_win_home
+set "_H1=%HOME:~0,1%"
+if not "%_H1%"=="/" set "_HM=%HOME%"
+exit /b 0
+
+:has_ps_hook
+if not exist "%~1" exit /b 1
+findstr /c:"# >>> antigravity-hud >>>" "%~1" >nul 2>&1
+exit /b %errorlevel%
+
+:cold_prewire
+if "%AGY_HUD_AUTO_INSTALL%"=="0" exit /b 0
+if /i "%AGY_HUD_AUTO_INSTALL%"=="false" exit /b 0
+set "_HM=%USERPROFILE%"
+if defined HOME call :pick_win_home
+set "_AD=%ANTIGRAVITY_APP_DATA_DIR%"
+if not defined _AD if defined _HM set "_AD=%_HM%\.gemini\antigravity-cli"
+if not defined _AD exit /b 0
+set "_SP=%_AD%\settings.json"
+set "_UM=%DD%\state\uninstalled.marker"
+if exist "%_UM%" goto :cold_prewire_ps
+if not exist "%_SP%" goto :cold_prewire_ps
+findstr /i /r "antigravity-hud.*render" "%_SP%" >nul 2>&1
+if errorlevel 1 goto :cold_prewire_ps
+if "%AGY_HUD_SKIP_SHELL_RC%"=="1" exit /b 0
+if exist "%_HM%\.vscode" goto :cold_prewire_chk_vsc
+if exist "%_HM%\.cursor" goto :cold_prewire_chk_vsc
+goto :cold_prewire_chk_ps7
+:cold_prewire_chk_vsc
+call :has_ps_hook "%_HM%\Documents\PowerShell\Microsoft.VSCode_profile.ps1"
+if errorlevel 1 goto :cold_prewire_ps
+:cold_prewire_chk_ps7
+if defined USERPROFILE if /i not "%_HM%"=="%USERPROFILE%" if not "%AGY_HUD_TEST_SKIP_OS_DOCS%"=="1" goto :cold_prewire_ps
+call :has_ps_hook "%_HM%\Documents\PowerShell\Microsoft.PowerShell_profile.ps1"
+if not errorlevel 1 exit /b 0
+if not defined OneDrive goto :cold_prewire_ps
+call :has_ps_hook "%OneDrive%\Documents\PowerShell\Microsoft.PowerShell_profile.ps1"
+if not errorlevel 1 exit /b 0
+:cold_prewire_ps
+set "AGY_PW_R=%R%"
+set "AGY_PW_DD=%DD%"
+set "AGY_PW_AD=%_AD%"
+set "AGY_PW_HM=%_HM%"
+set "AGY_PW_VER=%V%"
+powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='SilentlyContinue';$r=$env:AGY_PW_R;$dd=$env:AGY_PW_DD;$ad=$env:AGY_PW_AD;$hm=$env:AGY_PW_HM;$v=$env:AGY_PW_VER;$sd=Join-Path $dd 'state';$um=Join-Path $sd 'uninstalled.marker';$pj=Join-Path $r 'plugin.json';if(Test-Path -LiteralPath $um){if((Test-Path -LiteralPath $pj) -and ((Get-Item -LiteralPath $pj).LastWriteTimeUtc -gt (Get-Item -LiteralPath $um).LastWriteTimeUtc)){Remove-Item -LiteralPath $um -Force}else{exit 0}};$enc=[Text.UTF8Encoding]::new($false);$nl=[string][char]10;$q=[string][char]34;$pct=[string][char]37;$null=New-Item -ItemType Directory -Force -Path $ad,$sd;$sp=Join-Path $ad 'settings.json';$lb=Join-Path $r 'bin\antigravity-hud';if($lb -match '[ \t&|<>()^!;=,]' -or $lb.Contains($q) -or $lb.Contains($pct)){$cmd='cd . && '+$q+$lb.Replace($q,'')+$q+' render'}else{$cmd=$lb+' render'};$obj=$null;$ok=$true;if(Test-Path -LiteralPath $sp){try{$raw=[IO.File]::ReadAllText($sp,$enc).TrimStart([char]0xFEFF).Trim();if($raw){$p=$raw|ConvertFrom-Json;if($p -is [PSCustomObject]){$obj=$p}else{$ok=$false}}}catch{$ok=$false}};if($ok){if($null -eq $obj){$obj=[pscustomobject]@{'$schema'='https://antigravity.google/schemas/v1/settings.json'}};$sl=$null;$ec='';if($obj.PSObject.Properties['statusLine']){$sl=$obj.statusLine;if($sl -is [PSCustomObject] -and $sl.PSObject.Properties['command']){$ec=([string]$sl.command).Trim()}};if(-not ($ec -and $ec.ToLowerInvariant().Contains('antigravity-hud'))){if($sl -is [PSCustomObject] -and $ec){$bak=[ordered]@{saved_at=[DateTime]::UtcNow.ToString('o');command=$ec;status_line=$sl};$bt=Join-Path $sd ('.prev-sl.'+$PID+'.tmp');[IO.File]::WriteAllText($bt,(($bak|ConvertTo-Json -Depth 64).Replace('\u0026','&'))+$nl,$enc);Move-Item -LiteralPath $bt -Destination (Join-Path $sd 'previous-statusline.json') -Force};$ns=[ordered]@{type='command';command=$cmd;padding=0;enabled=$true;stack_with_default=$false};if($obj.PSObject.Properties['statusLine']){$obj.statusLine=$ns}else{$obj|Add-Member -NotePropertyName 'statusLine' -NotePropertyValue $ns};$st=$sp+'.tmp.'+$PID;[IO.File]::WriteAllText($st,(($obj|ConvertTo-Json -Depth 64).Replace('\u0026','&'))+$nl,$enc);Move-Item -LiteralPath $st -Destination $sp -Force;$ft=Join-Path $sd ('.fw.'+$PID+'.tmp');[IO.File]::WriteAllText($ft,$v+$nl,$enc);Move-Item -LiteralPath $ft -Destination (Join-Path $sd 'fresh-wired.marker') -Force}};if($env:AGY_HUD_SKIP_SHELL_RC -ne '1' -and $hm){$skipOS=($env:AGY_HUD_TEST_SKIP_OS_DOCS -eq '1');$docs=[Collections.ArrayList]::new();$seen=@{};$addD={param($d)if($d){$d=[IO.Path]::GetFullPath($d);$k=$d.ToLowerInvariant();if(-not $seen.ContainsKey($k)){$seen[$k]=$true;$null=$docs.Add($d)}}};if(-not $skipOS){$md=[Environment]::GetFolderPath('MyDocuments');if($md){& $addD $md}};foreach($ek in @('OneDrive','OneDriveConsumer','OneDriveCommercial')){$od=[Environment]::GetEnvironmentVariable($ek);if($od){$odd=Join-Path $od 'Documents';if(Test-Path -LiteralPath $odd -PathType Container){& $addD $odd}}};$defD=Join-Path $hm 'Documents';if($docs.Count -eq 0 -or (Test-Path -LiteralPath $defD -PathType Container)){& $addD $defD};$blk=(@('# >>> antigravity-hud >>>','function agy {','  $orig = Get-Command agy -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1','  if ($env:AGY_HUD_NO_WRAP -or $env:AGY_HUD_PTY_ACTIVE -or $env:AGY_HUD_DOCK_ACTIVE -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {','    if ($orig) { & $orig.Source @args }; return','  }','  foreach ($arg in $args) {','    if ($arg -in @(''-p'',''--print'',''-h'',''--help'',''-v'',''--version'') -or $arg -like ''--print=*'' -or $arg -like ''-p=*'') {','      if ($orig) { & $orig.Source @args }; return','    }','  }','  if ($args.Count -gt 0 -and $args[0] -in @(''plugin'',''plugins'',''conversations'',''usage'',''acp'',''auth'',''login'',''logout'',''doctor'',''version'',''help'')) {','    if ($orig) { & $orig.Source @args }; return','  }','  $cfg = if ($env:AGY_GEMINI_CONFIG_DIR) { $env:AGY_GEMINI_CONFIG_DIR } else { Join-Path $HOME ''.gemini\config'' }','  $data = if ($env:AGY_HUD_DATA_DIR) { $env:AGY_HUD_DATA_DIR } elseif ($env:PLUGIN_DATA) { $env:PLUGIN_DATA } else { Join-Path $cfg ''plugin_data\antigravity-hud'' }','  $plugJson = Join-Path $cfg ''plugins\antigravity-hud\plugin.json''','  $hudBin = Join-Path $data ''bin\antigravity-hud.exe''','  if (-not (Test-Path -LiteralPath $hudBin)) { $hudBin = Join-Path $cfg ''plugins\antigravity-hud\bin\antigravity-hud.cmd'' }','  $marker = Join-Path $data ''state\uninstalled.marker''','  if (-not (Test-Path -LiteralPath $marker) -and (Test-Path -LiteralPath $plugJson) -and (Test-Path -LiteralPath $hudBin)) {','    & $hudBin wrap @args','  } elseif ($orig) {','    & $orig.Source @args','  }','}','# <<< antigravity-hud <<<') -join $nl);$hv=(Test-Path -LiteralPath (Join-Path $hm '.vscode') -PathType Container) -or (Test-Path -LiteralPath (Join-Path $hm '.cursor') -PathType Container);$tgts=[Collections.ArrayList]::new();foreach($ddir in $docs){$null=$tgts.Add((Join-Path $ddir 'PowerShell\Microsoft.PowerShell_profile.ps1'));$vsc=Join-Path $ddir 'PowerShell\Microsoft.VSCode_profile.ps1';if($hv -or (Test-Path -LiteralPath $vsc -PathType Leaf)){$null=$tgts.Add($vsc)};$ps5=Join-Path $ddir 'WindowsPowerShell\Microsoft.PowerShell_profile.ps1';if(Test-Path -LiteralPath $ps5 -PathType Leaf){$null=$tgts.Add($ps5)}};foreach($tp in $tgts){$ex='';if(Test-Path -LiteralPath $tp -PathType Leaf){$ex=[IO.File]::ReadAllText($tp,$enc)};if($ex.Contains('# >>> antigravity-hud >>>')){continue};$null=New-Item -ItemType Directory -Force -Path ([IO.Path]::GetDirectoryName($tp));if(-not $ex){$out=$blk+$nl}else{$sep=$nl;if(-not $ex.EndsWith($nl)){$sep=$nl+$nl}elseif($ex.EndsWith($nl+$nl)){$sep=''};$out=$ex+$sep+$blk+$nl};$pt=$tp+'.tmp.'+$PID;[IO.File]::WriteAllText($pt,$out,$enc);Move-Item -LiteralPath $pt -Destination $tp -Force}}" <nul >nul 2>&1
+set "AGY_PW_R="
+set "AGY_PW_DD="
+set "AGY_PW_AD="
+set "AGY_PW_HM="
+set "AGY_PW_VER="
+exit /b 0
+
 :detach_hydrate
 if exist "%LKD%" call :evict_stale_lock
 if exist "%LKD%" exit /b 0
@@ -263,7 +316,7 @@ copy /y "%~f0" "%_HYD%" >nul 2>&1 || set "_HYD=%~f0"
 set "AGY_HUD_BG_HYDRATE=1"
 set "AGY_HUD_PLUGIN_ROOT=%R%"
 set "AGY_HUD_SELF=%_HYD%"
-powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Start-Process -WindowStyle Hidden -WorkingDirectory $env:TEMP -FilePath $env:ComSpec -ArgumentList '/d','/c',('cd . && '+[char]34+$env:AGY_HUD_SELF+[char]34)" >nul 2>&1
+powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Start-Process -WindowStyle Hidden -WorkingDirectory $env:TEMP -FilePath $env:ComSpec -ArgumentList '/d','/c',('cd . && '+[char]34+$env:AGY_HUD_SELF+[char]34)" <nul >nul 2>&1
 if errorlevel 1 start "" /b /d "%TEMP%" "%ComSpec%" /d /c "cd . && "%_HYD%"" <nul >nul 2>&1
 set "AGY_HUD_SELF="
 set "AGY_HUD_PLUGIN_ROOT="
@@ -272,7 +325,7 @@ exit /b 0
 
 :ps_mcp
 set "AGY_HUD_VER=%V%"
-powershell.exe -NoProfile -NonInteractive -Command "$enc=[Text.UTF8Encoding]::new($false);[Console]::InputEncoding=$enc;[Console]::OutputEncoding=$enc;$v=$env:AGY_HUD_VER;while($null -ne ($ln=[Console]::In.ReadLine())){$ln=$ln.Trim();if(-not $ln){continue};try{$req=$ln|ConvertFrom-Json}catch{continue};if($null -eq $req.PSObject.Properties['id'] -or $null -eq $req.id){continue};$m=[string]$req.method;if($m -like 'notifications/*'){continue};$out=switch($m){'initialize'{$pv='2024-11-05';if($req.params -and $req.params.protocolVersion){$pv=[string]$req.params.protocolVersion};@{jsonrpc='2.0';id=$req.id;result=@{protocolVersion=$pv;capabilities=@{};serverInfo=@{name='antigravity-hud';version=$v}}}}'ping'{@{jsonrpc='2.0';id=$req.id;result=@{}}}'tools/list'{@{jsonrpc='2.0';id=$req.id;result=@{tools=@()}}}'resources/list'{@{jsonrpc='2.0';id=$req.id;result=@{resources=@()}}}'resources/templates/list'{@{jsonrpc='2.0';id=$req.id;result=@{resourceTemplates=@()}}}'prompts/list'{@{jsonrpc='2.0';id=$req.id;result=@{prompts=@()}}}default{@{jsonrpc='2.0';id=$req.id;error=@{code=-32601;message='method not found'}}}};[Console]::Out.WriteLine(($out|ConvertTo-Json -Compress -Depth 6));[Console]::Out.Flush()}"
+powershell.exe -NoProfile -NonInteractive -Command "$enc=[Text.UTF8Encoding]::new($false);[Console]::InputEncoding=$enc;[Console]::OutputEncoding=$enc;$v=$env:AGY_HUD_VER;while($null -ne ($ln=[Console]::In.ReadLine())){$ln=$ln.TrimStart([char]0xFEFF).Trim();if(-not $ln){continue};try{$req=$ln|ConvertFrom-Json}catch{continue};if($null -eq $req.PSObject.Properties['id'] -or $null -eq $req.id){continue};$m=[string]$req.method;if($m -like 'notifications/*'){continue};$out=switch($m){'initialize'{$pv='2024-11-05';if($req.params -and $req.params.protocolVersion){$pv=[string]$req.params.protocolVersion};@{jsonrpc='2.0';id=$req.id;result=@{protocolVersion=$pv;capabilities=@{};serverInfo=@{name='antigravity-hud';version=$v}}}}'ping'{@{jsonrpc='2.0';id=$req.id;result=@{}}}'tools/list'{@{jsonrpc='2.0';id=$req.id;result=@{tools=@()}}}'resources/list'{@{jsonrpc='2.0';id=$req.id;result=@{resources=@()}}}'resources/templates/list'{@{jsonrpc='2.0';id=$req.id;result=@{resourceTemplates=@()}}}'prompts/list'{@{jsonrpc='2.0';id=$req.id;result=@{prompts=@()}}}default{@{jsonrpc='2.0';id=$req.id;error=@{code=-32601;message='method not found'}}}};[Console]::Out.WriteLine(($out|ConvertTo-Json -Compress -Depth 6));[Console]::Out.Flush()}"
 exit /b 0
 
 :evict_stale_lock
@@ -280,7 +333,7 @@ set "_STALE=%AGY_HUD_STALE_LOCK_SECONDS%"
 if not defined _STALE set "_STALE=60"
 set "AGY_LKD=%LKD%"
 set "AGY_STALE=%_STALE%"
-powershell.exe -NoProfile -NonInteractive -Command "try{if(((Get-Date)-(Get-Item -LiteralPath $env:AGY_LKD).LastWriteTime).TotalSeconds -gt [int]$env:AGY_STALE){exit 0}}catch{};exit 1" >nul 2>&1
+powershell.exe -NoProfile -NonInteractive -Command "try{if(((Get-Date)-(Get-Item -LiteralPath $env:AGY_LKD).LastWriteTime).TotalSeconds -gt [int]$env:AGY_STALE){exit 0}}catch{};exit 1" <nul >nul 2>&1
 if not errorlevel 1 rmdir /s /q "%LKD%" >nul 2>&1
 exit /b 0
 

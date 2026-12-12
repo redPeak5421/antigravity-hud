@@ -259,7 +259,7 @@ func resolveAgyBinary(self, goos string) string {
 	if goos == "windows" {
 		if up := strings.TrimSpace(os.Getenv("USERPROFILE")); up != "" { dirs = append(dirs, filepath.Join(up, ".local", "bin"), filepath.Join(up, "scoop", "shims")) }
 		dirs = append(dirs, filepath.Join(home, ".local", "bin"))
-		if la := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); la != "" { dirs = append(dirs, filepath.Join(la, "Programs", "Antigravity"), filepath.Join(la, "Programs", "agy"), filepath.Join(la, "Antigravity"), filepath.Join(la, "Microsoft", "WinGet", "Links"), filepath.Join(la, "bin"), la) }
+		if la := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); la != "" { dirs = append(dirs, filepath.Join(la, "agy", "bin"), filepath.Join(la, "Programs", "Antigravity"), filepath.Join(la, "Programs", "agy"), filepath.Join(la, "Antigravity"), filepath.Join(la, "Microsoft", "WinGet", "Links"), filepath.Join(la, "bin"), la) }
 		if ad := strings.TrimSpace(os.Getenv("APPDATA")); ad != "" { dirs = append(dirs, filepath.Join(ad, "npm")) }
 	} else { dirs = append(dirs, filepath.Join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin") }
 	for _, d := range dirs { if d = strings.TrimSpace(d); d != "" { for _, nm := range names { if c := filepath.Join(d, nm); func() bool { i, e := os.Stat(c); return e == nil && !i.IsDir() && !same(c, self) }() { return c } } } }; return ""

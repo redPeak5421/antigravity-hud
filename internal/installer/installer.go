@@ -14,6 +14,7 @@ var (
 	autoInstallCache   atomic.Pointer[autoInstallMemo]
 	symlinkFn          = os.Symlink
 	ps5PolicyAllowedFn = windowsPS5ScriptAllowed
+	winDocsDirsFn      = windowsDocumentsDirs
 )
 func init() { updater.PostUpdateSync = syncAfterUpdate }
 
@@ -306,18 +307,65 @@ func resetStuckZenSessionStates() {
 		if core.ReadJSONSafe(sp, &sn) == nil && sn.UI.ActivePreset == core.PresetZen { sn.UI.ActivePreset, sn.UI.UpdatedAt = "", now; if sn.Config.Preset == core.PresetZen { sn.Config = core.ApplyPreset(sn.Config, core.PresetStandard) }; _ = core.WriteJSONCompactAtomic(sp, sn) }
 	}
 }
+func isPermissivePSPolicy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "remotesigned", "unrestricted", "bypass":
+		return true
+	default:
+		return false
+	}
+}
+func isUndefinedPSPolicy(v string) bool { s := strings.ToLower(strings.TrimSpace(v)); return s == "" || s == "undefined" }
+func evalPS5ScriptAllowed(envPol string, gpoProbe func(int) (bool, string), scopeProbe func(int) string) bool {
+	if !isUndefinedPSPolicy(envPol) { return isPermissivePSPolicy(envPol) }
+	if gpoProbe != nil {
+		for i := 0; i < 2; i++ {
+			disabled, pol := gpoProbe(i)
+			if disabled { return false }
+			if !isUndefinedPSPolicy(pol) { return isPermissivePSPolicy(pol) }
+		}
+	}
+	if scopeProbe != nil {
+		for i := 0; i < 2; i++ {
+			if pol := scopeProbe(i); !isUndefinedPSPolicy(pol) { return isPermissivePSPolicy(pol) }
+		}
+	}
+	return false
+}
+func isBashOrShEnv(sh string) bool {
+	sh = strings.TrimSpace(sh); if sh == "" { return false }
+	b := strings.TrimSuffix(strings.ToLower(filepath.Base(strings.ReplaceAll(sh, `\`, "/"))), ".exe")
+	return b == "sh" || b == "bash" || strings.Contains(b, "bash")
+}
+func detectWindowsGitBash(sh string) bool {
+	if strings.TrimSpace(os.Getenv("MSYSTEM")) != "" { return true }
+	if runtime.GOOS != "windows" { return false }
+	if isBashOrShEnv(sh) { return true }
+	for _, bin := range []string{"bash.exe", "git.exe"} { if p, err := exec.LookPath(bin); err == nil && p != "" { return true } }
+	for _, envKey := range []string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"} {
+		if root := strings.TrimSpace(os.Getenv(envKey)); root != "" {
+			if isDirPath(filepath.Join(root, "Git")) || isDirPath(filepath.Join(root, "Programs", "Git")) { return true }
+		}
+	}
+	return false
+}
 func shellHookTargets(remove bool, goos string) []shellHookSpec {
 	isWin, home, sh, seen := goos == "windows", filepath.Clean(core.HomeDir()), strings.TrimSpace(os.Getenv("SHELL")), map[string]struct{}{}; var out []shellHookSpec
 	add := func(s shellHookSpec) { c := filepath.Clean(s.path); k := pathMapKey(c, isWin); if _, ok := seen[k]; !ok { seen[k] = struct{}{}; s.path = c; out = append(out, s) } }
 	if isWin {
-		docDirs := windowsDocumentsDirs(home)
+		docDirs := winDocsDirsFn(home)
 		if remove { docDirs = append(docDirs, collectWindowsDocumentsDirs(home, "", true)...) }
+		hasVSCode := remove || isDirPath(filepath.Join(home, ".vscode")) || isDirPath(filepath.Join(home, ".cursor"))
 		for _, docDir := range docDirs {
 			add(shellHookSpec{"powershell", filepath.Join(docDir, "PowerShell", "Microsoft.PowerShell_profile.ps1"), psHookBlock, true})
+			vscPath := filepath.Join(docDir, "PowerShell", "Microsoft.VSCode_profile.ps1")
+			if hasVSCode || isRegularFile(vscPath) { add(shellHookSpec{"powershell", vscPath, psHookBlock, true}) }
 			ps5Path := filepath.Join(docDir, "WindowsPowerShell", "Microsoft.PowerShell_profile.ps1")
 			if remove || isRegularFile(ps5Path) || ps5PolicyAllowedFn() { add(shellHookSpec{"powershell", ps5Path, psHookBlock, true}) }
 		}
-		for _, bf := range []string{".bashrc", ".bash_profile"} { if p := filepath.Join(home, bf); remove || isRegularFile(p) { add(shellHookSpec{"bash", p, bashHookBlock, false}) } }; return out
+		if rc := filepath.Join(home, ".bashrc"); remove || detectWindowsGitBash(sh) || isRegularFile(rc) { add(shellHookSpec{"bash", rc, bashHookBlock, true}) }
+		if bp := filepath.Join(home, ".bash_profile"); remove || isRegularFile(bp) { add(shellHookSpec{"bash", bp, bashHookBlock, true}) }
+		return out
 	}
 	add(shellHookSpec{"zsh", filepath.Join(home, ".zshrc"), zshHookBlock, false})
 	if zd := strings.TrimSpace(os.Getenv("ZDOTDIR")); zd != "" { if c := filepath.Clean(core.ExpandHome(zd)); c != "" && c != "." && c != home { add(shellHookSpec{"zsh", filepath.Join(c, ".zshrc"), zshHookBlock, false}) } }
@@ -355,7 +403,17 @@ func Doctor() (*DoctorReport, error) {
 	checks := []func() DoctorCheck{
 		func() DoctorCheck {
 			p := ""; if e := strings.TrimSpace(os.Getenv("ANTIGRAVITY_AGENTAPI_EXE")); e != "" { if ex := core.ExpandHome(e); isRegularFile(ex) { p = ex } }
-			if p == "" { p, _ = exec.LookPath("agy") }; if p == "" { for _, c := range []string{filepath.Join(core.HomeDir(), ".local", "bin", "agy"), filepath.Join(core.HomeDir(), ".local", "bin", "agy.exe"), "/opt/homebrew/bin/agy", "/usr/local/bin/agy"} { if isRegularFile(c) { p = c; break } } }
+			if p == "" { p, _ = exec.LookPath("agy") }
+			if p == "" && runtime.GOOS == "windows" { p, _ = exec.LookPath("agy.exe") }
+			if p == "" {
+				cands := []string{filepath.Join(core.HomeDir(), ".local", "bin", "agy"), filepath.Join(core.HomeDir(), ".local", "bin", "agy.exe"), "/opt/homebrew/bin/agy", "/usr/local/bin/agy"}
+				if runtime.GOOS == "windows" {
+					if la := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); la != "" {
+						cands = append(cands, filepath.Join(la, "agy", "bin", "agy.exe"), filepath.Join(la, "Programs", "Antigravity", "agy.exe"), filepath.Join(la, "Programs", "agy", "agy.exe"))
+					}
+				}
+				for _, c := range cands { if isRegularFile(c) { p = c; break } }
+			}
 			if p == "" { return chk("agy_binary", "Antigravity CLI (agy)", CheckWarn, "agy executable not found on PATH", "", "Ensure ~/.local/bin is in your PATH or install Antigravity CLI.") }
 			r.AgyPath, r.AgyVersion = p, strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_VERSION")); if v := runQ(p, "--version"); v != "" { r.AgyVersion = v }
 			s := p; if r.AgyVersion != "" { s = fmt.Sprintf("%s (%s)", r.AgyVersion, p) }; return chk("agy_binary", "Antigravity CLI (agy)", CheckOK, s, "", "")

@@ -445,3 +445,166 @@ func TestCleanUninstallRemovesAllArtifactsAndRespectsLogChoice(t *testing.T) {
 		}
 	})
 }
+
+func TestPS5UndefinedFallthroughVSCodeGitBashAndColdPrewire(t *testing.T) {
+	// 1. PS5 ExecutionPolicy Undefined / empty values must fall through to LocalMachine instead of returning false early.
+	if !evalPS5ScriptAllowed("Undefined",
+		func(i int) (bool, string) { return false, []string{"Undefined", ""}[i] },
+		func(i int) string { return []string{"Undefined", "RemoteSigned"}[i] },
+	) {
+		t.Fatal("CurrentUser=Undefined must fall through to LocalMachine=RemoteSigned")
+	}
+	if !evalPS5ScriptAllowed("",
+		func(int) (bool, string) { return false, "undefined" },
+		func(i int) string { return []string{"", "Bypass"}[i] },
+	) {
+		t.Fatal("empty/undefined Policies and CurrentUser must fall through to LocalMachine=Bypass")
+	}
+	if evalPS5ScriptAllowed("",
+		func(i int) (bool, string) { return i == 0, "" },
+		func(int) string { return "RemoteSigned" },
+	) {
+		t.Fatal("GPO EnableScripts=0 must return false")
+	}
+	if evalPS5ScriptAllowed("",
+		func(int) (bool, string) { return false, "" },
+		func(i int) string { return []string{"Restricted", "RemoteSigned"}[i] },
+	) {
+		t.Fatal("explicit CurrentUser=Restricted must not fall through to LocalMachine")
+	}
+	if evalPS5ScriptAllowed("",
+		func(int) (bool, string) { return false, "Undefined" },
+		func(int) string { return "Undefined" },
+	) {
+		t.Fatal("all Undefined scopes must return false")
+	}
+
+	// 2. Windows VS Code PowerShell profile (gated by ~/.vscode or ~/.cursor) and Git Bash (.bashrc created, .bash_profile only when pre-existing).
+	home := t.TempDir()
+	for _, kv := range [][2]string{{"HOME", home}, {"OneDrive", ""}, {"OneDriveConsumer", ""}, {"OneDriveCommercial", ""}, {"MSYSTEM", ""}, {"SHELL", "/bin/zsh"}, {"AGY_HUD_SKIP_SHELL_RC", ""}} {
+		t.Setenv(kv[0], kv[1])
+	}
+	origPS5 := ps5PolicyAllowedFn
+	ps5PolicyAllowedFn = func() bool { return false }
+	t.Cleanup(func() { ps5PolicyAllowedFn = origPS5 })
+	origWinDocs := winDocsDirsFn
+	winDocsDirsFn = func(h string) []string { return collectWindowsDocumentsDirs(h, "", false) }
+	t.Cleanup(func() { winDocsDirsFn = origWinDocs })
+
+	vscProf := filepath.Join(home, "Documents", "PowerShell", "Microsoft.VSCode_profile.ps1")
+	if _, _, err := manageAllShellHooks(false, "windows"); err != nil {
+		t.Fatalf("windows hooks without vscode: %v", err)
+	}
+	if _, err := os.Stat(vscProf); !os.IsNotExist(err) {
+		t.Fatalf("VSCode profile must not be created when ~/.vscode and ~/.cursor are absent")
+	}
+
+	if err := os.MkdirAll(filepath.Join(home, ".vscode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MSYSTEM", "MINGW64")
+	bp := filepath.Join(home, ".bash_profile")
+	rc := filepath.Join(home, ".bashrc")
+	if _, chg, err := manageAllShellHooks(false, "windows"); err != nil || !chg {
+		t.Fatalf("windows hooks with vscode+gitbash (no .bash_profile): chg=%v err=%v", chg, err)
+	}
+	if _, err := os.Stat(bp); !os.IsNotExist(err) {
+		t.Fatalf(".bash_profile must NOT be created when it was absent")
+	}
+	for _, p := range []string{vscProf, rc} {
+		raw, err := os.ReadFile(p)
+		if err != nil || !strings.Contains(string(raw), shellHookStartMarker) {
+			t.Fatalf("expected hook wired in %s: err=%v raw=%q", p, err, raw)
+		}
+	}
+	// Pre-existing .bash_profile MUST be wired and cleanly restored on remove.
+	if err := os.WriteFile(bp, []byte("# user git bash\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, chg, err := manageAllShellHooks(false, "windows"); err != nil || !chg {
+		t.Fatalf("windows hooks with pre-existing .bash_profile: chg=%v err=%v", chg, err)
+	}
+	if raw, err := os.ReadFile(bp); err != nil || !strings.Contains(string(raw), shellHookStartMarker) {
+		t.Fatalf("expected hook wired in pre-existing .bash_profile: err=%v raw=%q", err, raw)
+	}
+	if _, chg, err := manageAllShellHooks(false, "windows"); err != nil || chg {
+		t.Fatalf("expected idempotent vscode+gitbash hooks: chg=%v err=%v", chg, err)
+	}
+	if _, chg, err := manageAllShellHooks(true, "windows"); err != nil || !chg {
+		t.Fatalf("remove vscode+gitbash hooks: chg=%v err=%v", chg, err)
+	}
+	if _, err := os.Stat(vscProf); !os.IsNotExist(err) {
+		t.Fatalf("HUD-only VSCode profile should be deleted on uninstall")
+	}
+	if _, err := os.Stat(rc); !os.IsNotExist(err) {
+		t.Fatalf("HUD-only Git Bash .bashrc should be deleted on uninstall")
+	}
+	if raw, _ := os.ReadFile(bp); strings.TrimSpace(string(raw)) != "# user git bash" || strings.Contains(string(raw), shellHookStartMarker) {
+		t.Fatalf("pre-existing .bash_profile not cleanly restored: %q", raw)
+	}
+
+	// 3. Windows %LOCALAPPDATA%\agy\bin\agy.exe discovery and bin/antigravity-hud.cmd cold pre-wiring.
+	if runtime.GOOS == "windows" {
+		t.Run("localappdata_agy_bin", func(t *testing.T) {
+			la := t.TempDir()
+			fakeAgy := filepath.Join(la, "agy", "bin", "agy.exe")
+			_ = os.MkdirAll(filepath.Dir(fakeAgy), 0o755)
+			_ = os.WriteFile(fakeAgy, []byte("MZ"), 0o755)
+			t.Setenv("LOCALAPPDATA", la)
+			t.Setenv("ANTIGRAVITY_AGENTAPI_EXE", "")
+			t.Setenv("PATH", t.TempDir())
+			if got := findAgyForPluginCLI(""); !samePath(got, fakeAgy, true) {
+				t.Fatalf("findAgyForPluginCLI missed %%LOCALAPPDATA%%\\agy\\bin\\agy.exe: got %q want %q", got, fakeAgy)
+			}
+		})
+
+		t.Run("cmd_cold_prewire", func(t *testing.T) {
+			root, err := filepath.Abs(filepath.Join("..", ".."))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmdRaw, err := os.ReadFile(filepath.Join(root, "bin", "antigravity-hud.cmd"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			coldHome := t.TempDir()
+			coldAgy := filepath.Join(coldHome, ".gemini", "antigravity-cli")
+			coldCfg := filepath.Join(coldHome, ".gemini", "config")
+			coldPlug := filepath.Join(coldCfg, "plugins", core.PluginName)
+			coldData := filepath.Join(coldCfg, "plugin_data", core.PluginName)
+			for _, d := range []string{filepath.Join(coldPlug, "bin"), coldAgy, coldData} {
+				_ = os.MkdirAll(d, 0o755)
+			}
+			cmdPath := filepath.Join(coldPlug, "bin", "antigravity-hud.cmd")
+			_ = os.WriteFile(cmdPath, cmdRaw, 0o755)
+			_ = os.WriteFile(filepath.Join(coldPlug, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.8.14"}`), 0o644)
+			_ = os.WriteFile(filepath.Join(coldAgy, "settings.json"), []byte(`{"bigInt":9007199254740993,"statusLine":{"type":"command","command":"C:\\other\\hud.exe","padding":2}}`), 0o600)
+
+			c := exec.Command("cmd.exe", "/d", "/c", cmdPath, "hook", "pre-invocation")
+			c.Env = append(os.Environ(),
+				"HOME="+coldHome, "USERPROFILE="+coldHome, "ANTIGRAVITY_APP_DATA_DIR="+coldAgy,
+				"AGY_GEMINI_CONFIG_DIR="+coldCfg, "AGY_HUD_DATA_DIR="+coldData, "PLUGIN_DATA="+coldData,
+				"AGY_HUD_RELEASE_BASE_URL=file:///nonexistent", "AGY_HUD_AUTO_INSTALL=", "AGY_HUD_SKIP_SHELL_RC=",
+				"AGY_HUD_TEST_SKIP_OS_DOCS=1",
+				"OneDrive=", "OneDriveConsumer=", "OneDriveCommercial=",
+			)
+			out, err := c.CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != "{}" {
+				t.Fatalf("cold .cmd hook failed: err=%v out=%q", err, string(out))
+			}
+			if sRaw, _ := os.ReadFile(filepath.Join(coldAgy, "settings.json")); !strings.Contains(string(sRaw), "9007199254740993") || !strings.Contains(string(sRaw), "antigravity-hud render") {
+				t.Fatalf("cold .cmd did not pre-wire settings.json: %s", sRaw)
+			}
+			if bRaw, _ := os.ReadFile(filepath.Join(coldData, "state", "previous-statusline.json")); !strings.Contains(string(bRaw), "other") {
+				t.Fatalf("cold .cmd did not back up foreign statusLine: %s", bRaw)
+			}
+			if !isRegularFile(filepath.Join(coldData, "state", "fresh-wired.marker")) {
+				t.Fatal("cold .cmd did not write fresh-wired.marker")
+			}
+			ps7Prof := filepath.Join(coldHome, "Documents", "PowerShell", "Microsoft.PowerShell_profile.ps1")
+			if pRaw, _ := os.ReadFile(ps7Prof); !strings.Contains(string(pRaw), shellHookStartMarker) {
+				t.Fatalf("cold .cmd did not pre-wire PS7 profile: %q", pRaw)
+			}
+		})
+	}
+}
