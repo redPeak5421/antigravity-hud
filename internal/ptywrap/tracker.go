@@ -463,7 +463,7 @@ func (t *OutputTracker) handleCSIBytesLocked(params []byte, final byte, saw *boo
 			}
 		}
 		t.agyMouse = t.mouse1000 || t.mouse1002 || t.mouse1003
-		if (wasAlt && !t.altScreen) || (wasMouse && !t.agyMouse) { t.suspended = false; reassertMouse = true }
+		if wasAlt != t.altScreen || wasMouse != t.agyMouse { t.suspended = false; reassertMouse = true }
 		dropSeq := sawAny && allIntercepted
 		if disable9001 {
 			if !t.suspended { return SeqDisableWin32Input + SeqEnableClickMouse, dropSeq }
@@ -473,6 +473,7 @@ func (t *OutputTracker) handleCSIBytesLocked(params []byte, final byte, saw *boo
 		return "", dropSeq
 	}
 	for _, c := range params { if (c < '0' || c > '9') && c != ';' { return "", false } }
+	if final == 't' && len(params) >= 2 && params[0] == '8' && params[1] == ';' { return "", true }
 	p1 := func(def int) int { return parseCSIParamB(params, def, true) }
 	switch final {
 	case 'A': *saw = true; t.curRow = clamp1(t.curRow-p1(1), t.termRows); case 'B': t.curRow = clamp1(t.curRow+p1(1), t.termRows); case 'C': t.curCol = clamp1(t.curCol+p1(1), t.termCols); case 'D': t.curCol = clamp1(t.curCol-p1(1), t.termCols); case 'E': t.curRow, t.curCol = clamp1(t.curRow+p1(1), t.termRows), 1; case 'F': t.curRow, t.curCol = clamp1(t.curRow-p1(1), t.termRows), 1; case 'G', '`': t.curCol = clamp1(p1(1), t.termCols); case 'd': t.curRow = clamp1(p1(1), t.termRows); case 'H', 'f': *saw = true; r, c := parseTwoCSIParamsB(params); t.curRow, t.curCol = clamp1(r, t.termRows), clamp1(c, t.termCols)

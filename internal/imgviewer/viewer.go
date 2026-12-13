@@ -1,7 +1,7 @@
 package imgviewer
 
 import (
-	"bytes"; "context"; "fmt"; "io"; "math"; "os"; "path/filepath"; "strconv"; "strings"; "time"; "unsafe"
+	"bytes"; "context"; "fmt"; "io"; "math"; "os"; "path/filepath"; "runtime"; "strconv"; "strings"; "time"; "unsafe"
 	"github.com/redpeak5421/antigravity-hud/internal/actions"; "github.com/redpeak5421/antigravity-hud/internal/config"; "github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/i18n"
 	"github.com/redpeak5421/antigravity-hud/internal/media"; "github.com/redpeak5421/antigravity-hud/internal/telemetry"; "github.com/redpeak5421/antigravity-hud/internal/term"; "github.com/redpeak5421/antigravity-hud/internal/width"
 )
@@ -11,8 +11,8 @@ const ( panStep, maxPlacementCache = 0.25, 64; fCNav, fCZoom, fCPinDel, fPan, fF
 // Live capability probe: Kitty graphics query on scratch image id 31, XTWINOPS cell-size report (16t) and Primary DA. Terminals
 // answer in order, so the DA1 reply ends the probe; replies arriving after probeWait still upgrade the viewer (within probeWindow).
 const (
-	capProbeQuery, kittyProbeCleanup = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[16t\x1b[c", "\x1b_Ga=d,d=I,i=31,q=2\x1b\\"
-	probeWait, probeWindow           = 40 * time.Millisecond, 1500 * time.Millisecond
+	capProbeQuery, winSixelProbeQuery, kittyProbeCleanup = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[16t\x1b[c", "\x1b[16t\x1b[c", "\x1b_Ga=d,d=I,i=31,q=2\x1b\\"
+	probeWait, probeWindow                               = 40 * time.Millisecond, 1500 * time.Millisecond
 )
 
 var (
@@ -32,7 +32,7 @@ var (
 )
 
 type (
-	Options           struct { SessionID, InitialTargetID, Protocol string; Dump bool; Width, Height int; ActionDeps actions.ActionDeps; In io.Reader; Out io.Writer }
+	Options           struct { SessionID, InitialTargetID, Protocol string; Dump, KeepAltScreen bool; Width, Height int; ActionDeps actions.ActionDeps; In io.Reader; Out io.Writer }
 	ViewerItem        struct { Kind, ID string; Index int; Name, Path, Mime, Source string; Width, Height int; Bytes int64; EstTokens int; Pinned bool }
 	GraphicsOverlay   struct { Protocol string; TopRow, LeftCol int; PlacementKey, EscapePayload string }
 	FrameResult       struct { Output core.RenderOutput; Overlay GraphicsOverlay; WindowRect core.Rect; CanvasTopY, CanvasBotY int }
@@ -86,10 +86,20 @@ func parseProbeReplies(buf []byte, res *probeResult) (user, pending []byte, done
 	return user, nil, done
 }
 
-// startCapProbe writes capProbeQuery and tees in through a filter that swallows probe replies (even late ones, within probeWindow)
+// capProbeQueryForOS returns the live terminal capability probe sequence safe for goos. On Windows, conhost.exe prints Kitty
+// APC queries as raw ASCII text and System32\conhost.exe swallows DCS Sixel, so Kitty APC is never emitted and only native
+// Windows Terminal (WT_SESSION without Warp) is probed for cell pixel size + DA1 Sixel support.
+func capProbeQueryForOS(goos string, getenv func(string) string) string {
+	if getenv == nil { getenv = os.Getenv }
+	if goos != "windows" { return capProbeQuery }
+	if strings.TrimSpace(getenv("WT_SESSION")) != "" && strings.TrimSpace(getenv("TERM_PROGRAM")) == "" && strings.TrimSpace(getenv("WARP_IS_LOCAL_SHELL_SESSION")) == "" { return winSixelProbeQuery }
+	return ""
+}
+
+// startCapProbe writes query and tees in through a filter that swallows probe replies (even late ones, within probeWindow)
 // while forwarding every user keystroke/mouse byte unchanged to the returned reader; the parsed result is delivered once on res.
-func startCapProbe(in io.Reader, out io.Writer) *probeReader {
-	p, start := &probeReader{ch: make(chan []byte, 64), res: make(chan probeResult, 1)}, time.Now(); _, _ = io.WriteString(out, capProbeQuery)
+func startCapProbe(in io.Reader, out io.Writer, query string) *probeReader {
+	p, start := &probeReader{ch: make(chan []byte, 64), res: make(chan probeResult, 1)}, time.Now(); _, _ = io.WriteString(out, query)
 	go func() {
 		defer close(p.ch); var res probeResult; var pend []byte; probing, buf := true, make([]byte, 4096)
 		for {
@@ -252,17 +262,19 @@ func buildFilmstrip(state *State, innerW int, pal vPal) rowBuf {
 func Dump(opts Options) (core.RenderOutput, error) { if strings.TrimSpace(opts.Protocol) == "" || strings.EqualFold(strings.TrimSpace(opts.Protocol), "auto") { opts.Protocol = "halfblock" }; w, h := opts.Width, opts.Height; if w <= 0 { w = 120 }; if h <= 0 { h = 30 }; st := NewState(opts); defer st.Close(); return RenderFrame(st, w, h, 20, 40).Output, nil }
 func Run(ctx context.Context, opts Options) error {
 	if opts.Dump { out, err := Dump(opts); if err != nil { return err }; w := opts.Out; if w == nil { w = os.Stdout }; _, err = fmt.Fprintln(w, out.Text); return err }
-	if ctx == nil { ctx = context.Background() }; ctx, cancel := context.WithCancel(ctx); defer cancel(); in, out := opts.In, opts.Out; if in == nil { in = os.Stdin }; if out == nil { out = os.Stdout }
+	if ctx == nil { ctx = context.Background() }; var wCh <-chan struct{}; ctx, cancel := context.WithCancel(ctx); defer func() { cancel(); if wCh != nil { for range wCh {} } }(); in, out := opts.In, opts.Out; if in == nil { in = os.Stdin }; if out == nil { out = os.Stdout }
 	sigCh, modalChild, inFD, outFD := term.WatchTerminationSignals(ctx), os.Getenv("AGY_HUD_MODAL_CHILD") == "1", -1, -1; if f, ok := in.(*os.File); ok { inFD = int(f.Fd()); if !modalChild && term.IsTerminal(inFD) { if raw, err := term.EnableRawMode(inFD); err == nil { defer func() { _ = raw.Restore() }() } } }
-	if f, ok := out.(*os.File); ok { outFD = int(f.Fd()) }; scr := term.NewScreen(out); if err := scr.Enter(true, true, true); err != nil { return err }
+	if f, ok := out.(*os.File); ok { outFD = int(f.Fd()) }; scr := term.NewScreen(out); scr.SetKeepAltScreen(opts.KeepAltScreen || term.KeepAltScreenFromContext(ctx)); if err := scr.Enter(true, true, true); err != nil { return err }
 	gfxActive, lastKey := "", ""; defer func() { if gfxActive == "kitty" { _, _ = io.WriteString(out, media.KittyDeleteAllSeq) }; _ = scr.Cleanup() }(); st := NewState(opts); defer st.Close()
 	cellW, cellH := 0.0, 0.0; var probeCh <-chan probeResult
 	applyProbe := func(r probeResult) bool {
 		if r.CellW > 0 && r.CellH > 0 { cellW, cellH = float64(r.CellW), float64(r.CellH) }; if r.Kitty { _, _ = io.WriteString(out, kittyProbeCleanup) }; if st.ProtocolMode != "auto" { return false }
 		if r.Kitty { st.nativeProtocol, st.ProtocolMode = "kitty", "kitty"; return true }; if r.Sixel { st.nativeProtocol, st.ProtocolMode = "sixel", "sixel"; return true }; return false
 	}
-	if env := strings.ToLower(strings.TrimSpace(os.Getenv("AGY_HUD_IMAGE_PROTOCOL"))); st.ProtocolMode == "auto" && (env == "" || env == "auto") && os.Getenv("TMUX") == "" && os.Getenv("ZELLIJ") == "" && os.Getenv("ZELLIJ_SESSION_NAME") == "" && resolveGraphicsProtocol("auto") == "halfblock" && (modalChild || (outFD >= 0 && term.IsTerminal(outFD))) {
-		pr := startCapProbe(in, out); in = pr; tm := time.NewTimer(probeWait); select { case r := <-pr.res: applyProbe(r); case <-tm.C: probeCh = pr.res }; tm.Stop()
+	if probeQ := capProbeQueryForOS(runtime.GOOS, os.Getenv); probeQ != "" {
+		if env := strings.ToLower(strings.TrimSpace(os.Getenv("AGY_HUD_IMAGE_PROTOCOL"))); st.ProtocolMode == "auto" && (env == "" || env == "auto") && os.Getenv("TMUX") == "" && os.Getenv("ZELLIJ") == "" && os.Getenv("ZELLIJ_SESSION_NAME") == "" && resolveGraphicsProtocol("auto") == "halfblock" && (modalChild || (outFD >= 0 && term.IsTerminal(outFD))) {
+			pr := startCapProbe(in, out, probeQ); in = pr; tm := time.NewTimer(probeWait); select { case r := <-pr.res: applyProbe(r); case <-tm.C: probeCh = pr.res }; tm.Stop()
+		}
 	}
 	redraw := func(forceFull bool) {
 		pxW, pxH, ws := 24.0, 48.0, term.GetTerminalSize(outFD); if !modalChild && (ws.XPixel <= 0 || ws.YPixel <= 0) && inFD >= 0 { if iw := term.GetTerminalSize(inFD); iw.XPixel > 0 && iw.YPixel > 0 { ws.XPixel, ws.YPixel = iw.XPixel, iw.YPixel; if ws.Cols <= 0 { ws.Cols = iw.Cols }; if ws.Rows <= 0 { ws.Rows = iw.Rows } } }
@@ -273,7 +285,7 @@ func Run(ctx context.Context, opts Options) error {
 		var b strings.Builder; if (proto == "kitty" && hasP) || gfxActive == "kitty" { b.WriteString(media.KittyDeleteAllSeq) }; gfxActive, lastKey = "", ""; b.WriteString(term.BuildSyncLinesFrame(f.Output.Lines, cols, rows))
 		if hasP && isHD(proto) { fmt.Fprintf(&b, "\x1b[%d;%dH", f.Overlay.TopRow, f.Overlay.LeftCol); b.WriteString(f.Overlay.EscapePayload) }; _ = scr.WriteSyncFrame(b.String()); if persist { gfxActive, lastKey = proto, f.Overlay.PlacementKey }
 	}
-	redraw(true); inCh, rsCh := term.StartInputReader(ctx, in), term.WatchResize(ctx); wCh, _ := term.WatchPaths(ctx, core.StagedMediaDir(st.SessionID), core.SessionStateDir(), core.PrimaryUserConfigPath())
+	redraw(true); inCh, rsCh := term.StartInputReader(ctx, in), term.WatchResize(ctx); wCh, _ = term.WatchPaths(ctx, core.StagedMediaDir(st.SessionID), core.SessionStateDir(), core.PrimaryUserConfigPath())
 	for { select { case <-ctx.Done(): return nil; case <-sigCh: return nil; case <-rsCh: redraw(true); case r, ok := <-probeCh: probeCh = nil; if ok && applyProbe(r) { redraw(true) }; case _, ok := <-wCh: if !ok { wCh = nil; continue }; st.Reload(); redraw(false); case ev, ok := <-inCh: if !ok { return nil }; if st.StepEvent(ev) { if st.QuitRequested { return nil }; redraw(false) } else if st.QuitRequested { return nil } } }
 }
 func isClipTarget(t string) bool { t = strings.ToLower(strings.TrimSpace(t)); return t == "clipboard" || t == "clip" }

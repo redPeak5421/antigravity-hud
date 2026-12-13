@@ -197,14 +197,23 @@ func ResolvePreviewMode(mode string) string {
 	return DetectGraphicsProtocol(os.Getenv)
 }
 
-// DetectGraphicsProtocol statically classifies the hosting terminal from its environment: Kitty graphics (Kitty, Ghostty, Konsole,
-// Warp), iTerm2 OSC 1337 (iTerm2, WezTerm, Rio, Tabby, Mintty), Sixel (Foot, mlterm) or half/quadrant blocks (tmux/Zellij, VS Code,
-// Cursor, Zed, JetBrains, Apple Terminal, Alacritty, Hyper, Windows Terminal — the latter upgraded at runtime by a live DA1 probe).
-func DetectGraphicsProtocol(getenv func(string) string) string {
+// DetectGraphicsProtocol statically classifies the hosting terminal from its environment for the current OS.
+func DetectGraphicsProtocol(getenv func(string) string) string { return DetectGraphicsProtocolForOS(runtime.GOOS, getenv) }
+
+// DetectGraphicsProtocolForOS statically classifies the hosting terminal from its environment for goos: on Windows, ConPTY
+// (conhost.exe) does not pass through Kitty APC or iTerm2 OSC 1337 and System32\conhost.exe strips DCS Sixel, so ConPTY-hosted
+// terminals (including Warp) use 24-bit TrueColor 2×2 quadrant blocks ("halfblock"), leaving only Mintty (non-ConPTY) on "iterm2".
+// On macOS/Linux: Kitty graphics (Kitty, Ghostty, Konsole, Warp), iTerm2 OSC 1337 (iTerm2, WezTerm, Rio, Tabby, Mintty), Sixel
+// (Foot, mlterm), or quadrant-block fallback (tmux/Zellij, VS Code, Cursor, Zed, JetBrains, Apple Terminal, Alacritty, Hyper).
+func DetectGraphicsProtocolForOS(goos string, getenv func(string) string) string {
 	if getenv == nil { getenv = os.Getenv }; g := func(k string) string { return strings.ToLower(strings.TrimSpace(getenv(k))) }
 	if g("TMUX") != "" || g("ZELLIJ") != "" || g("ZELLIJ_SESSION_NAME") != "" { return "halfblock" }
 	t, tp, te, lc := g("TERM"), g("TERM_PROGRAM"), g("TERMINAL_EMULATOR"), g("LC_TERMINAL")
 	if strings.HasPrefix(t, "screen") || strings.Contains(te, "jetbrains") || strings.Contains(t, "alacritty") { return "halfblock" }
+	if goos == "windows" {
+		if tp == "mintty" || strings.Contains(t, "mintty") { return "iterm2" }
+		return "halfblock"
+	}
 	switch tp { case "vscode", "cursor", "zed", "apple_terminal", "alacritty", "hyper": return "halfblock"; case "ghostty", "kitty", "konsole", "warpterminal": return "kitty"; case "iterm.app", "wezterm", "rio", "tabby", "mintty": return "iterm2" }
 	if g("WARP_IS_LOCAL_SHELL_SESSION") != "" { return "kitty" }
 	if g("WT_SESSION") != "" { return "halfblock" }

@@ -38,4 +38,7 @@ func TestWindowsConPTYHelpers(t *testing.T) {
 	if out := tr.Process([]byte("\x1b[?9001h")); string(out) != SeqDisableWin32Input+SeqEnableClickMouse {
 		t.Fatalf("windows ?9001h reset out=%q", out)
 	}
+	if out := tr.Process([]byte("ok\x1b[8;37;187t!")); string(out) != "ok!" {
+		t.Fatalf("windows ConPTY XTWINOPS strip out=%q", out)
+	}
 }

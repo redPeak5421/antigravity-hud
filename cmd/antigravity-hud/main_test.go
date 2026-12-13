@@ -58,7 +58,7 @@ func TestCLIEndToEndFastPathAndZeroNetHTTP(t *testing.T) {
 	t.Setenv("AGY_HUD_FORCE_PROMPT", "")
 	if c, _, _ := runCLI("", "no-such-cmd"); c == 0 { t.Error("want non-zero for unknown subcommand") }
 	apiDir := filepath.Join(home, "api"); _ = os.MkdirAll(filepath.Join(apiDir, "repos/redpeak5421/antigravity-hud/releases"), 0o755); _ = os.WriteFile(filepath.Join(apiDir, "repos/redpeak5421/antigravity-hud/releases/latest"), []byte(`{"tag_name":"v9.9.9"}`), 0o644)
-	t.Setenv("AGY_HUD_GITHUB_API_URL", "file://"+filepath.ToSlash(apiDir))
+	t.Setenv("AGY_HUD_GITHUB_API_URL", "file:///"+strings.TrimPrefix(filepath.ToSlash(apiDir), "/"))
 	if c, o, e := runCLI("", "update", "--check", "--json"); c != 0 || !strings.Contains(o, "9.9.9") { t.Fatalf("update check: %d %s %s", c, o, e) }
 	if !isNonInteractiveAgyArgs([]string{"--version"}) || isNonInteractiveAgyArgs([]string{"--model", "pro"}) { t.Error("isNonInteractiveAgyArgs") }
 	t.Setenv("GEMINI_TEST_VAR", "1"); if len(collectWrapForwardEnv()) == 0 { t.Error("collectWrapForwardEnv") }
@@ -123,7 +123,11 @@ func TestInjectWarpAltScreenArgsAndSubcommands(t *testing.T) {
 	if got := injectWarpAltScreenArgs([]string{"--settings=foo.json"}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal"}), stPath); len(got) != 1 {
 		t.Fatalf("explicit --settings= args=%v", got)
 	}
-	// Respects explicit altScreenMode in settings.json unless AGY_HUD_ALTSCREEN=1 forces it
+	// settings.json "auto" still upgrades to "always" in Warp; explicit "never"/"always" is respected unless AGY_HUD_ALTSCREEN forces it
+	_ = os.WriteFile(stPath, []byte(`{"altScreenMode":"auto"}`), 0o600)
+	if got := injectWarpAltScreenArgs([]string{"-c"}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal"}), stPath); len(got) != 3 || got[0] != "--settings" || got[1] != `{"altScreenMode":"always"}` {
+		t.Fatalf("settings.json auto args=%v", got)
+	}
 	_ = os.WriteFile(stPath, []byte(`{"altScreenMode":"never"}`), 0o600)
 	if got := injectWarpAltScreenArgs([]string{"-c"}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal"}), stPath); len(got) != 1 {
 		t.Fatalf("settings.json never args=%v", got)

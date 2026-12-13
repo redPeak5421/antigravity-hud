@@ -1,6 +1,6 @@
 package core
 
-import ("encoding/json"; "errors"; "os"; "path/filepath"; "strings"; "testing"; "time")
+import ("encoding/json"; "errors"; "os"; "path/filepath"; "runtime"; "strings"; "testing"; "time")
 
 func TestCoreStdinHooksPresetsLanguagesPathsIO(t *testing.T) {
 	raw := "\xef\xbb\xbf" + `{"cwd":"/a","session_id":"s1","conversation_id":"c1","model":{"id":"m","display_name":"M","effort":"high"},"workspace":{"current_dir":"/a/sub","project_dir":"/a"},"context_window":{"context_window_size":1000,"current_usage":{"cache_read_input_tokens":42}},"quota":{"p":{"remaining_fraction":0.8,"reset_in_seconds":90}},"agent_state":"tool_use","terminal_width":120,"vim":{"mode":"INSERT"},"cost":{"total_usd":0.05}}`
@@ -19,7 +19,7 @@ func TestCoreStdinHooksPresetsLanguagesPathsIO(t *testing.T) {
 	t.Setenv("AGY_HUD_DATA_DIR", ""); t.Setenv("AGY_HUD_CONFIG", ""); t.Setenv("PLUGIN_DATA", tmp); t.Setenv("ANTIGRAVITY_APP_DATA_DIR", app)
 	if len(ConfigPaths(proj)) != 4 || !strings.HasPrefix(BrainDir("../../etc/passwd"), filepath.Join(app, "brain")+string(filepath.Separator)) { t.Fatalf("paths") }
 	sp := SessionStatePath("c1"); if err := WriteJSONAtomic(sp, SessionUIState{ConversationID: "c1", ActivePreset: PresetCompact, UpdatedAt: time.Now().UTC()}); err != nil { t.Fatal(err) }
-	if info, err := os.Stat(sp); err != nil || info.Mode().Perm() != 0o600 { t.Fatalf("perm") }
+	if info, err := os.Stat(sp); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) { t.Fatalf("perm") }
 	var dec SessionUIState; if err := ReadJSONSafe(sp, &dec); err != nil || dec.ActivePreset != PresetCompact { t.Fatalf("read") }
 	if !errors.Is(ReadJSONSafe(filepath.Join(tmp, "missing.json"), &dec), os.ErrNotExist) { t.Fatalf("missing") }
 	if v, ok := ReadJSONOptional(filepath.Join(tmp, "missing.json"), PresetZen); ok || v != PresetZen { t.Fatalf("opt") }

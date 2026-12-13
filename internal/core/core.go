@@ -235,7 +235,7 @@ func WriteBytesAtomic(path string, data []byte, perm os.FileMode) error {
 	if err = tmp.Close(); err != nil { return err }
 	for attempt := 0; ; attempt++ {
 		if err = os.Rename(tmpName, path); err == nil { break }
-		if runtime.GOOS != "windows" || attempt >= 4 { return err }
+		if runtime.GOOS != "windows" || attempt >= 8 { return err }
 		time.Sleep(10 * time.Millisecond)
 	}
 	ok = true; return nil

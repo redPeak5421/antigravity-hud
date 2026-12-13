@@ -602,6 +602,133 @@ func TestHoverWin9001NonBMPEmojiAndDeferredRepaint(t *testing.T) {
 type syncBufWriter struct { mu *sync.Mutex; buf *bytes.Buffer }
 func (w *syncBufWriter) Write(p []byte) (int, error) { w.mu.Lock(); defer w.mu.Unlock(); return w.buf.Write(p) }
 
+type fakePTYSession struct { mu sync.Mutex; written bytes.Buffer; refreshes atomic.Int32 }
+func (f *fakePTYSession) Start(context.Context, string, []string, []string) error { return nil }
+func (f *fakePTYSession) Read([]byte) (int, error)                                { return 0, io.EOF }
+func (f *fakePTYSession) Write(p []byte) (int, error)                             { f.mu.Lock(); defer f.mu.Unlock(); return f.written.Write(p) }
+func (f *fakePTYSession) Close() error                                            { return nil }
+func (f *fakePTYSession) Resize(uint16, uint16, uint16, uint16) error             { return nil }
+func (f *fakePTYSession) Wait() error                                             { return nil }
+func (f *fakePTYSession) PID() int                                                { return 4242 }
+func (f *fakePTYSession) SignalRefresh()                                          { f.refreshes.Add(1) }
+
+func TestModalAltScreenXTWINOPSAndHitmapCache(t *testing.T) {
+	tmp := t.TempDir(); t.Setenv("HOME", tmp); t.Setenv("AGY_GEMINI_CONFIG_DIR", filepath.Join(tmp, "cfg")); t.Setenv("AGY_HUD_DATA_DIR", tmp); t.Setenv("PLUGIN_DATA", tmp); t.Setenv("ANTIGRAVITY_APP_DATA_DIR", tmp); t.Setenv("TERM", "xterm-256color"); t.Setenv("NO_COLOR", "")
+
+	// 1. OutputTracker strips ConPTY XTWINOPS CSI 8;<h>;<w>t without harming surrounding text/CSI
+	tr := NewOutputTracker(36); tr.SetTermSize(36, 187)
+	out := tr.Process([]byte("pre\x1b[8;37;187t\x1b[2;1Hpost"))
+	if bytes.Contains(out, []byte("\x1b[8;37;187t")) || string(out) != "pre\x1b[2;1Hpost" {
+		t.Fatalf("XTWINOPS CSI 8;h;wt not stripped cleanly: %q", out)
+	}
+
+	// 2. OutputTracker clears MouseSuspended() and emits SeqEnableClickMouse when entering ?1049h
+	tr.SetMouseSuspended(true)
+	if !tr.MouseSuspended() { t.Fatal("expected suspended") }
+	enterOut := tr.Process([]byte("\x1b[?1049h\x1b[?1000h\x1b[?1006h"))
+	if tr.MouseSuspended() || !tr.AltScreen() || !tr.AgyMouseActive() {
+		t.Fatalf("entering ?1049h must clear suspend: susp=%v alt=%v mouse=%v", tr.MouseSuspended(), tr.AltScreen(), tr.AgyMouseActive())
+	}
+	if !bytes.Contains(enterOut, []byte(SeqEnableClickMouse)) {
+		t.Fatalf("expected SeqEnableClickMouse after entering ?1049h while suspended, got %q", enterOut)
+	}
+
+	// 3. Supervisor modal open/close preserves host ?1049h, suppresses ?1049l, re-asserts mouse, and keeps HUD hover/click working
+	hm := core.PtyHitmap{
+		SessionID: "conv-alt", WrapID: "w-alt-modal", LineCount: 1,
+		PlainLines:  []string{"✦ Gemini │ [◈ Std ▾] │ [≡]"},
+		StyledLines: []string{"\x1b[38;2;56;189;248m✦ Gemini\x1b[0m │ [◈ Std ▾] │ [≡]"},
+		Rects: []core.Rect{
+			{X: 11, Y: 0, W: 9, H: 1, ID: "pill.preset", ActionURI: "agy-hud://preset/next?s=conv-alt"},
+			{X: 23, Y: 0, W: 3, H: 1, ID: "ctrl.dashboard", ActionURI: "agy-hud://dashboard/open?s=conv-alt"},
+		},
+		UpdatedAt: time.Now().UTC(),
+	}
+	if err := core.WriteJSONCompactAtomic(core.PtyHitmapPath("w-alt-modal"), hm); err != nil { t.Fatal(err) }
+
+	var outMu sync.Mutex; var outBuf bytes.Buffer
+	outW := &syncBufWriter{mu: &outMu, buf: &outBuf}
+	fpty := &fakePTYSession{}
+	loopCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &supervisor{
+		opts: Options{
+			HoverQuietGuard: -1,
+			RunDashboardModalWithTab: func(ctx context.Context, _ string, _ int, _ io.Reader, out io.Writer) error {
+				scr := term.NewScreen(out)
+				scr.SetKeepAltScreen(term.KeepAltScreenFromContext(ctx))
+				if err := scr.Enter(true, true, true); err != nil { return err }
+				defer func() { _ = scr.Cleanup() }()
+				_, _ = io.WriteString(out, "MODAL_BODY")
+				return nil
+			},
+		},
+		wrapID: "w-alt-modal", realStdout: outW, pty: fpty, tracker: tr, loopCtx: loopCtx, startBin: resolveLiveBin("", "", ""),
+		rows: 36, cols: 187, overlayBuf: make([]byte, 0, 512), ptyOutNotify: make(chan struct{}, 1), reinjectCh: make(chan []byte, 8),
+	}
+	defer func() {
+		cancel(); s.modalWG.Wait(); s.nudgeWG.Wait()
+		s.outMu.Lock(); s.stopHoverTimerLocked(); s.stopScrollTimerLocked(); s.stopToastTimerLocked(); s.stopFrameTimerLocked(); s.stdoutClosed = true; s.outMu.Unlock()
+	}()
+
+	// Render HUD at row 35 while in alt-screen
+	s.handlePTYOutput([]byte("\x1b[35;1H" + hm.StyledLines[0]))
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+
+	// Click [≡] (col 24, row 35) to open modal -> closes immediately -> wait for modal goroutine
+	router := NewInputRouter()
+	clickDash := router.Feed([]byte("\x1b[<0;24;35M"))
+	s.handleActions(clickDash, router, func() {})
+	s.modalWG.Wait()
+	outMu.Lock(); modalOut := outBuf.String(); outMu.Unlock()
+	if !strings.Contains(modalOut, "MODAL_BODY") { t.Fatalf("modal did not run: %q", modalOut) }
+	if strings.Contains(modalOut, term.SeqAltScreenLeave) {
+		t.Fatalf("closing modal while host is in alt-screen must NOT emit SeqAltScreenLeave: %q", modalOut)
+	}
+	if !strings.Contains(modalOut, term.SeqAltScreenEnter) || !strings.Contains(modalOut, SeqEnableClickMouse) {
+		t.Fatalf("post-modal output missing ?1049h or SeqEnableClickMouse: %q", modalOut)
+	}
+
+	// Verify subsequent HUD hover underline still works after modal close
+	s.handlePTYOutput([]byte("\x1b[35;1H" + hm.StyledLines[0]))
+	s.flushPendingFrame()
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+	s.handleActions(router.Feed([]byte("\x1b[<35;14;35m")), router, func() {})
+	outMu.Lock(); hovOut := outBuf.String(); outMu.Unlock()
+	if !strings.Contains(hovOut, "\x1b[4m[◈ Std ▾]\x1b[24m") {
+		t.Fatalf("hover underline failed after modal close: %q", hovOut)
+	}
+
+	// 4. Focus-In (\x1b[I) re-asserts mouse tracking on realStdout and forwards \x1b[I to PTY
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+	s.handleActions(router.Feed([]byte("\x1b[I")), router, func() {})
+	outMu.Lock(); focusOut := outBuf.String(); outMu.Unlock()
+	if !strings.Contains(focusOut, SeqEnableClickMouse) {
+		t.Fatalf("Focus-In must re-assert SeqEnableClickMouse, got %q", focusOut)
+	}
+	if runtime.GOOS == "windows" && !strings.Contains(focusOut, SeqDisableWin32Input) {
+		t.Fatalf("Windows Focus-In must re-assert SeqDisableWin32Input, got %q", focusOut)
+	}
+	fpty.mu.Lock(); ptyRx := fpty.written.String(); fpty.mu.Unlock()
+	if !strings.Contains(ptyRx, "\x1b[I") { t.Fatalf("Focus-In was not forwarded to PTY: %q", ptyRx) }
+
+	// 5. loadHitmap() caches pointer by (mtime, size) and refreshes on file update or removal
+	hm1 := s.loadHitmap()
+	hm2 := s.loadHitmap()
+	if hm1 == nil || hm1 != hm2 { t.Fatalf("expected cached hitmap pointer reuse, got %p vs %p", hm1, hm2) }
+	hmUpdated := hm
+	hmUpdated.SessionID = "conv-alt-v2"
+	hmUpdated.PlainLines = []string{"✦ Gemini │ [◈ Full ▾] │ [≡]"}
+	hmUpdated.UpdatedAt = time.Now().UTC().Add(time.Second)
+	if err := core.WriteJSONCompactAtomic(core.PtyHitmapPath("w-alt-modal"), hmUpdated); err != nil { t.Fatal(err) }
+	hm3 := s.loadHitmap()
+	if hm3 == nil || hm3 == hm1 || hm3.SessionID != "conv-alt-v2" {
+		t.Fatalf("expected updated hitmap after write, got %+v", hm3)
+	}
+	_ = os.Remove(core.PtyHitmapPath("w-alt-modal"))
+	if hm4 := s.loadHitmap(); hm4 != nil { t.Fatalf("expected nil hitmap after removal, got %+v", hm4) }
+}
+
 func buildBenchPTYChunk() []byte {
 	var b bytes.Buffer; b.WriteString("\x1b[H\x1b[2J")
 	for row := 1; row <= 38; row++ { fmt.Fprintf(&b, "\x1b[%d;1H\x1b[2K\x1b[38;2;56;189;248m│ \x1b[38;2;148;163;184mStep %02d: reading internal/ptywrap/tracker.go — 中文输出テスト\x1b[0m\r\n", row, row) }

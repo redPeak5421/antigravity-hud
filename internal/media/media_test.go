@@ -2,7 +2,7 @@ package media
 
 import (
 	"bufio"; "bytes"; "encoding/base64"; "encoding/binary"; "encoding/json"; "fmt"; "image"; "image/color"
-	"image/gif"; "image/jpeg"; "image/png"; "net"; "os"; "path/filepath"; "strconv"; "strings"; "testing"; "time"
+	"image/gif"; "image/jpeg"; "image/png"; "net"; "os"; "path/filepath"; "runtime"; "strconv"; "strings"; "testing"; "time"
 	"github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/width"
 )
 
@@ -52,9 +52,11 @@ func TestScaleOptimizeAndPreview(t *testing.T) {
 	if sc := ScaleImage(img, 1280, 720); sc.Bounds().Dx() != 1280 || sc.Bounds().Dy() != 720 { t.Fatalf("scale dims: %v", sc.Bounds()) }
 	if ScaleImage(nil, 4, 4).Bounds().Dx() != 4 { t.Fatal("nil scale") }
 	res, err := OptimizeImageFile(src, dst, 1280); if err != nil || res.Width != 1280 || res.SavedPct < 70 { t.Fatalf("optimize failed: %+v err=%v", res, err) }
-	clearProtoEnv(t); t.Setenv("KITTY_WINDOW_ID", "1"); if ResolvePreviewMode("auto") != "kitty" { t.Fatal("expected kitty") }
+	clearProtoEnv(t); t.Setenv("KITTY_WINDOW_ID", "1")
+	if DetectGraphicsProtocolForOS("darwin", os.Getenv) != "kitty" || ResolvePreviewMode("auto") != DetectGraphicsProtocolForOS(runtime.GOOS, os.Getenv) { t.Fatal("expected kitty on darwin / OS-consistent auto") }
 	t.Setenv("TMUX", "/tmp/t"); if ResolvePreviewMode("auto") != "halfblock" { t.Fatal("tmux should force halfblock") }
-	t.Setenv("TMUX", ""); t.Setenv("KITTY_WINDOW_ID", ""); t.Setenv("TERM", "xterm-256color"); t.Setenv("TERM_PROGRAM", "iTerm.app"); if ResolvePreviewMode("auto") != "iterm2" { t.Fatal("expected iterm2") }
+	t.Setenv("TMUX", ""); t.Setenv("KITTY_WINDOW_ID", ""); t.Setenv("TERM", "xterm-256color"); t.Setenv("TERM_PROGRAM", "iTerm.app")
+	if DetectGraphicsProtocolForOS("darwin", os.Getenv) != "iterm2" || ResolvePreviewMode("auto") != DetectGraphicsProtocolForOS(runtime.GOOS, os.Getenv) { t.Fatal("expected iterm2 on darwin / OS-consistent auto") }
 	sp, _ := mkTestPNG(640, 360, true); spPath := filepath.Join(d, "small.png"); _ = os.WriteFile(spPath, sp, 0o600)
 	pk, err := BuildHiResPlacement(HiResPlacementSpec{Path: spPath, Protocol: "kitty", CanvasCols: 80, CanvasRows: 24, Zoom: 1}); if err != nil || !strings.Contains(pk.EscapePayload, "i=1,") || !strings.Contains(pk.EscapePayload, ",C=1,q=2") || pk.PixelW != 640 || !strings.HasSuffix(pk.EscapePayload, "\x1b\\") { t.Fatalf("kitty lossless failed: %+v %v", pk, err) }
 	var kb strings.Builder; for _, ch := range strings.Split(strings.TrimSuffix(pk.EscapePayload, "\x1b\\"), "\x1b\\") { if !strings.HasPrefix(ch, "\x1b_G") { t.Fatalf("bad kitty chunk: %q", ch[:min(16, len(ch))]) }; idx := strings.IndexByte(ch, ';'); if idx < 0 || len(ch[idx+1:]) > 4096 { t.Fatalf("kitty chunk len: %d", len(ch)) }; kb.WriteString(ch[idx+1:]) }
@@ -188,29 +190,55 @@ func TestWindowsWSLClipboardCrossPlatformScreenshotsAndMemo(t *testing.T) {
 }
 
 func TestResolvePreviewModeUnifiedDetection(t *testing.T) {
-	cases := []struct { name, mode, want string; env map[string]string }{
-		{"warp-term-program", "auto", "kitty", map[string]string{"TERM_PROGRAM": "WarpTerminal"}},
-		{"warp-local-shell", "auto", "kitty", map[string]string{"WARP_IS_LOCAL_SHELL_SESSION": "1", "TERM": "xterm-256color"}},
-		{"ghostty-dir", "auto", "kitty", map[string]string{"GHOSTTY_RESOURCES_DIR": "/usr/share/ghostty"}},
-		{"konsole-tp", "auto", "kitty", map[string]string{"TERM_PROGRAM": "konsole"}},
-		{"wezterm-pane", "auto", "iterm2", map[string]string{"WEZTERM_PANE": "3"}},
-		{"wezterm-exe", "auto", "iterm2", map[string]string{"WEZTERM_EXECUTABLE": "/usr/bin/wezterm-gui"}},
-		{"rio", "auto", "iterm2", map[string]string{"TERM_PROGRAM": "rio"}},
-		{"tabby", "auto", "iterm2", map[string]string{"TERM_PROGRAM": "Tabby"}},
-		{"mintty", "auto", "iterm2", map[string]string{"TERM": "mintty"}},
-		{"foot-sixel", "auto", "sixel", map[string]string{"TERM": "foot-extra"}},
-		{"windows-terminal-static", "auto", "halfblock", map[string]string{"WT_SESSION": "abc"}},
-		{"vscode-over-kitty", "auto", "halfblock", map[string]string{"TERM_PROGRAM": "vscode", "KITTY_WINDOW_ID": "1"}},
-		{"zellij", "auto", "halfblock", map[string]string{"ZELLIJ": "0", "TERM_PROGRAM": "WarpTerminal"}},
+	unixCases := []struct { name, want string; env map[string]string }{
+		{"warp-term-program", "kitty", map[string]string{"TERM_PROGRAM": "WarpTerminal"}},
+		{"warp-local-shell", "kitty", map[string]string{"WARP_IS_LOCAL_SHELL_SESSION": "1", "TERM": "xterm-256color"}},
+		{"ghostty-dir", "kitty", map[string]string{"GHOSTTY_RESOURCES_DIR": "/usr/share/ghostty"}},
+		{"konsole-tp", "kitty", map[string]string{"TERM_PROGRAM": "konsole"}},
+		{"wezterm-pane", "iterm2", map[string]string{"WEZTERM_PANE": "3"}},
+		{"wezterm-exe", "iterm2", map[string]string{"WEZTERM_EXECUTABLE": "/usr/bin/wezterm-gui"}},
+		{"rio", "iterm2", map[string]string{"TERM_PROGRAM": "rio"}},
+		{"tabby", "iterm2", map[string]string{"TERM_PROGRAM": "Tabby"}},
+		{"mintty", "iterm2", map[string]string{"TERM": "mintty"}},
+		{"foot-sixel", "sixel", map[string]string{"TERM": "foot-extra"}},
+		{"windows-terminal-static", "halfblock", map[string]string{"WT_SESSION": "abc"}},
+		{"vscode-over-kitty", "halfblock", map[string]string{"TERM_PROGRAM": "vscode", "KITTY_WINDOW_ID": "1"}},
+		{"zellij", "halfblock", map[string]string{"ZELLIJ": "0", "TERM_PROGRAM": "WarpTerminal"}},
+	}
+	for _, tc := range unixCases {
+		envFn := func(k string) string { return tc.env[k] }
+		for _, goos := range []string{"darwin", "linux"} {
+			if got := DetectGraphicsProtocolForOS(goos, envFn); got != tc.want { t.Fatalf("%s (%s): got %q want %q", tc.name, goos, got, tc.want) }
+		}
+		clearProtoEnv(t); for k, v := range tc.env { t.Setenv(k, v) }
+		wantCur := DetectGraphicsProtocolForOS(runtime.GOOS, os.Getenv)
+		if got := ResolvePreviewMode("auto"); got != wantCur { t.Fatalf("%s (current %s): ResolvePreviewMode=%q want %q", tc.name, runtime.GOOS, got, wantCur) }
+	}
+	winCases := []struct { name, want string; env map[string]string }{
+		{"win-warp-tp", "halfblock", map[string]string{"TERM_PROGRAM": "WarpTerminal"}},
+		{"win-warp-local", "halfblock", map[string]string{"WARP_IS_LOCAL_SHELL_SESSION": "1", "TERM": "xterm-256color"}},
+		{"win-wezterm", "halfblock", map[string]string{"TERM_PROGRAM": "WezTerm", "WEZTERM_PANE": "1"}},
+		{"win-ghostty", "halfblock", map[string]string{"TERM_PROGRAM": "ghostty"}},
+		{"win-konsole", "halfblock", map[string]string{"TERM_PROGRAM": "konsole"}},
+		{"win-wt", "halfblock", map[string]string{"WT_SESSION": "abc"}},
+		{"win-mintty-tp", "iterm2", map[string]string{"TERM_PROGRAM": "mintty"}},
+		{"win-mintty-term", "iterm2", map[string]string{"TERM": "mintty"}},
+		{"win-mintty-tmux", "halfblock", map[string]string{"TMUX": "/tmp/tmux", "TERM": "mintty"}},
+	}
+	for _, tc := range winCases {
+		if got := DetectGraphicsProtocolForOS("windows", func(k string) string { return tc.env[k] }); got != tc.want { t.Fatalf("%s: got %q want %q", tc.name, got, tc.want) }
+	}
+	overrideCases := []struct { name, mode, want string; env map[string]string }{
 		{"explicit-sixel", "sixel", "sixel", map[string]string{"WT_SESSION": "abc"}},
+		{"explicit-kitty", "kitty", "kitty", map[string]string{"TERM_PROGRAM": "WarpTerminal"}},
 		{"env-sixel", "auto", "sixel", map[string]string{"AGY_HUD_IMAGE_PROTOCOL": "sixel"}},
+		{"env-kitty", "auto", "kitty", map[string]string{"AGY_HUD_IMAGE_PROTOCOL": "kitty", "TERM_PROGRAM": "WarpTerminal"}},
 		{"env-bogus-no-recursion", "auto", "halfblock", map[string]string{"AGY_HUD_IMAGE_PROTOCOL": "bogus", "KITTY_WINDOW_ID": "1"}},
 	}
-	for _, tc := range cases {
+	for _, tc := range overrideCases {
 		clearProtoEnv(t); for k, v := range tc.env { t.Setenv(k, v) }
 		if got := ResolvePreviewMode(tc.mode); got != tc.want { t.Fatalf("%s: got %q want %q", tc.name, got, tc.want) }
 	}
-	if got := DetectGraphicsProtocol(func(k string) string { return map[string]string{"TERM_PROGRAM": "WarpTerminal"}[k] }); got != "kitty" { t.Fatalf("DetectGraphicsProtocol warp: %q", got) }
 }
 
 // decodeSixel is a minimal DECSIXEL interpreter used to verify encoder output pixel-for-pixel.

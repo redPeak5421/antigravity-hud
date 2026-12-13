@@ -25,7 +25,8 @@ const (
 type (
 	EventKind uint8; KeyCode uint16; MouseButton uint8; MouseAction uint8; Multiplexer string
 	WinSize struct{ Cols, Rows, XPixel, YPixel int }; RawState struct { fd int; orig platformTermios; mu sync.Mutex; restored bool }
-	Screen struct { w io.Writer; mu sync.Mutex; altScreen, mouse, cursorHid, done bool }
+	Screen struct { w io.Writer; mu sync.Mutex; altScreen, keepAlt, mouse, cursorHid, done bool }
+	keepAltCtxKey struct{}
 	KeyEvent struct { Code KeyCode; Rune rune; Shift, Alt, Ctrl bool }; MouseEvent struct { X, Y, RawX, RawY int; Button MouseButton; Action MouseAction; Shift, Alt, Ctrl bool }
 	InputEvent struct { Kind EventKind; Key KeyEvent; Mouse MouseEvent }; CommandRunner func(ctx context.Context, name string, args ...string) (string, error)
 	PaneController struct { EnvLookup func(string) string; Runner CommandRunner; Timeout time.Duration }
@@ -66,20 +67,30 @@ func watchPathsPoll(ctx context.Context, paths []string, interval time.Duration)
 		mix := func(v uint64) { h ^= v; h *= 1099511628211 }
 		mixStr := func(s string) { for i := range len(s) { mix(uint64(s[i])) } }
 		for _, p := range paths {
+			if ctx.Err() != nil { return h }
 			mixStr(p); info, err := os.Stat(p); if err != nil { mix(0); continue }
 			mix(uint64(info.ModTime().UnixNano())); mix(uint64(info.Size()))
 			if info.IsDir() { if es, err := os.ReadDir(p); err == nil { mix(uint64(len(es))); for _, e := range es { mixStr(e.Name()); if fi, err := e.Info(); err == nil { mix(uint64(fi.ModTime().UnixNano())); mix(uint64(fi.Size())) } } } }
 		}
 		return h
 	}
-	out := make(chan struct{}, 1)
-	go func() { defer close(out); prev, tk := snap(), time.NewTicker(interval); defer tk.Stop(); for { select { case <-ctx.Done(): return; case <-tk.C: if cur := snap(); cur != prev { prev = cur; nonBlockSend(out) } } } }()
+	prev, out := snap(), make(chan struct{}, 1)
+	go func() { defer close(out); tk := time.NewTicker(interval); defer tk.Stop(); for { select { case <-ctx.Done(): return; case <-tk.C: if cur := snap(); cur != prev { prev = cur; nonBlockSend(out) } } } }()
 	return out, nil
 }
 
+func WithKeepAltScreen(ctx context.Context, keep bool) context.Context {
+	if ctx == nil { ctx = context.Background() }
+	return context.WithValue(ctx, keepAltCtxKey{}, keep)
+}
+func KeepAltScreenFromContext(ctx context.Context) bool {
+	if ctx != nil { if v, ok := ctx.Value(keepAltCtxKey{}).(bool); ok && v { return true } }
+	return os.Getenv("AGY_HUD_HOST_ALTSCREEN") == "1"
+}
 func NewScreen(w io.Writer) *Screen { return &Screen{w: iff[io.Writer](w != nil, w, io.Discard)} }
+func (s *Screen) SetKeepAltScreen(keep bool) { if s == nil { return }; s.mu.Lock(); s.keepAlt = keep; s.mu.Unlock() }
 func (s *Screen) Enter(alt, mouse, hide bool) error { s.mu.Lock(); defer s.mu.Unlock(); var b strings.Builder; if alt { b.WriteString(SeqAltScreenEnter + SeqClearScreen); s.altScreen = true }; if hide { b.WriteString(SeqCursorHide); s.cursorHid = true }; if mouse { b.WriteString(SeqMouseEnableAll); s.mouse = true }; s.done = false; if b.Len() == 0 { return nil }; _, err := io.WriteString(s.w, b.String()); return err }
-func (s *Screen) Cleanup() error { if s == nil { return nil }; s.mu.Lock(); defer s.mu.Unlock(); if s.done { return nil }; s.done = true; var b strings.Builder; b.WriteString(SeqResetSGR); if s.mouse { b.WriteString(SeqMouseDisableAll); s.mouse = false }; if s.cursorHid { b.WriteString(SeqCursorShow); s.cursorHid = false }; if s.altScreen { b.WriteString(SeqAltScreenLeave); s.altScreen = false }; _, err := io.WriteString(s.w, b.String()); return err }
+func (s *Screen) Cleanup() error { if s == nil { return nil }; s.mu.Lock(); defer s.mu.Unlock(); if s.done { return nil }; s.done = true; var b strings.Builder; b.WriteString(SeqResetSGR); if s.mouse { b.WriteString(SeqMouseDisableAll); s.mouse = false }; if s.cursorHid { b.WriteString(SeqCursorShow); s.cursorHid = false }; if s.altScreen { if s.keepAlt { b.WriteString(SeqClearScreen) } else { b.WriteString(SeqAltScreenLeave) }; s.altScreen = false }; _, err := io.WriteString(s.w, b.String()); return err }
 func (s *Screen) WriteSyncFrame(raw string) error { s.mu.Lock(); defer s.mu.Unlock(); buf := make([]byte, 0, len(SeqSyncBegin)+len(raw)+len(SeqSyncEnd)); _, err := s.w.Write(append(append(append(buf, SeqSyncBegin...), raw...), SeqSyncEnd...)); return err }
 func (s *Screen) RenderLinesSync(lines []string, cols, rows int) error { return s.WriteSyncFrame(BuildSyncLinesFrame(lines, cols, rows)) }
 func BuildSyncLinesFrame(lines []string, cols, rows int) string { cols, rows = iff(cols > 0, cols, 120), iff(rows > 0, rows, max(1, len(lines))); var b strings.Builder; b.Grow(rows * (cols + 24)); var num [16]byte; for r := range rows { b.WriteString("\x1b["); b.Write(strconv.AppendInt(num[:0], int64(r+1), 10)); b.WriteString(";1H"); if r < len(lines) { b.WriteString(TruncateANSI(lines[r], cols)); b.WriteString(SeqResetSGR) }; b.WriteString("\x1b[K") }; return b.String() }

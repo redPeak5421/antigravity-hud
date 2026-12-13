@@ -257,7 +257,11 @@ func injectWarpAltScreenArgs(args []string, getenv func(string) string, settings
 	if !force && strings.TrimSpace(settingsPath) != "" {
 		var m map[string]any
 		if core.ReadJSONSafe(settingsPath, &m) == nil {
-			if v, ok := m["altScreenMode"].(string); ok && strings.TrimSpace(v) != "" { return args }
+			if v, ok := m["altScreenMode"].(string); ok {
+				switch strings.ToLower(strings.TrimSpace(v)) {
+				case "never", "off", "false", "always": return args
+				}
+			}
 		}
 	}
 	out := make([]string, 0, len(args)+2)

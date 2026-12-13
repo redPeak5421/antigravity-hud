@@ -1,7 +1,7 @@
 package imgviewer
 
 import (
-	"bytes"; "context"; "encoding/base64"; "image"; "image/color"; "image/png"; "os"; "path/filepath"; "strings"; "testing"
+	"bytes"; "context"; "encoding/base64"; "image"; "image/color"; "image/png"; "os"; "path/filepath"; "runtime"; "strings"; "testing"
 	"github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/media"; "github.com/redpeak5421/antigravity-hud/internal/term"
 )
 
@@ -64,6 +64,9 @@ func TestViewerInteractionsProtocolsAndRun(t *testing.T) {
 	var outBuf bytes.Buffer
 	if err := Run(context.Background(), Options{SessionID: "s2", Protocol: "kitty", Width: 100, Height: 26, In: strings.NewReader("q"), Out: &outBuf}); err != nil { t.Fatalf("Run failed: %v", err) }
 	raw := outBuf.String(); if di, ai := strings.LastIndex(raw, media.KittyDeleteAllSeq), strings.LastIndex(raw, term.SeqAltScreenLeave); di < 0 || ai < 0 || di > ai { t.Fatalf("KittyDeleteAllSeq (%d) must precede SeqAltScreenLeave (%d)", di, ai) }
+	outBuf.Reset()
+	if err := Run(term.WithKeepAltScreen(context.Background(), true), Options{SessionID: "s2", Protocol: "halfblock", Width: 100, Height: 26, In: strings.NewReader("q"), Out: &outBuf}); err != nil { t.Fatalf("Run KeepAltScreen failed: %v", err) }
+	if strings.Contains(outBuf.String(), term.SeqAltScreenLeave) { t.Fatalf("KeepAltScreen must suppress SeqAltScreenLeave, got %q", outBuf.String()) }
 	pr, pw, err := os.Pipe(); if err != nil { t.Fatal(err) }; defer pr.Close()
 	t.Setenv("AGY_HUD_MODAL_CHILD", "1"); t.Setenv("COLUMNS", "84"); t.Setenv("LINES", "22"); outBuf.Reset()
 	go func() { _, _ = pw.WriteString("+q"); _ = pw.Close() }()
@@ -106,10 +109,20 @@ func TestGraphicsProtocolAutoDetection(t *testing.T) {
 		{"env-bogus", "auto", "halfblock", map[string]string{"AGY_HUD_IMAGE_PROTOCOL": "bogus", "KITTY_WINDOW_ID": "1"}},
 	}
 	for _, tc := range cases {
+		envFn := func(k string) string { return tc.env[k] }
+		if tc.mode == "auto" && tc.env["AGY_HUD_IMAGE_PROTOCOL"] == "" {
+			if got := media.DetectGraphicsProtocolForOS("linux", envFn); got != tc.want { t.Fatalf("%s (linux): got %q, want %q", tc.name, got, tc.want) }
+		}
 		clearEnv(); for k, v := range tc.env { t.Setenv(k, v) }
-		if got := resolveGraphicsProtocol(tc.mode); got != tc.want { t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want) }
-		if tc.mode == "auto" { if got := media.ResolvePreviewMode("auto"); got != tc.want { t.Fatalf("%s: media.ResolvePreviewMode diverged: %q vs %q", tc.name, got, tc.want) } }
+		wantCur := tc.want
+		if runtime.GOOS == "windows" && tc.mode == "auto" && tc.env["AGY_HUD_IMAGE_PROTOCOL"] == "" {
+			wantCur = media.DetectGraphicsProtocolForOS("windows", envFn)
+		}
+		if got := resolveGraphicsProtocol(tc.mode); got != wantCur { t.Fatalf("%s (%s): got %q, want %q", tc.name, runtime.GOOS, got, wantCur) }
+		if tc.mode == "auto" { if got := media.ResolvePreviewMode("auto"); got != wantCur { t.Fatalf("%s: media.ResolvePreviewMode diverged: %q vs %q", tc.name, got, wantCur) } }
 	}
+	if got := media.DetectGraphicsProtocolForOS("windows", func(k string) string { return map[string]string{"TERM_PROGRAM": "WarpTerminal"}[k] }); got != "halfblock" { t.Fatalf("windows warp got %q want halfblock", got) }
+	if got := media.DetectGraphicsProtocolForOS("windows", func(k string) string { return map[string]string{"TERM_PROGRAM": "mintty"}[k] }); got != "iterm2" { t.Fatalf("windows mintty got %q want iterm2", got) }
 }
 
 func TestCapabilityProbeReplyParsing(t *testing.T) {
@@ -124,6 +137,18 @@ func TestCapabilityProbeReplyParsing(t *testing.T) {
 
 func TestRunLiveCapabilityProbeUpgrades(t *testing.T) {
 	setupViewerEnv(t); _, _ = media.StageBytes("sp", "probe.png", "image/png", mkPNG(200, 120, color.RGBA{10, 200, 90, 255}), "file")
+	envOf := func(kv map[string]string) func(string) string { return func(k string) string { return kv[k] } }
+	if q := capProbeQueryForOS("linux", envOf(nil)); q != capProbeQuery { t.Fatalf("linux probe=%q", q) }
+	if q := capProbeQueryForOS("windows", envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal"})); q != "" { t.Fatalf("windows warp must skip probe, got %q", q) }
+	if q := capProbeQueryForOS("windows", envOf(map[string]string{"WT_SESSION": "wt-1", "TERM_PROGRAM": "WarpTerminal"})); q != "" { t.Fatalf("windows wt+warp must skip probe, got %q", q) }
+	if q := capProbeQueryForOS("windows", envOf(map[string]string{"WT_SESSION": "wt-1"})); q != winSixelProbeQuery || strings.Contains(q, "\x1b_G") { t.Fatalf("windows terminal probe=%q", q) }
+	// Direct startCapProbe verification across all OSes
+	{
+		var qOut bytes.Buffer
+		pr := startCapProbe(strings.NewReader("\x1b_Gi=31;OK\x1b\\\x1b[6;20;10t\x1b[?62;22cq"), &qOut, capProbeQuery)
+		res := <-pr.res
+		if qOut.String() != capProbeQuery || !res.Kitty || res.CellW != 10 || res.CellH != 20 { t.Fatalf("startCapProbe kitty: out=%q res=%+v", qOut.String(), res) }
+	}
 	for _, k := range []string{"AGY_HUD_IMAGE_PROTOCOL", "ZELLIJ", "ZELLIJ_SESSION_NAME", "TERM", "TERM_PROGRAM", "TERMINAL_EMULATOR", "LC_TERMINAL", "WT_SESSION", "KITTY_WINDOW_ID", "GHOSTTY_RESOURCES_DIR", "KONSOLE_VERSION", "KONSOLE_DBUS_SESSION", "ITERM_SESSION_ID", "WEZTERM_PANE", "WEZTERM_EXECUTABLE", "TABBY_CONFIG_DIRECTORY", "WARP_IS_LOCAL_SHELL_SESSION"} { t.Setenv(k, "") }
 	t.Setenv("AGY_HUD_MODAL_CHILD", "1"); t.Setenv("COLUMNS", "100"); t.Setenv("LINES", "26")
 	run := func(input string) string {
@@ -131,14 +156,22 @@ func TestRunLiveCapabilityProbeUpgrades(t *testing.T) {
 		go func() { _, _ = pw.WriteString(input); _ = pw.Close() }()
 		if err := Run(context.Background(), Options{SessionID: "sp", In: pr, Out: &out}); err != nil { t.Fatalf("Run: %v", err) }; return out.String()
 	}
-	k := run("\x1b_Gi=31;OK\x1b\\\x1b[?62;22c+q")
-	if !strings.Contains(k, capProbeQuery) || !strings.Contains(k, kittyProbeCleanup) || !strings.Contains(k, "\x1b_Ga=T,f=100") || !strings.Contains(k, "150%") || !strings.Contains(k, "✦") { t.Fatalf("kitty probe upgrade failed (len=%d)", len(k)) }
+	if runtime.GOOS != "windows" {
+		k := run("\x1b_Gi=31;OK\x1b\\\x1b[?62;22c+q")
+		if !strings.Contains(k, capProbeQuery) || !strings.Contains(k, kittyProbeCleanup) || !strings.Contains(k, "\x1b_Ga=T,f=100") || !strings.Contains(k, "150%") || !strings.Contains(k, "✦") { t.Fatalf("kitty probe upgrade failed (len=%d)", len(k)) }
+	} else {
+		t.Setenv("TERM_PROGRAM", "WarpTerminal")
+		w := run("q")
+		if strings.Contains(w, "\x1b_G") || strings.Contains(w, "\x1bP0;1;8q") || !strings.Contains(w, "▀") { t.Fatalf("windows warp must emit zero Kitty APC/Sixel and render halfblock (len=%d)", len(w)) }
+		t.Setenv("TERM_PROGRAM", ""); t.Setenv("WT_SESSION", "wt-probe-1")
+	}
 	s := run("\x1b[?65;4;22c+q")
 	if !strings.Contains(s, "\x1bP0;1;8q\"1;1;") || strings.Contains(s, "\x1b_Ga=T") || !strings.Contains(s, "150%") { t.Fatalf("sixel probe upgrade failed (len=%d)", len(s)) }
+	if runtime.GOOS == "windows" && strings.Contains(s, "\x1b_Gi=31") { t.Fatal("windows probe must never emit Kitty APC query") }
 	if i := strings.Index(s, "\x1bP0;1;8q"); i < 0 || !strings.HasSuffix(s[:i], "H") || strings.LastIndex(s[:i], "\x1b[") < i-10 { t.Fatal("sixel payload must be preceded by an absolute CUP to the canvas origin") }
 	h := run("\x1b[?1;2cq")
 	if strings.Contains(h, "\x1bP0;1;8q") || strings.Contains(h, "\x1b_Ga=T") || !strings.Contains(h, "▀") { t.Fatalf("plain DA1 must keep quadrant fallback (len=%d)", len(h)) }
-	t.Setenv("AGY_HUD_IMAGE_PROTOCOL", "halfblock"); if f := run("q"); strings.Contains(f, capProbeQuery) { t.Fatal("explicit protocol must skip the probe") }
+	t.Setenv("AGY_HUD_IMAGE_PROTOCOL", "halfblock"); if f := run("q"); strings.Contains(f, capProbeQuery) || strings.Contains(f, winSixelProbeQuery) { t.Fatal("explicit protocol must skip the probe") }
 }
 
 func TestSixelModeToolbarAndToggle(t *testing.T) {

@@ -1,9 +1,9 @@
 package config
-import ("bytes"; "encoding/json"; "errors"; "fmt"; "os"; "path/filepath"; "reflect"; "slices"; "strconv"; "strings"; "sync"; "unsafe"; "github.com/redpeak5421/antigravity-hud/internal/core")
+import ("bytes"; "encoding/json"; "errors"; "fmt"; "os"; "path/filepath"; "reflect"; "runtime"; "slices"; "strconv"; "strings"; "sync"; "unsafe"; "github.com/redpeak5421/antigravity-hud/internal/core")
 type KeyEntry struct { Key string `json:"key"`; Value string `json:"value"` }
 func (k KeyEntry) String() string { return k.Key + " = " + k.Value }
 type fieldMeta struct { key, norm string; off uintptr; kind reflect.Kind; inList bool }
-type watchFD struct { f *os.File; mtime, size int64 }
+type watchFD struct { f *os.File; path string; mtime, size int64 }
 type loadSnap struct { proj string; env [11]string; watches []watchFD; cfg core.Config }
 var (
 	cfgType, displayType, colorsType, iconsType = reflect.TypeOf(core.Config{}), reflect.TypeOf(core.DisplayConfig{}), reflect.TypeOf(core.ColorsConfig{}), reflect.TypeOf(core.IconsConfig{})
@@ -76,16 +76,27 @@ func normalizeQuotaDisplay(raw string) (string, bool) {
 	}
 	return "", false
 }
-func (s *loadSnap) close() { for _, w := range s.watches { _ = w.f.Close() } }
-func (s *loadSnap) fresh() bool { for _, w := range s.watches { if mt, sz, ok := fstatMeta(w.f); !ok || mt != w.mtime || sz != w.size { return false } }; return len(s.watches) > 0 }
+func (s *loadSnap) close() { for _, w := range s.watches { if w.f != nil { _ = w.f.Close() } } }
+func (s *loadSnap) fresh() bool {
+	for _, w := range s.watches {
+		var mt, sz int64; var ok bool
+		if w.f != nil { mt, sz, ok = fstatMeta(w.f) } else if st, err := os.Stat(w.path); err == nil { mt, sz, ok = st.ModTime().UnixNano(), st.Size(), true }
+		if !ok || mt != w.mtime || sz != w.size { return false }
+	}
+	return len(s.watches) > 0
+}
 func Load(projectDir string) core.Config {
 	env := [11]string{os.Getenv("HOME"), os.Getenv("ANTIGRAVITY_APP_DATA_DIR"), os.Getenv("AGY_GEMINI_CONFIG_DIR"), os.Getenv("AGY_HUD_DATA_DIR"), os.Getenv("PLUGIN_DATA"), os.Getenv("AGY_HUD_CONFIG"), os.Getenv("AGY_HUD_PRESET"), os.Getenv("AGY_HUD_THEME"), os.Getenv("AGY_HUD_LANGUAGE"), os.Getenv("AGY_HUD_LANG"), os.Getenv("NO_COLOR")}
 	cacheMu.RLock(); if cachedLoad != nil && cachedLoad.proj == projectDir && cachedLoad.env == env && cachedLoad.fresh() { c := cachedLoad.cfg; cacheMu.RUnlock(); c.ElementOrder = slices.Clone(c.ElementOrder); c.Lines = slices.Clone(c.Lines); return c }; cacheMu.RUnlock()
 	var watches []watchFD; var seen, existing []string
 	addWatch := func(p string) bool {
 		if slices.Contains(seen, p) { return true }
+		if runtime.GOOS == "windows" {
+			st, err := os.Stat(p); if err != nil { return false }
+			seen = append(seen, p); watches = append(watches, watchFD{nil, p, st.ModTime().UnixNano(), st.Size()}); return true
+		}
 		f, err := os.Open(p); if err != nil { return false }; mt, sz, ok := fstatMeta(f); if !ok { _ = f.Close(); return false }
-		seen = append(seen, p); watches = append(watches, watchFD{f, mt, sz}); return true
+		seen = append(seen, p); watches = append(watches, watchFD{f, p, mt, sz}); return true
 	}
 	for _, p := range core.ConfigPaths(projectDir) {
 		if addWatch(p) { existing = append(existing, p) }
