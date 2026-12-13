@@ -47,7 +47,7 @@ const (
 	SeqSyncBegin, SeqSyncEnd, maxModalBufBytes, ptyReadBufSize, frameMaxBytes, maxPastedImagePaths = "\x1b[?2026h", "\x1b[?2026l", 4 << 20, 65536, 256 * 1024, 8
 	escFlushTimeout, dsrQueryTimeout, nudgeCoalesceDelay, ptyDrainTimeout                          = 8 * time.Millisecond, 25 * time.Millisecond, 20 * time.Millisecond, 250 * time.Millisecond
 	frameCoalesceWindow, frameMaxAge, frameSyncSafetyCap, defaultScrollSuspendTTL                  = 1200 * time.Microsecond, 6 * time.Millisecond, 12 * time.Millisecond, 750 * time.Millisecond
-	defaultHoverQuietGuard, defaultSubmitPasteSettle, defaultSubmitPasteTimeout                    = 40 * time.Millisecond, 18 * time.Millisecond, 180 * time.Millisecond
+	defaultHoverQuietGuard, defaultSubmitPasteSettle, defaultSubmitPasteTimeout                    = 12 * time.Millisecond, 18 * time.Millisecond, 180 * time.Millisecond
 )
 
 func Run(ctx context.Context, opts Options) (int, error) {
@@ -60,6 +60,7 @@ func Run(ctx context.Context, opts Options) (int, error) {
 	go func() { defer close(stdinCh); var buf [4096]byte; for { n, rerr := in.Read(buf[:]); if n > 0 { select { case stdinCh <- cloneBytes(buf[:n]): case <-loopCtx.Done(): return } }; if rerr != nil { return } } }()
 	initRow, preBytes := 1, []byte(nil); if !opts.SkipDSR { initRow, preBytes = queryInitialCursorRow(out, stdinCh, dsrQueryTimeout) }
 	env := append(cleanEnv(os.Environ()), "AGY_HUD_PTY_ACTIVE=1", "AGY_HUD_WRAP_ID="+wid)
+	if strings.TrimSpace(os.Getenv("AGY_HUD_DATA_DIR")) == "" { if dd := strings.TrimSpace(core.DataDir()); dd != "" { env = append(env, "AGY_HUD_DATA_DIR="+dd) } }
 	if err := sess.Start(ctx, opts.AgyBin, opts.Args, env); err != nil { return 1, fmt.Errorf("ptywrap: start %s: %w", opts.AgyBin, err) }; defer func() { _ = os.Remove(core.PtyHitmapPath(wid)) }()
 	tr, deps := NewOutputTracker(int(rows)), opts.ActionDeps; tr.SetTermSize(int(rows), int(cols)); tr.SetCursorRow(initRow); deps.DisableSIGWINCH = true; if deps.TTYOut == nil { deps.TTYOut = out }
 	s := &supervisor{opts: opts, wrapID: wid, realStdin: in, realStdout: out, pty: sess, tracker: tr, actionDeps: deps, loopCtx: loopCtx, startBin: resolveLiveBin(opts.LiveBinaryPath, deps.BinPath, ""), rows: rows, cols: cols, xpixel: xp, ypixel: yp, overlayBuf: make([]byte, 0, 512), ptyOutNotify: make(chan struct{}, 1), reinjectCh: make(chan []byte, 32)}; defer s.collapseDrawersOnExit()
@@ -97,10 +98,13 @@ func (s *supervisor) handlePTYOutput(chunk []byte) {
 	s.outMu.Lock(); defer s.outMu.Unlock(); if s.stdoutClosed { s.stopFrameTimerLocked(); s.frameBuf, s.frameSawErase, s.frameInSync, s.frameStartedAt = s.frameBuf[:0], false, false, time.Time{}; return }
 	s.mu.Lock(); if s.modalActive { if len(chunk) >= maxModalBufBytes { s.modalBuf = append(s.modalBuf[:0], chunk[len(chunk)-maxModalBufBytes:]...) } else { s.modalBuf = append(s.modalBuf, chunk...); if ex := len(s.modalBuf) - maxModalBufBytes; ex > 0 { copy(s.modalBuf, s.modalBuf[ex:]); s.modalBuf = s.modalBuf[:maxModalBufBytes] } }; s.mu.Unlock(); return }; s.mu.Unlock()
 	prevSync := s.tracker.InSyncOutput(); cleaned, sawErase, inSync := s.tracker.ProcessWithMeta(chunk)
-	hadHover := s.hoveredID != "" || s.hoverTimer != nil
+	wasPaintedHover := s.hoveredID != ""
+	hadHover := wasPaintedHover || s.hoverTimer != nil
 	s.lastChildOutputAt, s.hoveredID, s.hoveredH, s.paintedMinR, s.paintedMaxR = time.Now(), "", 0, 0, 0
 	if s.mouseSuspended && !s.tracker.MouseSuspended() { s.mouseSuspended = false; s.stopScrollTimerLocked() }
-	if hadHover && s.hasHoverPos && !s.mouseSuspended && !s.stdoutClosed { s.hoverRetry = 0; s.scheduleHoverRepaintLocked(0) }
+	if hadHover && s.hasHoverPos && !s.mouseSuspended && !s.stdoutClosed {
+		if wasPaintedHover || s.hoverTimer == nil { s.hoverRetry = 0; s.scheduleHoverRepaintLocked(0) }
+	}
 	if len(cleaned) == 0 { return }; now, wasSync := time.Now(), s.frameInSync || prevSync
 	if inSync { if !wasSync && len(s.frameBuf) > 0 { s.flushFrameLocked(true) }; if len(s.frameBuf) == 0 { s.frameStartedAt = now }; s.frameBuf = append(s.frameBuf, cleaned...); if sawErase { s.frameSawErase = true }; s.frameInSync = true; if el := now.Sub(s.frameStartedAt); len(s.frameBuf) >= frameMaxBytes || el >= frameSyncSafetyCap { s.flushFrameLocked(false) } else if !wasSync || s.frameTimer == nil { s.schedFrameLocked(frameSyncSafetyCap - el) }; return }
 	if wasSync { s.frameBuf = append(s.frameBuf, cleaned...); if sawErase { s.frameSawErase = true }; s.frameInSync = false; s.flushFrameLocked(false); return }
@@ -132,7 +136,7 @@ func (s *supervisor) hoverQuietGuard() time.Duration {
 }
 func (s *supervisor) scheduleHoverRepaintLocked(d time.Duration) {
 	if !s.hasHoverPos || s.stdoutClosed || s.mouseSuspended || s.isModalOrExited() { return }
-	if d <= 0 { d = max(s.hoverQuietGuard()+5*time.Millisecond, 45*time.Millisecond) }
+	if d <= 0 { d = max(s.hoverQuietGuard()+4*time.Millisecond, 16*time.Millisecond) }
 	s.stopHoverTimerLocked(); gen := s.hoverTimerGen
 	s.hoverTimer = time.AfterFunc(d, func() { s.onHoverTimer(gen) })
 }
@@ -295,7 +299,9 @@ func (s *supervisor) applyHover(hm *core.PtyHitmap, inHud bool, hit *core.Rect, 
 		return
 	}
 	qg := s.hoverQuietGuard()
-	if s.tracker.InSyncOutput() || len(s.frameBuf) > 0 || (qg > 0 && !s.lastChildOutputAt.IsZero() && time.Since(s.lastChildOutputAt) < qg) {
+	inFrame := s.tracker.InSyncOutput() || len(s.frameBuf) > 0
+	inQuiet := qg > 0 && !s.lastChildOutputAt.IsZero() && time.Since(s.lastChildOutputAt) < qg
+	if inFrame || (inQuiet && !(fromTimer && s.hoverRetry >= 3)) {
 		if (trackPos || fromTimer) && s.hasHoverPos && (!fromTimer || s.hoverRetry < 8) {
 			if fromTimer { s.hoverRetry++ }
 			s.scheduleHoverRepaintLocked(0)

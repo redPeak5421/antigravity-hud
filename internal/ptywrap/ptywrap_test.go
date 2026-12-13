@@ -572,6 +572,31 @@ func TestHoverWin9001NonBMPEmojiAndDeferredRepaint(t *testing.T) {
 	if strings.Contains(restoreOut, "\x1b[4m") {
 		t.Fatalf("expected clean multi-row restore without underline, got %q", restoreOut)
 	}
+
+	// 5. Short non-BMP emoji line matching (< 8 runes) under ConPTY mangling
+	tr.Process([]byte("\x1b[7;1H\x1b[2K  ? #66"))
+	if !tr.RowMatchesPlainLine(7, "🛡 #66") {
+		t.Fatalf("expected short non-BMP emoji line to match under ConPTY mangling")
+	}
+
+	// 6. Continuous high-frequency spinner output (every 15ms) must NOT starve hover underline repainting
+	stopSpin := make(chan struct{})
+	spinDone := make(chan struct{})
+	go func() {
+		defer close(spinDone)
+		tk := time.NewTicker(15 * time.Millisecond); defer tk.Stop()
+		for {
+			select {
+			case <-stopSpin: return
+			case <-tk.C: s.handlePTYOutput([]byte("\x1b[1;1H◐"))
+			}
+		}
+	}()
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+	acts = router.Feed([]byte("\x1b[<35;14;10m"))
+	s.handleMouseEvent(acts[0].Mouse, router, func() {})
+	waitOut("\x1b[4m[◈ Std ▾]\x1b[24m")
+	close(stopSpin); <-spinDone
 }
 
 type syncBufWriter struct { mu *sync.Mutex; buf *bytes.Buffer }

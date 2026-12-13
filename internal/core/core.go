@@ -158,7 +158,7 @@ func envPaths() *envPathState {
 	cleanOr := func(v, def string) string { if t := exp(v); t != "" { return filepath.Clean(t) }; return def }
 	s.appData, s.gemini = cleanOr(raw[1], filepath.Join(s.home, ".gemini", "antigravity-cli")), cleanOr(raw[2], filepath.Join(s.home, ".gemini", "config"))
 	s.plugin = cleanOr(raw[6], filepath.Join(s.gemini, "plugins", PluginName))
-	if d := exp(raw[3]); d != "" { s.data = filepath.Clean(d) } else if d := exp(raw[4]); d != "" { s.data = filepath.Clean(d) } else { s.data = filepath.Join(s.gemini, "plugin_data", PluginName) }
+	if d := exp(raw[3]); d != "" { s.data = filepath.Clean(d) } else if d := exp(raw[4]); d != "" { s.data = filepath.Clean(d) } else { cfgData, appPlug := filepath.Join(s.gemini, "plugin_data", PluginName), filepath.Join(s.appData, "plugin_data", PluginName); if (strings.TrimSpace(raw[2]) == "" || strings.TrimSpace(raw[1]) != "") && func() bool { fi, err := os.Stat(appPlug); return err == nil && fi.IsDir() }() { s.data = appPlug } else { s.data = cfgData } }
 	s.primaryCfg, s.hudCfg = filepath.Join(s.data, "config.json"), filepath.Join(s.appData, "hud", "config.json")
 	if e := exp(raw[5]); e != "" { s.envCfg = filepath.Clean(e) }; pathCache.Store(s); return s
 }

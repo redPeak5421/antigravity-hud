@@ -112,7 +112,15 @@ if [ "$M" = git ]; then
   mv -f "$WD/b$EXT" "$CB" 2>/dev/null || fail "install"; [ "$BG" = 1 ] && bye 0; run "$CB" ${1+"$@"}
 fi
 if [ "$OS" = windows ]; then [ "$P" -eq 1 ] && cd "${TMPDIR:-/tmp}" 2>/dev/null || true; rm -f "$WE" 2>/dev/null || true; fi
-DD="${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-${AGY_GEMINI_CONFIG_DIR:+$AGY_GEMINI_CONFIG_DIR/plugin_data/antigravity-hud}}}"
+DD="${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-}}"
+if [ -z "$DD" ]; then
+  _app_d="${ANTIGRAVITY_APP_DATA_DIR:-${HOME:-/tmp}/.gemini/antigravity-cli}"
+  if { [ -z "${AGY_GEMINI_CONFIG_DIR:-}" ] || [ -n "${ANTIGRAVITY_APP_DATA_DIR:-}" ]; } && [ -d "$_app_d/plugin_data/antigravity-hud" ]; then
+    DD="$_app_d/plugin_data/antigravity-hud"
+  elif [ -n "${AGY_GEMINI_CONFIG_DIR:-}" ]; then
+    DD="$AGY_GEMINI_CONFIG_DIR/plugin_data/antigravity-hud"
+  fi
+fi
 DD_EFF="${DD:-${HOME:-/tmp}/.gemini/config/plugin_data/antigravity-hud}"
 CD="$DD_EFF/bin"
 mkdir -p "$CD" 2>/dev/null || { CD="${TMPDIR:-/tmp}/antigravity-hud-bin"; mkdir -p "$CD" 2>/dev/null || fail "cache dir"; }
@@ -141,13 +149,21 @@ agy() {
     esac
   done
   case "${1:-}" in
-    plugin|plugins|conversations|usage|acp|auth|login|logout|doctor|version|help)
+    plugin|plugins|conversations|usage|acp|auth|login|logout|doctor|version|help|agent|agents|changelog|install|mcp|mic-serve|models|remote-control|update)
       eval "$_run_orig"
       return $?
       ;;
   esac
   local _hud_cfg="${AGY_GEMINI_CONFIG_DIR:-$HOME/.gemini/config}"
-  local _hud_data="${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-$_hud_cfg/plugin_data/antigravity-hud}}"
+  local _hud_app="${ANTIGRAVITY_APP_DATA_DIR:-$HOME/.gemini/antigravity-cli}"
+  local _hud_data="${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-}}"
+  if [[ -z "$_hud_data" ]]; then
+    if [[ ( -z "${AGY_GEMINI_CONFIG_DIR:-}" || -n "${ANTIGRAVITY_APP_DATA_DIR:-}" ) && -d "$_hud_app/plugin_data/antigravity-hud" ]]; then
+      _hud_data="$_hud_app/plugin_data/antigravity-hud"
+    else
+      _hud_data="$_hud_cfg/plugin_data/antigravity-hud"
+    fi
+  fi
   local _hud_bin="$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud"
   if [[ ! -e "$_hud_data/state/uninstalled.marker" && -x "$_hud_bin" ]]; then
     if [[ -n "${_AGY_HUD_ORIG_FN:-}" && "${_AGY_HUD_ORIG_FN}" == *"command agy"* ]]; then
@@ -182,13 +198,21 @@ agy() {
     esac
   done
   case "${1:-}" in
-    plugin|plugins|conversations|usage|acp|auth|login|logout|doctor|version|help)
+    plugin|plugins|conversations|usage|acp|auth|login|logout|doctor|version|help|agent|agents|changelog|install|mcp|mic-serve|models|remote-control|update)
       command agy "$@"
       return $?
       ;;
   esac
   local _hud_cfg="${AGY_GEMINI_CONFIG_DIR:-$HOME/.gemini/config}"
-  local _hud_data="${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-$_hud_cfg/plugin_data/antigravity-hud}}"
+  local _hud_app="${ANTIGRAVITY_APP_DATA_DIR:-$HOME/.gemini/antigravity-cli}"
+  local _hud_data="${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-}}"
+  if [ -z "$_hud_data" ]; then
+    if { [ -z "${AGY_GEMINI_CONFIG_DIR:-}" ] || [ -n "${ANTIGRAVITY_APP_DATA_DIR:-}" ]; } && [ -d "$_hud_app/plugin_data/antigravity-hud" ]; then
+      _hud_data="$_hud_app/plugin_data/antigravity-hud"
+    else
+      _hud_data="$_hud_cfg/plugin_data/antigravity-hud"
+    fi
+  fi
   local _hud_bin="$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud"
   if [ -f "$_hud_cfg/plugins/antigravity-hud/plugin.json" ] && [ -x "$_hud_data/bin/antigravity-hud.exe" ]; then
     _hud_bin="$_hud_data/bin/antigravity-hud.exe"

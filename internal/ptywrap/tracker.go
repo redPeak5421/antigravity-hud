@@ -155,10 +155,11 @@ func buildPlainTarget(buf []byte, pl string) (plainTarget, []byte) {
 	tStart := len(buf); buf = append(buf, tr...); trimB := buf[tStart:]; nStart, rc, prefEnd, inSp := len(buf), 0, -1, false
 	for i := 0; i < len(tr); { if c := tr[i]; c < 0x80 { if c == ' ' || c == '\t' || c == '\n' || c == '\r' { if !inSp { buf = append(buf, ' '); rc++; inSp = true; if rc == 18 { prefEnd = len(buf) - nStart } } } else { buf = append(buf, c); rc++; inSp = false; if rc == 18 { prefEnd = len(buf) - nStart } }; i++ } else { _, sz := utf8.DecodeRuneInString(tr[i:]); buf = append(buf, tr[i:i+sz]...); rc++; inSp = false; if rc == 18 { prefEnd = len(buf) - nStart }; i += sz } }
 	if rc < 4 { return plainTarget{}, buf }; normB := buf[nStart:]; if prefEnd < 0 { prefEnd = len(normB) }
+	minRun := 4; if rc < 8 { minRun = 2 }
 	bestS, bestE, bestNonSp, bestTotal := 0, 0, 0, 0
 	curS, curNonSp, curTotal, curInSp := -1, 0, 0, false
 	flushRun := func(end int) {
-		if curS >= 0 && curNonSp >= 4 && (curNonSp > bestNonSp || (curNonSp == bestNonSp && curTotal > bestTotal)) {
+		if curS >= 0 && curNonSp >= minRun && (curNonSp > bestNonSp || (curNonSp == bestNonSp && curTotal > bestTotal)) {
 			bestS, bestE, bestNonSp, bestTotal = curS, end, curNonSp, curTotal
 		}
 		curS, curNonSp, curTotal, curInSp = -1, 0, 0, false
@@ -176,7 +177,7 @@ func buildPlainTarget(buf []byte, pl string) (plainTarget, []byte) {
 	}
 	flushRun(len(tr))
 	var bmpPref []byte
-	if bestNonSp >= 4 {
+	if bestNonSp >= minRun {
 		bStart, brc, bInSp := len(buf), 0, false
 		for i := bestS; i < bestE && brc < 24; {
 			r, sz := utf8.DecodeRuneInString(tr[i:]); i += sz

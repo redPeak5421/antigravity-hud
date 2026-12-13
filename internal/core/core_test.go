@@ -25,5 +25,18 @@ func TestCoreStdinHooksPresetsLanguagesPathsIO(t *testing.T) {
 	if v, ok := ReadJSONOptional(filepath.Join(tmp, "missing.json"), PresetZen); ok || v != PresetZen { t.Fatalf("opt") }
 	if err := AppendJSONL(CheckpointsLogPath("c1"), CheckpointEntry{Turn: 1, CommitSHA: "a"}); err != nil { t.Fatal(err) }
 }
+
+func TestDefaultDataDirPrefersAppDataPluginData(t *testing.T) {
+	h2 := t.TempDir()
+	t.Setenv("HOME", h2); t.Setenv("ANTIGRAVITY_APP_DATA_DIR", ""); t.Setenv("AGY_GEMINI_CONFIG_DIR", ""); t.Setenv("AGY_HUD_DATA_DIR", ""); t.Setenv("PLUGIN_DATA", "")
+	wantCfg := filepath.Join(h2, ".gemini", "config", "plugin_data", PluginName)
+	if got := DataDir(); got != wantCfg { t.Fatalf("default DataDir without appData dir = %q, want %q", got, wantCfg) }
+	wantApp := filepath.Join(h2, ".gemini", "antigravity-cli", "plugin_data", PluginName)
+	if err := os.MkdirAll(wantApp, 0o755); err != nil { t.Fatal(err) }
+	pathCache.Store(nil)
+	if got := DataDir(); got != wantApp { t.Fatalf("default DataDir with existing appData plugin_data = %q, want %q", got, wantApp) }
+	t.Setenv("AGY_GEMINI_CONFIG_DIR", filepath.Join(h2, "custom-cfg"))
+	if got := DataDir(); got != filepath.Join(h2, "custom-cfg", "plugin_data", PluginName) { t.Fatalf("explicit AGY_GEMINI_CONFIG_DIR DataDir = %q", got) }
+}
 func BenchmarkSanitizeID(b *testing.B)  { for b.Loop() { _ = SanitizeID("871432cd-1bef-42e7-9122-ba8e677c5680") } }
 func BenchmarkConfigPaths(b *testing.B) { for b.Loop() { _ = ConfigPaths("/Users/dev/project") } }
