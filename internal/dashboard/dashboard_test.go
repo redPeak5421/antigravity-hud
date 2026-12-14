@@ -112,6 +112,40 @@ func TestDashboardHoverDragAndRightURI(t *testing.T) {
 	if h := st.HitTest(17, 5); h == nil || h.ID != "right.only" { t.Fatalf("RightURI-only rect should match HitTest: %+v", h) }
 }
 
+func TestDashboardOpenMediaViewerCallback(t *testing.T) {
+	tmp := t.TempDir(); t.Setenv("PLUGIN_DATA", tmp); t.Setenv("ANTIGRAVITY_APP_DATA_DIR", tmp); t.Setenv("NO_COLOR", ""); t.Setenv("COLORTERM", "truecolor")
+	img1 := makePNG(t, tmp, "a.png", 32, 32)
+	snap := benchSnap()
+	snap.StagedMedia = []core.StagedMediaItem{{ID: "m1", Index: 1, Name: "a.png", Path: img1, Width: 32, Height: 32, Bytes: 400, EstTokens: 85}}
+	snap.Clipboard = &core.ClipboardMedia{HasImage: true, Name: "clipboard.png", Path: img1, Width: 32, Height: 32, Bytes: 400, EstTokens: 85}
+	var calls [][2]string
+	st := NewState(Options{
+		SessionID: snap.ConversationID,
+		Snapshot:  &snap,
+		OpenMediaViewerFunc: func(sid, tid string) bool {
+			calls = append(calls, [2]string{sid, tid})
+			return true
+		},
+	})
+	st.ActiveTab = TabGitMedia
+	out := RenderFrame(st, 120, 32)
+	if !strings.Contains(out.Text, "🔍") { t.Fatal("expected zoom button on Tab 3") }
+	if !st.executeDashboardURI("dash://media/zoom/0") || st.MediaZoomOpen {
+		t.Fatalf("dash://media/zoom/0 should delegate to OpenMediaViewerFunc: zoomOpen=%v", st.MediaZoomOpen)
+	}
+	if !st.StepEvent(term.InputEvent{Kind: term.EventKey, Key: term.KeyEvent{Code: term.KeyRune, Rune: 'z'}}) || st.MediaZoomOpen {
+		t.Fatalf("'z' should delegate to OpenMediaViewerFunc: zoomOpen=%v", st.MediaZoomOpen)
+	}
+	if !st.executeDashboardURI("dash://media/zoom_clip") || st.MediaZoomOpen {
+		t.Fatalf("dash://media/zoom_clip should delegate to OpenMediaViewerFunc: zoomOpen=%v", st.MediaZoomOpen)
+	}
+	want := [][2]string{{snap.ConversationID, "m1"}, {snap.ConversationID, "m1"}, {snap.ConversationID, "clipboard"}}
+	if len(calls) != len(want) { t.Fatalf("calls=%v want=%v", calls, want) }
+	for i := range want {
+		if calls[i] != want[i] { t.Fatalf("call[%d]=%v want=%v", i, calls[i], want[i]) }
+	}
+}
+
 func BenchmarkDashboardRenderFrame(b *testing.B) {
 	snap := benchSnap(); st := NewState(Options{SessionID: "conv-bench", Snapshot: &snap})
 	b.ReportAllocs(); b.ResetTimer()

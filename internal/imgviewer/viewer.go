@@ -1,7 +1,7 @@
 package imgviewer
 
 import (
-	"bytes"; "context"; "fmt"; "io"; "math"; "os"; "path/filepath"; "runtime"; "strconv"; "strings"; "time"; "unsafe"
+	"bytes"; "context"; "fmt"; "image"; "io"; "math"; "os"; "path/filepath"; "runtime"; "strconv"; "strings"; "time"; "unsafe"
 	"github.com/redpeak5421/antigravity-hud/internal/actions"; "github.com/redpeak5421/antigravity-hud/internal/config"; "github.com/redpeak5421/antigravity-hud/internal/core"; "github.com/redpeak5421/antigravity-hud/internal/i18n"
 	"github.com/redpeak5421/antigravity-hud/internal/media"; "github.com/redpeak5421/antigravity-hud/internal/telemetry"; "github.com/redpeak5421/antigravity-hud/internal/term"; "github.com/redpeak5421/antigravity-hud/internal/width"
 )
@@ -32,7 +32,7 @@ var (
 )
 
 type (
-	Options           struct { SessionID, InitialTargetID, Protocol string; Dump, KeepAltScreen bool; Width, Height int; ActionDeps actions.ActionDeps; In io.Reader; Out io.Writer }
+	Options           struct { SessionID, InitialTargetID, Protocol string; Dump, KeepAltScreen, ForceGUI bool; Width, Height int; ActionDeps actions.ActionDeps; In io.Reader; Out io.Writer }
 	ViewerItem        struct { Kind, ID string; Index int; Name, Path, Mime, Source string; Width, Height int; Bytes int64; EstTokens int; Pinned bool }
 	GraphicsOverlay   struct { Protocol string; TopRow, LeftCol int; PlacementKey, EscapePayload string }
 	FrameResult       struct { Output core.RenderOutput; Overlay GraphicsOverlay; WindowRect core.Rect; CanvasTopY, CanvasBotY int }
@@ -127,7 +127,7 @@ func (s *State) Reload() {
 	cfg := config.Load(projDir); var ui core.SessionUIState; if core.ReadJSONSafe(core.SessionStatePath(s.SessionID), &ui) != nil && hasSnap { ui = snap.UI }; if th := strings.TrimSpace(ui.ActiveTheme); th != "" { cfg.Theme = th }; cfg.Language = telemetry.ResolveEffectiveLanguage(cfg.Language, ui); s.Config, s.UI = cfg, ui
 	staged, _ := media.ListStaged(s.SessionID); items, seen := make([]ViewerItem, 0, len(staged)+1), map[string]struct{}{}
 	for i, it := range staged { idx, name, id := it.Index, strings.TrimSpace(it.Name), strings.TrimSpace(it.ID); if idx <= 0 { idx = i + 1 }; if name == "" && it.Path != "" { name = filepath.Base(it.Path) }; if id == "" { id = strconv.Itoa(idx) }; w, h, tok, sz := it.Width, it.Height, it.EstTokens, it.Bytes; if it.Path != "" && (w <= 0 || h <= 0 || sz <= 0) { if info, e := os.Stat(it.Path); e == nil && sz <= 0 { sz = info.Size() }; if w <= 0 || h <= 0 { if hdr, e := media.InspectImageFile(it.Path); e == nil { w, h = hdr.Width, hdr.Height; if tok <= 0 { tok = hdr.EstTokens } } } }; if norm := canonPath(it.Path); norm != "" { seen[norm] = struct{}{} }; items = append(items, ViewerItem{"staged", id, idx, name, it.Path, it.Mime, it.Source, w, h, sz, tok, it.Pinned}) }
-	s.removeClipTemp(); if isClipTarget(s.Opts.InitialTargetID) { if ci, ok := s.loadClipItem(seen); ok { ci.Index = len(items) + 1; items = append(items, ci) } }
+	s.removeClipTemp(); if isClipTarget(s.Opts.InitialTargetID) { if ci, ok := s.loadClipItem(seen); ok { ci.Index = len(items) + 1; items = append(items, ci) } } else if len(items) == 0 && strings.TrimSpace(s.Opts.InitialTargetID) == "" && !s.Opts.Dump { if ci, ok := s.loadCachedClipItem(seen); ok { ci.Index = 1; items = append(items, ci) } }
 	s.Items = items; if !s.initialized { s.initialized, s.Selected = true, max(0, matchTarget(s.Items, s.Opts.InitialTargetID)); return }; if len(s.Items) == 0 { s.Selected = 0; return }; if prevID != "" { if idx := matchTarget(s.Items, prevID); idx >= 0 { s.Selected = idx; return } }; s.Selected = min(len(s.Items)-1, max(0, s.Selected))
 }
 func (s *State) loadClipItem(seen map[string]struct{}) (ViewerItem, bool) {
@@ -137,6 +137,25 @@ func (s *State) loadClipItem(seen map[string]struct{}) (ViewerItem, bool) {
 	if norm := canonPath(p); norm != "" { if _, dup := seen[norm]; dup { if p == s.clipTempPath { s.removeClipTemp() }; return ViewerItem{}, false }; seen[norm] = struct{}{} }
 	if name == "" { name = filepath.Base(p) }; if name == "" || name == "." { name = "clipboard.png" }; if (w <= 0 || h <= 0) && p != "" { if hdr, e := media.InspectImageFile(p); e == nil { w, h = hdr.Width, hdr.Height; if tok <= 0 { tok = hdr.EstTokens }; if mime == "" { mime = hdr.Mime } } }; if sz <= 0 && p != "" { if info, e := os.Stat(p); e == nil { sz = info.Size() } }
 	return ViewerItem{"clipboard", "clipboard", 0, name, p, mime, "clipboard", w, h, sz, tok, false}, true
+}
+func (s *State) loadCachedClipItem(seen map[string]struct{}) (ViewerItem, bool) {
+	var c core.ClipboardMedia
+	if core.ReadJSONSafe(core.ClipboardCachePath(), &c) != nil || !c.HasImage || strings.TrimSpace(c.Path) == "" { return ViewerItem{}, false }
+	p := strings.TrimSpace(c.Path); info, err := os.Stat(p); if err != nil || info.IsDir() { return ViewerItem{}, false }
+	if norm := canonPath(p); norm != "" { if _, dup := seen[norm]; dup { return ViewerItem{}, false }; seen[norm] = struct{}{} }
+	name, w, h, tok, sz, mime := strings.TrimSpace(c.Name), c.Width, c.Height, c.EstTokens, c.Bytes, c.Mime
+	if name == "" { name = filepath.Base(p) }; if name == "" || name == "." { name = "clipboard.png" }
+	if w <= 0 || h <= 0 { if hdr, e := media.InspectImageFile(p); e == nil { w, h = hdr.Width, hdr.Height; if tok <= 0 { tok = hdr.EstTokens }; if mime == "" { mime = hdr.Mime } } }
+	if sz <= 0 { sz = info.Size() }
+	return ViewerItem{"clipboard", "clipboard", 0, name, p, mime, "clipboard", w, h, sz, tok, false}, true
+}
+func (s *State) loadDecodedImage(it ViewerItem) (image.Image, int64, int64, error) {
+	if strings.TrimSpace(it.Path) == "" { return nil, 0, 0, fmt.Errorf("imgviewer: empty image path") }
+	info, err := os.Stat(it.Path); if err != nil { return nil, 0, 0, err }
+	raw, err := os.ReadFile(it.Path); if err != nil { return nil, 0, 0, err }
+	if img, _, derr := image.Decode(bytes.NewReader(raw)); derr == nil && img != nil { return img, info.ModTime().UnixNano(), info.Size(), nil }
+	if img, ferr := decodeImageOSFallback(it.Path); ferr == nil && img != nil { return img, info.ModTime().UnixNano(), info.Size(), nil }
+	return nil, 0, 0, media.ErrUnsupportedImage
 }
 func (s *State) StepEvent(ev term.InputEvent) bool {
 	if s == nil { return false }
@@ -262,10 +281,14 @@ func buildFilmstrip(state *State, innerW int, pal vPal) rowBuf {
 func Dump(opts Options) (core.RenderOutput, error) { if strings.TrimSpace(opts.Protocol) == "" || strings.EqualFold(strings.TrimSpace(opts.Protocol), "auto") { opts.Protocol = "halfblock" }; w, h := opts.Width, opts.Height; if w <= 0 { w = 120 }; if h <= 0 { h = 30 }; st := NewState(opts); defer st.Close(); return RenderFrame(st, w, h, 20, 40).Output, nil }
 func Run(ctx context.Context, opts Options) error {
 	if opts.Dump { out, err := Dump(opts); if err != nil { return err }; w := opts.Out; if w == nil { w = os.Stdout }; _, err = fmt.Fprintln(w, out.Text); return err }
-	if ctx == nil { ctx = context.Background() }; var wCh <-chan struct{}; ctx, cancel := context.WithCancel(ctx); defer func() { cancel(); if wCh != nil { for range wCh {} } }(); in, out := opts.In, opts.Out; if in == nil { in = os.Stdin }; if out == nil { out = os.Stdout }
-	sigCh, modalChild, inFD, outFD := term.WatchTerminationSignals(ctx), os.Getenv("AGY_HUD_MODAL_CHILD") == "1", -1, -1; if f, ok := in.(*os.File); ok { inFD = int(f.Fd()); if !modalChild && term.IsTerminal(inFD) { if raw, err := term.EnableRawMode(inFD); err == nil { defer func() { _ = raw.Restore() }() } } }
-	if f, ok := out.(*os.File); ok { outFD = int(f.Fd()) }; scr := term.NewScreen(out); scr.SetKeepAltScreen(opts.KeepAltScreen || term.KeepAltScreenFromContext(ctx)); if err := scr.Enter(true, true, true); err != nil { return err }
-	gfxActive, lastKey := "", ""; defer func() { if gfxActive == "kitty" { _, _ = io.WriteString(out, media.KittyDeleteAllSeq) }; _ = scr.Cleanup() }(); st := NewState(opts); defer st.Close()
+	if ctx == nil { ctx = context.Background() }; in, out := opts.In, opts.Out; if in == nil { in = os.Stdin }; if out == nil { out = os.Stdout }
+	inFD, outFD := -1, -1; if f, ok := in.(*os.File); ok { inFD = int(f.Fd()) }; if f, ok := out.(*os.File); ok { outFD = int(f.Fd()) }
+	st := NewState(opts); defer st.Close()
+	if shouldUseNativeHDWindow(opts, outFD, st.EffectiveProtocol()) { if err := runNativeHDWindow(ctx, st, in); err == nil { return nil } }
+	var wCh <-chan struct{}; ctx, cancel := context.WithCancel(ctx); defer func() { cancel(); if wCh != nil { for range wCh {} } }()
+	sigCh, modalChild := term.WatchTerminationSignals(ctx), os.Getenv("AGY_HUD_MODAL_CHILD") == "1"; if !modalChild && inFD >= 0 && term.IsTerminal(inFD) { if raw, err := term.EnableRawMode(inFD); err == nil { defer func() { _ = raw.Restore() }() } }
+	scr := term.NewScreen(out); scr.SetKeepAltScreen(opts.KeepAltScreen || term.KeepAltScreenFromContext(ctx)); if err := scr.Enter(true, true, true); err != nil { return err }
+	gfxActive, lastKey := "", ""; defer func() { if gfxActive == "kitty" { _, _ = io.WriteString(out, media.KittyDeleteAllSeq) }; _ = scr.Cleanup() }()
 	cellW, cellH := 0.0, 0.0; var probeCh <-chan probeResult
 	applyProbe := func(r probeResult) bool {
 		if r.CellW > 0 && r.CellH > 0 { cellW, cellH = float64(r.CellW), float64(r.CellH) }; if r.Kitty { _, _ = io.WriteString(out, kittyProbeCleanup) }; if st.ProtocolMode != "auto" { return false }
