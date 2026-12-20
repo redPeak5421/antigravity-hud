@@ -16,8 +16,21 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 		_ = tw.WriteHeader(&tar.Header{Name: "antigravity-hud", Mode: 0o755, Size: int64(len(data)), ModTime: time.Now().UTC()})
 		_, _ = tw.Write(data); _ = tw.Close(); _ = gw.Close(); s := sha256.Sum256(b.Bytes()); return b.Bytes(), hex.EncodeToString(s[:])
 	}
+	buildEnv := func(env map[string]string) []string {
+		base := os.Environ()
+		out := make([]string, 0, len(base)+len(env))
+		for _, kv := range base {
+			k, _, _ := strings.Cut(kv, "=")
+			if k == "ANTIGRAVITY_APP_DATA_DIR" || k == "AGY_GEMINI_CONFIG_DIR" || k == "PLUGIN_DATA" || k == "PLUGIN_ROOT" || k == "ZDOTDIR" || strings.HasPrefix(k, "AGY_HUD_") {
+				continue
+			}
+			out = append(out, kv)
+		}
+		for k, v := range env { out = append(out, k+"="+v) }
+		return out
+	}
 	runL := func(l string, env map[string]string, args ...string) (string, error) {
-		c := exec.Command(l, args...); c.Env = os.Environ(); for k, v := range env { c.Env = append(c.Env, k+"="+v) }; o, e := c.CombinedOutput(); return string(o), e
+		c := exec.Command(l, args...); c.Env = buildEnv(env); o, e := c.CombinedOutput(); return string(o), e
 	}
 
 	// 1. Installed-plugin mode: file:// verified download -> atomic self-replace, zero DataDir duplicate, stale dup removed, dead repo bloat pruned.
@@ -47,6 +60,9 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(lockDir, "ts"), []byte(fmt.Sprintf("%d", time.Now().Unix())), 0o644)
 	env2 := map[string]string{"HOME": tmp2, "AGY_HUD_DATA_DIR": d2, "PLUGIN_DATA": d2, "AGY_HUD_RELEASE_BASE_URL": "file://" + r2, "AGY_HUD_STALE_LOCK_SECONDS": "2"}
 	if out, err := runL(filepath.Join(p2, "bin", "antigravity-hud"), env2, "render"); err != nil || strings.TrimSpace(out) != "" { t.Fatalf("passive active lock: %v %q", err, out) }
+	roAgy := filepath.Join(tmp2, "ro-agy"); _ = os.MkdirAll(roAgy, 0o555); t.Cleanup(func() { _ = os.Chmod(roAgy, 0o755) })
+	env2RO := map[string]string{"HOME": tmp2, "ANTIGRAVITY_APP_DATA_DIR": roAgy, "AGY_HUD_DATA_DIR": d2, "PLUGIN_DATA": d2, "AGY_HUD_RELEASE_BASE_URL": "file://" + r2, "AGY_HUD_STALE_LOCK_SECONDS": "2"}
+	if out, err := runL(filepath.Join(p2, "bin", "antigravity-hud"), env2RO, "render"); err != nil || strings.TrimSpace(out) != "" { t.Fatalf("passive read-only appData: %v %q", err, out) }
 	_ = os.WriteFile(filepath.Join(lockDir, "ts"), []byte(fmt.Sprintf("%d", time.Now().Unix()-120)), 0o644)
 	_ = os.Chmod(filepath.Join(p2, "bin"), 0o555); t.Cleanup(func() { _ = os.Chmod(filepath.Join(p2, "bin"), 0o755) })
 	if out, err := runL(filepath.Join(p2, "bin", "antigravity-hud"), env2, "--version"); err != nil || !strings.Contains(out, "BUILT_OK") { t.Fatalf("bad sha + stale lock + ro bin fallback: %v %s", err, out) }
@@ -96,7 +112,7 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(r5, arc5), tb5, 0o644); _ = os.WriteFile(filepath.Join(r5, "checksums.txt"), []byte(sum5+"  "+arc5+"\n"), 0o644)
 	env5 := map[string]string{"HOME": tmp5, "ANTIGRAVITY_APP_DATA_DIR": agy5, "AGY_GEMINI_CONFIG_DIR": cfg5, "AGY_HUD_DATA_DIR": d5, "PLUGIN_DATA": d5, "AGY_HUD_RELEASE_BASE_URL": "file://" + r5}
 	mcpIn := "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\"}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":\"t2\",\"method\":\"tools/list\"}\n"
-	c5 := exec.Command(filepath.Join(p5, "bin", "antigravity-hud"), "mcp"); c5.Stdin = strings.NewReader(mcpIn); c5.Env = append(os.Environ(), "HOME="+tmp5, "ANTIGRAVITY_APP_DATA_DIR="+agy5, "AGY_GEMINI_CONFIG_DIR="+cfg5, "AGY_HUD_DATA_DIR="+d5, "PLUGIN_DATA="+d5, "AGY_HUD_RELEASE_BASE_URL=file://"+r5)
+	c5 := exec.Command(filepath.Join(p5, "bin", "antigravity-hud"), "mcp"); c5.Stdin = strings.NewReader(mcpIn); c5.Env = buildEnv(env5)
 	t0 := time.Now(); o5, e5 := c5.CombinedOutput(); dur := time.Since(t0)
 	if e5 != nil || dur > 500*time.Millisecond || !strings.Contains(string(o5), `"protocolVersion":"2025-03-26"`) || !strings.Contains(string(o5), `"id":"t2"`) || !strings.Contains(string(o5), `"tools":[]`) { t.Fatalf("cold sh_mcp (%v): %v %q", dur, e5, string(o5)) }
 	if s5, _ := os.ReadFile(filepath.Join(agy5, "settings.json")); !strings.Contains(string(s5), "antigravity-hud render") { t.Fatalf("cold mcp did not pre-wire settings.json: %s", s5) }

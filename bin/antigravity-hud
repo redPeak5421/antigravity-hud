@@ -237,12 +237,12 @@ append_hook_if_missing() {
   rt="$rc.agy.$$"
   if [ -f "$rc" ] && [ -s "$rc" ]; then
     if [ -z "$(tail -c 1 "$rc" 2>/dev/null)" ]; then
-      { cat "$rc"; printf '\n'; if [ "$kind" = zsh ]; then write_zsh_hook; else write_bash_hook; fi; } >"$rt" 2>/dev/null || { rm -f "$rt" 2>/dev/null; return 0; }
+      { cat "$rc"; printf '\n'; if [ "$kind" = zsh ]; then write_zsh_hook; else write_bash_hook; fi; } 2>/dev/null >"$rt" || { rm -f "$rt" 2>/dev/null; return 0; }
     else
-      { cat "$rc"; printf '\n\n'; if [ "$kind" = zsh ]; then write_zsh_hook; else write_bash_hook; fi; } >"$rt" 2>/dev/null || { rm -f "$rt" 2>/dev/null; return 0; }
+      { cat "$rc"; printf '\n\n'; if [ "$kind" = zsh ]; then write_zsh_hook; else write_bash_hook; fi; } 2>/dev/null >"$rt" || { rm -f "$rt" 2>/dev/null; return 0; }
     fi
   else
-    { if [ "$kind" = zsh ]; then write_zsh_hook; else write_bash_hook; fi; } >"$rt" 2>/dev/null || { rm -f "$rt" 2>/dev/null; return 0; }
+    { if [ "$kind" = zsh ]; then write_zsh_hook; else write_bash_hook; fi; } 2>/dev/null >"$rt" || { rm -f "$rt" 2>/dev/null; return 0; }
   fi
   mv -f "$rt" "$rc" 2>/dev/null || rm -f "$rt" 2>/dev/null
 }
@@ -382,10 +382,10 @@ END {
 }'
     aw_rc=1
     if [ -f "$sp" ]; then
-      AGY_PW_CMD="$pwc" AGY_PW_BAK="$bakt" AGY_PW_NOW="$now_u" AGY_PW_BOM="$bom_c" awk "$aw_prog" "$sp" >"$spt" 2>/dev/null
+      AGY_PW_CMD="$pwc" AGY_PW_BAK="$bakt" AGY_PW_NOW="$now_u" AGY_PW_BOM="$bom_c" awk "$aw_prog" "$sp" 2>/dev/null >"$spt"
       aw_rc=$?
     else
-      AGY_PW_CMD="$pwc" AGY_PW_BAK="$bakt" AGY_PW_NOW="$now_u" AGY_PW_BOM="$bom_c" awk "$aw_prog" </dev/null >"$spt" 2>/dev/null
+      AGY_PW_CMD="$pwc" AGY_PW_BAK="$bakt" AGY_PW_NOW="$now_u" AGY_PW_BOM="$bom_c" awk "$aw_prog" </dev/null 2>/dev/null >"$spt"
       aw_rc=$?
     fi
     if [ "$aw_rc" -eq 0 ] && [ -s "$spt" ]; then
@@ -393,7 +393,7 @@ END {
       if mv -f "$spt" "$sp" 2>/dev/null; then
         if [ -f "$bakt" ]; then chmod 600 "$bakt" 2>/dev/null || true; mv -f "$bakt" "$sd/previous-statusline.json" 2>/dev/null || rm -f "$bakt" 2>/dev/null; fi
         fwt="$sd/.fw.$$.tmp"
-        if printf '%s\n' "$V" >"$fwt" 2>/dev/null; then chmod 600 "$fwt" 2>/dev/null || true; mv -f "$fwt" "$sd/fresh-wired.marker" 2>/dev/null || rm -f "$fwt" 2>/dev/null; fi
+        if printf '%s\n' "$V" 2>/dev/null >"$fwt"; then chmod 600 "$fwt" 2>/dev/null || true; mv -f "$fwt" "$sd/fresh-wired.marker" 2>/dev/null || rm -f "$fwt" 2>/dev/null; fi
       else
         rm -f "$spt" "$bakt" 2>/dev/null || true
       fi
@@ -466,7 +466,7 @@ if [ "$P" -eq 1 ] && [ "$BG" != 1 ]; then
       sh_mcp
     fi
   fi
-  cold_prewire </dev/null
+  cold_prewire </dev/null >/dev/null 2>&1 || true
   if [ "$SS" -eq 0 ]; then
     if ! is_lock_busy "$LKD"; then
       WP="$(find_agy_pid || true)"
