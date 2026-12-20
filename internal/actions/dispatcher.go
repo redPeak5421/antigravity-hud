@@ -13,6 +13,7 @@ type ActionDeps struct {
 	TTYOut                                                                                io.Writer
 	PaneCtl                                                                               *term.PaneController
 	ClearClipboard, PreviewClipboard                                                      func() error
+	OpenMediaViewer                                                                       func(convID, targetID string) (bool, error)
 	OptimizeClipboard                                                                     func(maxEdge int) error
 	StageScreenshot, TogglePinStaged                                                      func(convID, path string) (*core.StagedMediaItem, error)
 	RemoveStaged, DeleteSessionMedia                                                      func(convID, idOrIndex string) error
@@ -99,6 +100,7 @@ func (d *Dispatcher) dispatchHUD(rawURI string, u *url.URL) (Result, error) {
 		switch sub[0] {
 		case "viewer", "view":
 			if tid == "" && q != nil { tid = firstNE(q.Get("id"), q.Get("item")) }
+			if d.Deps.OpenMediaViewer != nil { if ok, err := d.Deps.OpenMediaViewer(cid, tid); err != nil { return res, err } else if ok { res.RefocusNeeded = false; return d.doneToast(&res, cid, "Opened HD image viewer", nil) } }
 			if d.Deps.PaneCtl != nil && strings.TrimSpace(d.Deps.BinPath) != "" && d.Deps.PaneCtl.Detect().Kind != term.MuxNone { args := []string{"media", "view", "--session", cid}; if tid != "" { args = append(args, "--item", tid) }; if d.Deps.PaneCtl.OpenPopup(d.Deps.BinPath, args...) == nil { res.RefocusNeeded = false; return d.doneToast(&res, cid, "Opened image viewer", nil) } }
 			return d.doneToast(&res, cid, "Opened Media Inspector", func(ui *core.SessionUIState, _ *core.HudSnapshot) { prev := normDrawer(string(ui.OpenDrawer)); ui.OpenDrawer, ui.PreviewMediaID = core.DrawerMedia, tid; res.OpenDrawer, res.DrawerChanged = core.DrawerMedia, prev != core.DrawerMedia })
 		case "preview": if err := d.mutateUI(cid, func(ui *core.SessionUIState, _ *core.HudSnapshot) { prev := normDrawer(string(ui.OpenDrawer)); if prev == core.DrawerMedia && tid != "" && ui.PreviewMediaID == tid { ui.OpenDrawer, ui.PreviewMediaID = core.DrawerNone, "" } else { ui.OpenDrawer, ui.PreviewMediaID = core.DrawerMedia, tid }; res.OpenDrawer, res.DrawerChanged = ui.OpenDrawer, prev != ui.OpenDrawer }); err != nil { return res, err }; res.Handled = true; return res, nil

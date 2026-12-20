@@ -2,7 +2,7 @@ package ptywrap
 
 import ("bytes"; "encoding/binary"; "math/bits"; "strconv"; "strings"; "sync"; "unicode/utf8"; "github.com/redpeak5421/antigravity-hud/internal/width")
 
-const ( SeqEnableClickMouse, SeqDisableClickMouse, SeqDisableWin32Input, maxTrackedOSCLen, maxTrackedCSILen, defaultTermCols = "\x1b[?1003h\x1b[?1006h", "\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l", "\x1b[?9001l", 1024, 256, 220 )
+const ( SeqEnableClickMouse, SeqDisableClickMouse, SeqDisableWin32Input, maxTrackedOSCLen, maxTrackedCSILen, defaultTermCols = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h", "\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l", "\x1b[?9001l", 1024, 256, 220 )
 
 var (
 	osc8PrefixB, hud7777PrefB, osc8LeadB, osc7777LeadB, sentinelHostB, sentinelPathB = []byte("8;"), []byte("7777;hud;"), []byte("\x1b]8;"), []byte("\x1b]7777;hud;"), []byte("agyhud.invalid"), []byte("agyhud.invalid/")
@@ -149,22 +149,47 @@ func (t *OutputTracker) WordAt(row1, col1 int) (int, int, string) {
 	var sb strings.Builder; sb.Grow(ec - sc + 1); for c := sc; c <= ec; c++ { if rn := t.cells[off+c]; rn != 0 { sb.WriteRune(rn) } }; return sc + 1, ec + 1, sb.String()
 }
 
+func isNonBMPSep(r rune) bool { return r > 0xFFFF || r == '?' || r == '\uFFFD' || r == 0xFE0F || r == 0xFE0E || r == 0x200D }
 func buildPlainTarget(buf []byte, pl string) (plainTarget, []byte) {
 	tr := strings.TrimSpace(pl); if len(tr) < 4 { return plainTarget{}, buf }
 	tStart := len(buf); buf = append(buf, tr...); trimB := buf[tStart:]; nStart, rc, prefEnd, inSp := len(buf), 0, -1, false
 	for i := 0; i < len(tr); { if c := tr[i]; c < 0x80 { if c == ' ' || c == '\t' || c == '\n' || c == '\r' { if !inSp { buf = append(buf, ' '); rc++; inSp = true; if rc == 18 { prefEnd = len(buf) - nStart } } } else { buf = append(buf, c); rc++; inSp = false; if rc == 18 { prefEnd = len(buf) - nStart } }; i++ } else { _, sz := utf8.DecodeRuneInString(tr[i:]); buf = append(buf, tr[i:i+sz]...); rc++; inSp = false; if rc == 18 { prefEnd = len(buf) - nStart }; i += sz } }
 	if rc < 4 { return plainTarget{}, buf }; normB := buf[nStart:]; if prefEnd < 0 { prefEnd = len(normB) }
-	bStart, brc, bInSp, started := len(buf), 0, false, false
-	for i := 0; i < len(tr) && brc < 18; {
-		r, sz := utf8.DecodeRuneInString(tr[i:]); i += sz
-		if !started {
-			if r > 0xFFFF || r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\uFFFD' || r == '?' { continue }
-			started = true
+	minRun := 4; if rc < 8 { minRun = 2 }
+	bestS, bestE, bestNonSp, bestTotal := 0, 0, 0, 0
+	curS, curNonSp, curTotal, curInSp := -1, 0, 0, false
+	flushRun := func(end int) {
+		if curS >= 0 && curNonSp >= minRun && (curNonSp > bestNonSp || (curNonSp == bestNonSp && curTotal > bestTotal)) {
+			bestS, bestE, bestNonSp, bestTotal = curS, end, curNonSp, curTotal
 		}
-		if r > 0xFFFF { break }
-		if r == ' ' || r == '\t' || r == '\n' || r == '\r' { if !bInSp { buf = append(buf, ' '); brc++; bInSp = true } } else { buf = utf8.AppendRune(buf, r); brc++; bInSp = false }
+		curS, curNonSp, curTotal, curInSp = -1, 0, 0, false
 	}
-	var bmpPref []byte; if brc >= 6 { bmpPref = bytes.TrimSpace(buf[bStart:]) }; if len(bmpPref) < 6 { bmpPref = nil }
+	for i := 0; i < len(tr); {
+		r, sz := utf8.DecodeRuneInString(tr[i:])
+		if isNonBMPSep(r) { flushRun(i); i += sz; continue }
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			if curS >= 0 && !curInSp { curTotal++; curInSp = true }
+			i += sz; continue
+		}
+		if curS < 0 { curS = i }
+		curNonSp++; curTotal++; curInSp = false
+		i += sz
+	}
+	flushRun(len(tr))
+	var bmpPref []byte
+	if bestNonSp >= minRun {
+		bStart, brc, bInSp := len(buf), 0, false
+		for i := bestS; i < bestE && brc < 24; {
+			r, sz := utf8.DecodeRuneInString(tr[i:]); i += sz
+			if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+				if !bInSp && len(buf) > bStart { buf = append(buf, ' '); brc++; bInSp = true }
+			} else {
+				buf = utf8.AppendRune(buf, r); brc++; bInSp = false
+			}
+		}
+		bmpPref = bytes.TrimSpace(buf[bStart:])
+		if len(bmpPref) == 0 { bmpPref = nil }
+	}
 	pt := plainTarget{trim: trimB, norm: normB, pref: normB[:prefEnd], bmpPref: bmpPref, valid: true, hasPre: bytes.Contains(normB, markPresetB), hasDash: bytes.Contains(normB, markDashB), hasHsh: bytes.Contains(normB, markHashB), hasStar: bytes.Contains(normB, markStarB), has5h: bytes.Contains(normB, mark5hB), hasWeek: bytes.Contains(normB, markWeekB), hasCtx: bytes.Contains(normB, markCtxB)}
 	if qi := bytes.Index(normB, markQuotaB); qi >= 0 { rest := normB[qi+len(markQuotaB):]; if sp := bytes.IndexByte(rest, ' '); sp > 0 { rest = rest[:sp] }; pt.qTok = normB[qi : qi+len(markQuotaB)+len(rest)] }
 	return pt, buf
@@ -192,20 +217,39 @@ func (t *OutputTracker) RowColOffset(row1 int, plainLine string) int {
 		}
 		return -1
 	}
-	var pat [6]rune; pn, hasNonBMP := 0, false
-	for _, r := range tr { if pn < len(pat) { pat[pn] = r; pn++; if r > 0xFFFF { hasNonBMP = true } } else { break } }
+	var pat [6]rune; pn := 0
+	for _, r := range tr {
+		if r >= 0x80 && runeWidthFast(r) <= 0 { continue }
+		if pn < len(pat) { pat[pn] = r; pn++ } else { break }
+	}
 	if c := findPat(pat[:pn]); c >= 0 { return c }
-	if hasNonBMP {
-		skipCols, started, bpn := 0, false, 0
-		for _, r := range tr {
-			if !started {
-				if r > 0xFFFF || r == ' ' { if r == ' ' { skipCols++ } else { skipCols += max(1, runeWidthFast(r)) }; continue }
-				started = true
-			}
-			if r > 0xFFFF { break }
-			if bpn < len(pat) { pat[bpn] = r; bpn++ } else { break }
+	col, skipCols, bpn, runFailed := 0, 0, 0, false
+	for _, r := range tr {
+		w := 0
+		if r >= 0x20 && !(r >= 0x7f && r < 0xa0) {
+			if r < 0x80 { w = 1 } else { w = runeWidthFast(r) }
 		}
-		if bpn >= 3 { if c := findPat(pat[:bpn]); c >= 0 { return max(0, c-skipCols) } }
+		if r <= 0xFFFF && r != '?' && r != '\uFFFD' && r != ' ' && r != '\t' && r != '\n' && r != '\r' && w > 0 {
+			if !runFailed {
+				if bpn == 0 { skipCols = col }
+				if bpn < len(pat) {
+					pat[bpn] = r; bpn++
+					if bpn == len(pat) {
+						if c := findPat(pat[:bpn]); c >= 0 { return max(0, c-skipCols) }
+						runFailed = true
+					}
+				}
+			}
+		} else {
+			if !runFailed && bpn >= 3 {
+				if c := findPat(pat[:bpn]); c >= 0 { return max(0, c-skipCols) }
+			}
+			bpn, runFailed = 0, false
+		}
+		col += w
+	}
+	if !runFailed && bpn >= 3 {
+		if c := findPat(pat[:bpn]); c >= 0 { return max(0, c-skipCols) }
 	}
 	return 0
 }
@@ -419,16 +463,17 @@ func (t *OutputTracker) handleCSIBytesLocked(params []byte, final byte, saw *boo
 			}
 		}
 		t.agyMouse = t.mouse1000 || t.mouse1002 || t.mouse1003
-		if (wasAlt && !t.altScreen) || (wasMouse && !t.agyMouse) { t.suspended = false; reassertMouse = true }
+		if wasAlt != t.altScreen || wasMouse != t.agyMouse { t.suspended = false; reassertMouse = true }
 		dropSeq := sawAny && allIntercepted
 		if disable9001 {
-			if reassertMouse && !t.suspended { return SeqDisableWin32Input + SeqEnableClickMouse, dropSeq }
+			if !t.suspended { return SeqDisableWin32Input + SeqEnableClickMouse, dropSeq }
 			return SeqDisableWin32Input, dropSeq
 		}
 		if reassertMouse && !t.suspended { return SeqEnableClickMouse, dropSeq }
 		return "", dropSeq
 	}
 	for _, c := range params { if (c < '0' || c > '9') && c != ';' { return "", false } }
+	if final == 't' && len(params) >= 2 && params[0] == '8' && params[1] == ';' { return "", true }
 	p1 := func(def int) int { return parseCSIParamB(params, def, true) }
 	switch final {
 	case 'A': *saw = true; t.curRow = clamp1(t.curRow-p1(1), t.termRows); case 'B': t.curRow = clamp1(t.curRow+p1(1), t.termRows); case 'C': t.curCol = clamp1(t.curCol+p1(1), t.termCols); case 'D': t.curCol = clamp1(t.curCol-p1(1), t.termCols); case 'E': t.curRow, t.curCol = clamp1(t.curRow+p1(1), t.termRows), 1; case 'F': t.curRow, t.curCol = clamp1(t.curRow-p1(1), t.termRows), 1; case 'G', '`': t.curCol = clamp1(p1(1), t.termCols); case 'd': t.curRow = clamp1(p1(1), t.termRows); case 'H', 'f': *saw = true; r, c := parseTwoCSIParamsB(params); t.curRow, t.curCol = clamp1(r, t.termRows), clamp1(c, t.termCols)

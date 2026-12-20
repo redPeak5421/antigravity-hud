@@ -14,16 +14,17 @@ var (
 	autoInstallCache   atomic.Pointer[autoInstallMemo]
 	symlinkFn          = os.Symlink
 	ps5PolicyAllowedFn = windowsPS5ScriptAllowed
+	winDocsDirsFn      = windowsDocumentsDirs
 )
 func init() { updater.PostUpdateSync = syncAfterUpdate }
 
 const (
 	defaultSettingsSchema, shellHookStartMarker, shellHookEndMarker, cmdShimMarker, freedesktopReservedChars, winCmdNeedQuoteChars = "https://antigravity.google/schemas/v1/settings.json", "# >>> antigravity-hud >>>", "# <<< antigravity-hud <<<", "rem antigravity-hud PATH shim", " \t\n\"'\\><~|&;$*?=#()`", " \t\"&|<>()^%!;=,"
 	CheckOK, CheckWarn, CheckFail, CheckInfo CheckStatus                                                     = "ok", "warn", "fail", "info"
-	zshHookBlock  = shellHookStartMarker + "\nif (( $+functions[agy] )) && [[ \"${functions[agy]}\" != *\"_hud_bin\"* ]]; then\n  typeset -g _AGY_HUD_ORIG_FN=\"${functions[agy]}\"\nfi\nunalias agy 2>/dev/null || true\nagy() {\n  local _run_orig='command agy \"$@\"'\n  [[ -n \"${_AGY_HUD_ORIG_FN:-}\" ]] && _run_orig=\"${_AGY_HUD_ORIG_FN}\"\n  if [[ -n \"${AGY_HUD_NO_WRAP:-}\" || -n \"${AGY_HUD_PTY_ACTIVE:-}\" || -n \"${AGY_HUD_DOCK_ACTIVE:-}\" || ! -t 0 || ! -t 1 ]]; then\n    eval \"$_run_orig\"\n    return $?\n  fi\n  local arg\n  for arg in \"$@\"; do\n    case \"$arg\" in\n      -p|--print|--print=*|-p=*|-h|--help|-v|--version)\n        eval \"$_run_orig\"\n        return $?\n        ;;\n    esac\n  done\n  case \"${1:-}\" in\n    plugin|plugins|conversations|usage|acp|auth|login|logout|doctor|version|help)\n      eval \"$_run_orig\"\n      return $?\n      ;;\n  esac\n  local _hud_cfg=\"${AGY_GEMINI_CONFIG_DIR:-$HOME/.gemini/config}\"\n  local _hud_data=\"${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-$_hud_cfg/plugin_data/antigravity-hud}}\"\n  local _hud_bin=\"$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud\"\n  if [[ ! -e \"$_hud_data/state/uninstalled.marker\" && -x \"$_hud_bin\" ]]; then\n    if [[ -n \"${_AGY_HUD_ORIG_FN:-}\" && \"${_AGY_HUD_ORIG_FN}\" == *\"command agy\"* ]]; then\n      _agy_hud_exec() { \"$_hud_bin\" wrap \"$@\"; }\n      eval \"${_AGY_HUD_ORIG_FN//command agy/_agy_hud_exec}\"\n    else\n      \"$_hud_bin\" wrap \"$@\"\n    fi\n  else\n    eval \"$_run_orig\"\n  fi\n}\n" + shellHookEndMarker
-	bashHookBlock = shellHookStartMarker + "\nunalias agy 2>/dev/null || true\nagy() {\n  if [ -n \"${AGY_HUD_NO_WRAP:-}\" ] || [ -n \"${AGY_HUD_PTY_ACTIVE:-}\" ] || [ -n \"${AGY_HUD_DOCK_ACTIVE:-}\" ] || [ ! -t 0 ] || [ ! -t 1 ]; then\n    command agy \"$@\"\n    return $?\n  fi\n  local arg\n  for arg in \"$@\"; do\n    case \"$arg\" in\n      -p|--print|--print=*|-p=*|-h|--help|-v|--version)\n        command agy \"$@\"\n        return $?\n        ;;\n    esac\n  done\n  case \"${1:-}\" in\n    plugin|plugins|conversations|usage|acp|auth|login|logout|doctor|version|help)\n      command agy \"$@\"\n      return $?\n      ;;\n  esac\n  local _hud_cfg=\"${AGY_GEMINI_CONFIG_DIR:-$HOME/.gemini/config}\"\n  local _hud_data=\"${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-$_hud_cfg/plugin_data/antigravity-hud}}\"\n  local _hud_bin=\"$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud\"\n  if [ -f \"$_hud_cfg/plugins/antigravity-hud/plugin.json\" ] && [ -x \"$_hud_data/bin/antigravity-hud.exe\" ]; then\n    _hud_bin=\"$_hud_data/bin/antigravity-hud.exe\"\n  fi\n  if [ ! -e \"$_hud_data/state/uninstalled.marker\" ] && [ -x \"$_hud_bin\" ]; then\n    \"$_hud_bin\" wrap \"$@\"\n  else\n    command agy \"$@\"\n  fi\n}\n" + shellHookEndMarker
-	fishHookBlock = shellHookStartMarker + "\nfunction agy --wraps=agy --description \"Antigravity CLI with HUD PTY wrapper\"\n  if test -n \"$AGY_HUD_NO_WRAP\"; or test -n \"$AGY_HUD_PTY_ACTIVE\"; or test -n \"$AGY_HUD_DOCK_ACTIVE\"; or not isatty stdin; or not isatty stdout\n    command agy $argv\n    return $status\n  end\n  for arg in $argv\n    switch $arg\n      case -- -p --print '--print=*' '-p=*' -h --help -v --version\n        command agy $argv\n        return $status\n    end\n  end\n  if test (count $argv) -gt 0\n    switch $argv[1]\n      case plugin plugins conversations usage acp auth login logout doctor version help\n        command agy $argv\n        return $status\n    end\n  end\n  set -l _hud_cfg \"$HOME/.gemini/config\"\n  if test -n \"$AGY_GEMINI_CONFIG_DIR\"\n    set _hud_cfg \"$AGY_GEMINI_CONFIG_DIR\"\n  end\n  set -l _hud_data \"$_hud_cfg/plugin_data/antigravity-hud\"\n  if test -n \"$AGY_HUD_DATA_DIR\"\n    set _hud_data \"$AGY_HUD_DATA_DIR\"\n  else if test -n \"$PLUGIN_DATA\"\n    set _hud_data \"$PLUGIN_DATA\"\n  end\n  set -l _hud_bin \"$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud\"\n  if not test -e \"$_hud_data/state/uninstalled.marker\"; and test -x \"$_hud_bin\"\n    \"$_hud_bin\" wrap $argv\n  else\n    command agy $argv\n  end\nend\n" + shellHookEndMarker
-	psHookBlock   = shellHookStartMarker + "\nfunction agy {\n  $orig = Get-Command agy -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1\n  if ($env:AGY_HUD_NO_WRAP -or $env:AGY_HUD_PTY_ACTIVE -or $env:AGY_HUD_DOCK_ACTIVE -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {\n    if ($orig) { & $orig.Source @args }; return\n  }\n  foreach ($arg in $args) {\n    if ($arg -in @('-p','--print','-h','--help','-v','--version') -or $arg -like '--print=*' -or $arg -like '-p=*') {\n      if ($orig) { & $orig.Source @args }; return\n    }\n  }\n  if ($args.Count -gt 0 -and $args[0] -in @('plugin','plugins','conversations','usage','acp','auth','login','logout','doctor','version','help')) {\n    if ($orig) { & $orig.Source @args }; return\n  }\n  $cfg = if ($env:AGY_GEMINI_CONFIG_DIR) { $env:AGY_GEMINI_CONFIG_DIR } else { Join-Path $HOME '.gemini\\config' }\n  $data = if ($env:AGY_HUD_DATA_DIR) { $env:AGY_HUD_DATA_DIR } elseif ($env:PLUGIN_DATA) { $env:PLUGIN_DATA } else { Join-Path $cfg 'plugin_data\\antigravity-hud' }\n  $plugJson = Join-Path $cfg 'plugins\\antigravity-hud\\plugin.json'\n  $hudBin = Join-Path $data 'bin\\antigravity-hud.exe'\n  if (-not (Test-Path -LiteralPath $hudBin)) { $hudBin = Join-Path $cfg 'plugins\\antigravity-hud\\bin\\antigravity-hud.cmd' }\n  $marker = Join-Path $data 'state\\uninstalled.marker'\n  if (-not (Test-Path -LiteralPath $marker) -and (Test-Path -LiteralPath $plugJson) -and (Test-Path -LiteralPath $hudBin)) {\n    & $hudBin wrap @args\n  } elseif ($orig) {\n    & $orig.Source @args\n  }\n}\n" + shellHookEndMarker
+	zshHookBlock  = shellHookStartMarker + "\nif (( $+functions[agy] )) && [[ \"${functions[agy]}\" != *\"_hud_bin\"* ]]; then\n  typeset -g _AGY_HUD_ORIG_FN=\"${functions[agy]}\"\nfi\nunalias agy 2>/dev/null || true\nagy() {\n  local _run_orig='command agy \"$@\"'\n  [[ -n \"${_AGY_HUD_ORIG_FN:-}\" ]] && _run_orig=\"${_AGY_HUD_ORIG_FN}\"\n  if [[ -n \"${AGY_HUD_NO_WRAP:-}\" || -n \"${AGY_HUD_PTY_ACTIVE:-}\" || -n \"${AGY_HUD_DOCK_ACTIVE:-}\" || ! -t 0 || ! -t 1 ]]; then\n    eval \"$_run_orig\"\n    return $?\n  fi\n  local arg\n  for arg in \"$@\"; do\n    case \"$arg\" in\n      -p|--print|--print=*|-p=*|-h|--help|-v|--version)\n        eval \"$_run_orig\"\n        return $?\n        ;;\n    esac\n  done\n  case \"${1:-}\" in\n    plugin|plugins|conversations|usage|acp|auth|login|logout|doctor|version|help|agent|agents|changelog|install|mcp|mic-serve|models|remote-control|update)\n      eval \"$_run_orig\"\n      return $?\n      ;;\n  esac\n  local _hud_cfg=\"${AGY_GEMINI_CONFIG_DIR:-$HOME/.gemini/config}\"\n  local _hud_app=\"${ANTIGRAVITY_APP_DATA_DIR:-$HOME/.gemini/antigravity-cli}\"\n  local _hud_data=\"${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-}}\"\n  if [[ -z \"$_hud_data\" ]]; then\n    if [[ ( -z \"${AGY_GEMINI_CONFIG_DIR:-}\" || -n \"${ANTIGRAVITY_APP_DATA_DIR:-}\" ) && -d \"$_hud_app/plugin_data/antigravity-hud\" ]]; then\n      _hud_data=\"$_hud_app/plugin_data/antigravity-hud\"\n    else\n      _hud_data=\"$_hud_cfg/plugin_data/antigravity-hud\"\n    fi\n  fi\n  local _hud_bin=\"$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud\"\n  if [[ ! -e \"$_hud_data/state/uninstalled.marker\" && -x \"$_hud_bin\" ]]; then\n    if [[ -n \"${_AGY_HUD_ORIG_FN:-}\" && \"${_AGY_HUD_ORIG_FN}\" == *\"command agy\"* ]]; then\n      _agy_hud_exec() { \"$_hud_bin\" wrap \"$@\"; }\n      eval \"${_AGY_HUD_ORIG_FN//command agy/_agy_hud_exec}\"\n    else\n      \"$_hud_bin\" wrap \"$@\"\n    fi\n  else\n    eval \"$_run_orig\"\n  fi\n}\n" + shellHookEndMarker
+	bashHookBlock = shellHookStartMarker + "\nunalias agy 2>/dev/null || true\nagy() {\n  if [ -n \"${AGY_HUD_NO_WRAP:-}\" ] || [ -n \"${AGY_HUD_PTY_ACTIVE:-}\" ] || [ -n \"${AGY_HUD_DOCK_ACTIVE:-}\" ] || [ ! -t 0 ] || [ ! -t 1 ]; then\n    command agy \"$@\"\n    return $?\n  fi\n  local arg\n  for arg in \"$@\"; do\n    case \"$arg\" in\n      -p|--print|--print=*|-p=*|-h|--help|-v|--version)\n        command agy \"$@\"\n        return $?\n        ;;\n    esac\n  done\n  case \"${1:-}\" in\n    plugin|plugins|conversations|usage|acp|auth|login|logout|doctor|version|help|agent|agents|changelog|install|mcp|mic-serve|models|remote-control|update)\n      command agy \"$@\"\n      return $?\n      ;;\n  esac\n  local _hud_cfg=\"${AGY_GEMINI_CONFIG_DIR:-$HOME/.gemini/config}\"\n  local _hud_app=\"${ANTIGRAVITY_APP_DATA_DIR:-$HOME/.gemini/antigravity-cli}\"\n  local _hud_data=\"${AGY_HUD_DATA_DIR:-${PLUGIN_DATA:-}}\"\n  if [ -z \"$_hud_data\" ]; then\n    if { [ -z \"${AGY_GEMINI_CONFIG_DIR:-}\" ] || [ -n \"${ANTIGRAVITY_APP_DATA_DIR:-}\" ]; } && [ -d \"$_hud_app/plugin_data/antigravity-hud\" ]; then\n      _hud_data=\"$_hud_app/plugin_data/antigravity-hud\"\n    else\n      _hud_data=\"$_hud_cfg/plugin_data/antigravity-hud\"\n    fi\n  fi\n  local _hud_bin=\"$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud\"\n  if [ -f \"$_hud_cfg/plugins/antigravity-hud/plugin.json\" ] && [ -x \"$_hud_data/bin/antigravity-hud.exe\" ]; then\n    _hud_bin=\"$_hud_data/bin/antigravity-hud.exe\"\n  fi\n  if [ ! -e \"$_hud_data/state/uninstalled.marker\" ] && [ -x \"$_hud_bin\" ]; then\n    \"$_hud_bin\" wrap \"$@\"\n  else\n    command agy \"$@\"\n  fi\n}\n" + shellHookEndMarker
+	fishHookBlock = shellHookStartMarker + "\nfunction agy --wraps=agy --description \"Antigravity CLI with HUD PTY wrapper\"\n  if test -n \"$AGY_HUD_NO_WRAP\"; or test -n \"$AGY_HUD_PTY_ACTIVE\"; or test -n \"$AGY_HUD_DOCK_ACTIVE\"; or not isatty stdin; or not isatty stdout\n    command agy $argv\n    return $status\n  end\n  for arg in $argv\n    switch $arg\n      case -- -p --print '--print=*' '-p=*' -h --help -v --version\n        command agy $argv\n        return $status\n    end\n  end\n  if test (count $argv) -gt 0\n    switch $argv[1]\n      case plugin plugins conversations usage acp auth login logout doctor version help agent agents changelog install mcp mic-serve models remote-control update\n        command agy $argv\n        return $status\n    end\n  end\n  set -l _hud_cfg \"$HOME/.gemini/config\"\n  if test -n \"$AGY_GEMINI_CONFIG_DIR\"\n    set _hud_cfg \"$AGY_GEMINI_CONFIG_DIR\"\n  end\n  set -l _hud_app \"$HOME/.gemini/antigravity-cli\"\n  if test -n \"$ANTIGRAVITY_APP_DATA_DIR\"\n    set _hud_app \"$ANTIGRAVITY_APP_DATA_DIR\"\n  end\n  set -l _hud_data \"$_hud_cfg/plugin_data/antigravity-hud\"\n  if test -n \"$AGY_HUD_DATA_DIR\"\n    set _hud_data \"$AGY_HUD_DATA_DIR\"\n  else if test -n \"$PLUGIN_DATA\"\n    set _hud_data \"$PLUGIN_DATA\"\n  else if test -d \"$_hud_app/plugin_data/antigravity-hud\"; and begin; test -z \"$AGY_GEMINI_CONFIG_DIR\"; or test -n \"$ANTIGRAVITY_APP_DATA_DIR\"; end\n    set _hud_data \"$_hud_app/plugin_data/antigravity-hud\"\n  end\n  set -l _hud_bin \"$_hud_cfg/plugins/antigravity-hud/bin/antigravity-hud\"\n  if not test -e \"$_hud_data/state/uninstalled.marker\"; and test -x \"$_hud_bin\"\n    \"$_hud_bin\" wrap $argv\n  else\n    command agy $argv\n  end\nend\n" + shellHookEndMarker
+	psHookBlock   = shellHookStartMarker + "\nfunction agy {\n  $orig = Get-Command agy -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1\n  if ($env:AGY_HUD_NO_WRAP -or $env:AGY_HUD_PTY_ACTIVE -or $env:AGY_HUD_DOCK_ACTIVE -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {\n    if ($orig) { & $orig.Source @args }; return\n  }\n  foreach ($arg in $args) {\n    if ($arg -in @('-p','--print','-h','--help','-v','--version') -or $arg -like '--print=*' -or $arg -like '-p=*') {\n      if ($orig) { & $orig.Source @args }; return\n    }\n  }\n  if ($args.Count -gt 0 -and $args[0] -in @('plugin','plugins','conversations','usage','acp','auth','login','logout','doctor','version','help','agent','agents','changelog','install','mcp','mic-serve','models','remote-control','update')) {\n    if ($orig) { & $orig.Source @args }; return\n  }\n  $cfg = if ($env:AGY_GEMINI_CONFIG_DIR) { $env:AGY_GEMINI_CONFIG_DIR } else { Join-Path $HOME '.gemini\\config' }\n  $appData = if ($env:ANTIGRAVITY_APP_DATA_DIR) { $env:ANTIGRAVITY_APP_DATA_DIR } else { Join-Path $HOME '.gemini\\antigravity-cli' }\n  $appPlug = Join-Path $appData 'plugin_data\\antigravity-hud'\n  $data = if ($env:AGY_HUD_DATA_DIR) { $env:AGY_HUD_DATA_DIR } elseif ($env:PLUGIN_DATA) { $env:PLUGIN_DATA } elseif ((-not $env:AGY_GEMINI_CONFIG_DIR -or $env:ANTIGRAVITY_APP_DATA_DIR) -and (Test-Path -LiteralPath $appPlug -PathType Container)) { $appPlug } else { Join-Path $cfg 'plugin_data\\antigravity-hud' }\n  $plugJson = Join-Path $cfg 'plugins\\antigravity-hud\\plugin.json'\n  $hudBin = Join-Path $data 'bin\\antigravity-hud.exe'\n  if (-not (Test-Path -LiteralPath $hudBin)) { $hudBin = Join-Path $cfg 'plugins\\antigravity-hud\\bin\\antigravity-hud.cmd' }\n  $marker = Join-Path $data 'state\\uninstalled.marker'\n  if (-not (Test-Path -LiteralPath $marker) -and (Test-Path -LiteralPath $plugJson) -and (Test-Path -LiteralPath $hudBin)) {\n    & $hudBin wrap @args\n  } elseif ($orig) {\n    & $orig.Source @args\n  }\n}\n" + shellHookEndMarker
 )
 
 type InstallOptions struct { BinPath string `json:"bin_path,omitempty"`; Padding int `json:"padding,omitempty"`; StackWithDefault bool `json:"stack_with_default,omitempty"`; Preset core.Preset `json:"preset,omitempty"`; Theme string `json:"theme,omitempty"`; SetupLinks bool `json:"setup_links,omitempty"`; ShellHook *bool `json:"shell_hook,omitempty"` }
@@ -306,18 +307,65 @@ func resetStuckZenSessionStates() {
 		if core.ReadJSONSafe(sp, &sn) == nil && sn.UI.ActivePreset == core.PresetZen { sn.UI.ActivePreset, sn.UI.UpdatedAt = "", now; if sn.Config.Preset == core.PresetZen { sn.Config = core.ApplyPreset(sn.Config, core.PresetStandard) }; _ = core.WriteJSONCompactAtomic(sp, sn) }
 	}
 }
+func isPermissivePSPolicy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "remotesigned", "unrestricted", "bypass":
+		return true
+	default:
+		return false
+	}
+}
+func isUndefinedPSPolicy(v string) bool { s := strings.ToLower(strings.TrimSpace(v)); return s == "" || s == "undefined" }
+func evalPS5ScriptAllowed(envPol string, gpoProbe func(int) (bool, string), scopeProbe func(int) string) bool {
+	if !isUndefinedPSPolicy(envPol) { return isPermissivePSPolicy(envPol) }
+	if gpoProbe != nil {
+		for i := 0; i < 2; i++ {
+			disabled, pol := gpoProbe(i)
+			if disabled { return false }
+			if !isUndefinedPSPolicy(pol) { return isPermissivePSPolicy(pol) }
+		}
+	}
+	if scopeProbe != nil {
+		for i := 0; i < 2; i++ {
+			if pol := scopeProbe(i); !isUndefinedPSPolicy(pol) { return isPermissivePSPolicy(pol) }
+		}
+	}
+	return false
+}
+func isBashOrShEnv(sh string) bool {
+	sh = strings.TrimSpace(sh); if sh == "" { return false }
+	b := strings.TrimSuffix(strings.ToLower(filepath.Base(strings.ReplaceAll(sh, `\`, "/"))), ".exe")
+	return b == "sh" || b == "bash" || strings.Contains(b, "bash")
+}
+func detectWindowsGitBash(sh string) bool {
+	if strings.TrimSpace(os.Getenv("MSYSTEM")) != "" { return true }
+	if runtime.GOOS != "windows" { return false }
+	if isBashOrShEnv(sh) { return true }
+	for _, bin := range []string{"bash.exe", "git.exe"} { if p, err := exec.LookPath(bin); err == nil && p != "" { return true } }
+	for _, envKey := range []string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"} {
+		if root := strings.TrimSpace(os.Getenv(envKey)); root != "" {
+			if isDirPath(filepath.Join(root, "Git")) || isDirPath(filepath.Join(root, "Programs", "Git")) { return true }
+		}
+	}
+	return false
+}
 func shellHookTargets(remove bool, goos string) []shellHookSpec {
 	isWin, home, sh, seen := goos == "windows", filepath.Clean(core.HomeDir()), strings.TrimSpace(os.Getenv("SHELL")), map[string]struct{}{}; var out []shellHookSpec
 	add := func(s shellHookSpec) { c := filepath.Clean(s.path); k := pathMapKey(c, isWin); if _, ok := seen[k]; !ok { seen[k] = struct{}{}; s.path = c; out = append(out, s) } }
 	if isWin {
-		docDirs := windowsDocumentsDirs(home)
+		docDirs := winDocsDirsFn(home)
 		if remove { docDirs = append(docDirs, collectWindowsDocumentsDirs(home, "", true)...) }
+		hasVSCode := remove || isDirPath(filepath.Join(home, ".vscode")) || isDirPath(filepath.Join(home, ".cursor"))
 		for _, docDir := range docDirs {
 			add(shellHookSpec{"powershell", filepath.Join(docDir, "PowerShell", "Microsoft.PowerShell_profile.ps1"), psHookBlock, true})
+			vscPath := filepath.Join(docDir, "PowerShell", "Microsoft.VSCode_profile.ps1")
+			if hasVSCode || isRegularFile(vscPath) { add(shellHookSpec{"powershell", vscPath, psHookBlock, true}) }
 			ps5Path := filepath.Join(docDir, "WindowsPowerShell", "Microsoft.PowerShell_profile.ps1")
 			if remove || isRegularFile(ps5Path) || ps5PolicyAllowedFn() { add(shellHookSpec{"powershell", ps5Path, psHookBlock, true}) }
 		}
-		for _, bf := range []string{".bashrc", ".bash_profile"} { if p := filepath.Join(home, bf); remove || isRegularFile(p) { add(shellHookSpec{"bash", p, bashHookBlock, false}) } }; return out
+		if rc := filepath.Join(home, ".bashrc"); remove || detectWindowsGitBash(sh) || isRegularFile(rc) { add(shellHookSpec{"bash", rc, bashHookBlock, true}) }
+		if bp := filepath.Join(home, ".bash_profile"); remove || isRegularFile(bp) { add(shellHookSpec{"bash", bp, bashHookBlock, true}) }
+		return out
 	}
 	add(shellHookSpec{"zsh", filepath.Join(home, ".zshrc"), zshHookBlock, false})
 	if zd := strings.TrimSpace(os.Getenv("ZDOTDIR")); zd != "" { if c := filepath.Clean(core.ExpandHome(zd)); c != "" && c != "." && c != home { add(shellHookSpec{"zsh", filepath.Join(c, ".zshrc"), zshHookBlock, false}) } }
@@ -355,7 +403,17 @@ func Doctor() (*DoctorReport, error) {
 	checks := []func() DoctorCheck{
 		func() DoctorCheck {
 			p := ""; if e := strings.TrimSpace(os.Getenv("ANTIGRAVITY_AGENTAPI_EXE")); e != "" { if ex := core.ExpandHome(e); isRegularFile(ex) { p = ex } }
-			if p == "" { p, _ = exec.LookPath("agy") }; if p == "" { for _, c := range []string{filepath.Join(core.HomeDir(), ".local", "bin", "agy"), filepath.Join(core.HomeDir(), ".local", "bin", "agy.exe"), "/opt/homebrew/bin/agy", "/usr/local/bin/agy"} { if isRegularFile(c) { p = c; break } } }
+			if p == "" { p, _ = exec.LookPath("agy") }
+			if p == "" && runtime.GOOS == "windows" { p, _ = exec.LookPath("agy.exe") }
+			if p == "" {
+				cands := []string{filepath.Join(core.HomeDir(), ".local", "bin", "agy"), filepath.Join(core.HomeDir(), ".local", "bin", "agy.exe"), "/opt/homebrew/bin/agy", "/usr/local/bin/agy"}
+				if runtime.GOOS == "windows" {
+					if la := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); la != "" {
+						cands = append(cands, filepath.Join(la, "agy", "bin", "agy.exe"), filepath.Join(la, "Programs", "Antigravity", "agy.exe"), filepath.Join(la, "Programs", "agy", "agy.exe"))
+					}
+				}
+				for _, c := range cands { if isRegularFile(c) { p = c; break } }
+			}
 			if p == "" { return chk("agy_binary", "Antigravity CLI (agy)", CheckWarn, "agy executable not found on PATH", "", "Ensure ~/.local/bin is in your PATH or install Antigravity CLI.") }
 			r.AgyPath, r.AgyVersion = p, strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_VERSION")); if v := runQ(p, "--version"); v != "" { r.AgyVersion = v }
 			s := p; if r.AgyVersion != "" { s = fmt.Sprintf("%s (%s)", r.AgyVersion, p) }; return chk("agy_binary", "Antigravity CLI (agy)", CheckOK, s, "", "")

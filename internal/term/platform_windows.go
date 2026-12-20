@@ -49,6 +49,7 @@ var (
 
 type (
 	platformTermios struct {
+		pty     *msysPTY
 		inMode  uint32
 		outFD   syscall.Handle
 		outMode uint32
@@ -86,6 +87,7 @@ func getTermios(fd int) (*platformTermios, error) {
 	if fd < 0 { return nil, syscall.EINVAL }
 	inH := syscall.Handle(fd)
 	inMode, err := getConsoleMode(inH)
+	if err != nil && isMSYSHandle(inH) { return &platformTermios{pty: &msysPTY{}}, nil }
 	if err != nil { return nil, err }
 	t := &platformTermios{inMode: inMode}
 	outH, oerr := syscall.GetStdHandle(syscall.STD_OUTPUT_HANDLE)
@@ -107,11 +109,17 @@ func makeRawTermios(orig *platformTermios) platformTermios {
 
 func setTermios(fd int, t *platformTermios) error {
 	if t == nil { return nil }
+	if t.pty != nil {
+		if uintptr(fd) != os.Stdin.Fd() { return errNoConsole }
+		return t.pty.setRaw(t.isRaw)
+	}
 	inH := syscall.Handle(fd)
 	var err error
 	if !t.isRaw {
-		err = setConsoleMode(inH, t.inMode|enableExtendedFlags)
-		if err != nil { err = setConsoleMode(inH, t.inMode) }
+		// QuickEdit can only be restored with EXTENDED_FLAGS set. Restore the
+		// caller's original flag as a separate step when it was initially off.
+		if t.inMode&enableExtendedFlags == 0 { _ = setConsoleMode(inH, t.inMode|enableExtendedFlags) }
+		err = setConsoleMode(inH, t.inMode)
 	} else {
 		err = setConsoleMode(inH, t.inMode)
 		if err != nil { err = setConsoleMode(inH, (t.inMode&^(enableMouseInput|enableWindowInput))|enableExtendedFlags) }
@@ -138,6 +146,9 @@ func consoleWinSize(h syscall.Handle) (WinSize, error) {
 func ioctlGetWinSize(fd int) (WinSize, error) {
 	if fd >= 0 {
 		if ws, err := consoleWinSize(syscall.Handle(fd)); err == nil { return ws, nil }
+		if isMSYSHandle(syscall.Handle(fd)) && isMSYSHandle(syscall.Handle(os.Stdin.Fd())) {
+			return msysSize()
+		}
 	}
 	for _, id := range [...]int{syscall.STD_OUTPUT_HANDLE, syscall.STD_ERROR_HANDLE} {
 		if h, err := syscall.GetStdHandle(id); err == nil {

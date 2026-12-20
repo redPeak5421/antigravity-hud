@@ -52,6 +52,48 @@ func TestDockAll(t *testing.T) {
 	if _, err := os.Stat(pidF); !os.IsNotExist(err) { t.Fatal("dock pidfile not removed on exit") }
 }
 
+func TestDockHoverExistingUnderlineDragAndRightURI(t *testing.T) {
+	tmp := t.TempDir(); t.Setenv("PLUGIN_DATA", tmp); t.Setenv("ANTIGRAVITY_APP_DATA_DIR", tmp); t.Setenv("NO_COLOR", ""); t.Setenv("COLORTERM", "truecolor")
+	ctl := NewController(Options{
+		SessionID: "conv-dock-hov", Width: 80,
+		RenderFunc: func(*core.HudSnapshot) core.RenderOutput {
+			// Line 0 already has \x1b[4m on "[Tab1]" while "[Btn2]" and "[Right]" are separate rects on the same line
+			ln := "\x1b[4m[Tab1]\x1b[24m  [Btn2]  [Right]  [Static]"
+			return core.RenderOutput{
+				Lines: []string{ln}, Text: ln, Width: 80,
+				Rects: []core.Rect{
+					{X: 0, Y: 0, W: 6, H: 1, ID: "tab.1", ActionURI: "agy-hud://drawer/toggle/quota"},
+					{X: 8, Y: 0, W: 6, H: 1, ID: "btn.2", ActionURI: "agy-hud://preset/next"},
+					{X: 16, Y: 0, W: 7, H: 1, ID: "btn.right", RightURI: "agy-hud://copy?text=ok"},
+					{X: 25, Y: 0, W: 8, H: 1, ID: "static.only"},
+				},
+			}
+		},
+	})
+	_ = ctl.RenderFrame(80, 0)
+	// HitTest ignores non-clickable rect and matches RightURI-only rect
+	if h := ctl.HitTest(27, 0); h != nil { t.Fatalf("non-clickable rect matched HitTest: %+v", h) }
+	if h := ctl.HitTest(18, 0); h == nil || h.ID != "btn.right" { t.Fatalf("RightURI-only rect missed HitTest: %+v", h) }
+
+	// Windows SGR lowercase 'm' hover over btn.2 (X=9 -> col 10, Y=0 -> row 1) underlines [Btn2] even though [Tab1] already has \x1b[4m!
+	evs := term.ParseAll([]byte("\x1b[<35;10;1m"))
+	if len(evs) != 1 || evs[0].Mouse.Action != term.MouseActionMotion { t.Fatalf("win hover parse=%+v", evs) }
+	if sr := ctl.StepEvent(evs[0]); !sr.Redraw || ctl.HoveredID() != "btn.2" { t.Fatalf("hover step=%+v id=%q", sr, ctl.HoveredID()) }
+	out := ctl.RenderFrame(80, 0)
+	if !strings.Contains(out.Lines[0], "\x1b[4m[Btn2]\x1b[24m") {
+		t.Fatalf("expected [Btn2] underlined despite existing \\x1b[4m on line: %q", out.Lines[0])
+	}
+
+	// MouseActionDrag over RightURI-only rect updates hoveredID and underlines [Right]
+	if sr := ctl.StepEvent(term.InputEvent{Kind: term.EventMouse, Mouse: term.MouseEvent{X: 18, Y: 0, Button: term.MouseButtonLeft, Action: term.MouseActionDrag}}); !sr.Redraw || ctl.HoveredID() != "btn.right" {
+		t.Fatalf("drag step=%+v id=%q", sr, ctl.HoveredID())
+	}
+	out2 := ctl.RenderFrame(80, 0)
+	if !strings.Contains(out2.Lines[0], "\x1b[4m[Right]\x1b[24m") {
+		t.Fatalf("expected RightURI-only [Right] underlined: %q", out2.Lines[0])
+	}
+}
+
 func BenchmarkDockRenderFrame(b *testing.B) {
 	used := 68.4
 	snap := core.HudSnapshot{

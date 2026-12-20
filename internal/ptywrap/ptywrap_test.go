@@ -288,7 +288,8 @@ func TestWindowsConPTYAndCursedRendererTracking(t *testing.T) {
 		"\x1b[!p" // DECSTR soft reset
 	out, saw, _ := tr.ProcessWithMeta([]byte(burst))
 	if !saw { t.Fatal("expected sawEraseOrJump") }
-	if bytes.Contains(out, []byte("\x1b[?9001h")) || bytes.Contains(out, []byte("\x1b[?1002h")) {
+	strippedOut := bytes.ReplaceAll(out, []byte(SeqEnableClickMouse), nil)
+	if bytes.Contains(strippedOut, []byte("\x1b[?9001h")) || bytes.Contains(strippedOut, []byte("\x1b[?1002h")) {
 		t.Fatalf("must strip child ?9001h/?1002h from outer terminal: %q", out)
 	}
 	if !bytes.Contains(out, []byte(SeqDisableWin32Input)) || !bytes.Contains(out, []byte(SeqEnableClickMouse)) {
@@ -388,7 +389,8 @@ func TestLivePTYAgyMouseActiveDragCopyAndClickForward(t *testing.T) {
 
 	// Verify ?9001h and ?1002h were neutralized before reaching outer terminal
 	outMu.Lock(); initOut := outBuf.String(); outMu.Unlock()
-	if strings.Contains(initOut, "\x1b[?9001h") || strings.Contains(initOut, "\x1b[?1002h") {
+	strippedInit := strings.ReplaceAll(initOut, SeqEnableClickMouse, "")
+	if strings.Contains(strippedInit, "\x1b[?9001h") || strings.Contains(strippedInit, "\x1b[?1002h") {
 		t.Fatalf("child ?9001h/?1002h leaked to outer stdout: %q", initOut)
 	}
 	if !strings.Contains(initOut, SeqDisableWin32Input) { t.Fatalf("expected ?9001l in %q", initOut) }
@@ -425,8 +427,307 @@ func TestLivePTYAgyMouseActiveDragCopyAndClickForward(t *testing.T) {
 	select { case e := <-done: if e != nil { t.Fatalf("Run err: %v", e) }; case <-time.After(5 * time.Second): t.Fatal("Run hang") }
 }
 
+func TestHoverWin9001NonBMPEmojiAndDeferredRepaint(t *testing.T) {
+	// 1. SeqEnableClickMouse matches full ?1000h+?1002h+?1003h+?1006h and defaultScrollSuspendTTL is 750ms
+	if SeqEnableClickMouse != "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h" {
+		t.Fatalf("SeqEnableClickMouse=%q", SeqEnableClickMouse)
+	}
+	if defaultScrollSuspendTTL != 750*time.Millisecond {
+		t.Fatalf("defaultScrollSuspendTTL=%v want 750ms", defaultScrollSuspendTTL)
+	}
+
+	// 2. Standalone ?9001h MUST reassert SeqDisableWin32Input + SeqEnableClickMouse when not suspended
+	tr := NewOutputTracker(24); tr.SetTermSize(24, 120)
+	out := tr.Process([]byte("\x1b[?9001h"))
+	if string(out) != SeqDisableWin32Input+SeqEnableClickMouse {
+		t.Fatalf("standalone ?9001h out=%q want %q", out, SeqDisableWin32Input+SeqEnableClickMouse)
+	}
+	tr.SetMouseSuspended(true)
+	if outSusp := tr.Process([]byte("\x1b[?9001h")); string(outSusp) != SeqDisableWin32Input {
+		t.Fatalf("suspended ?9001h out=%q want %q", outSusp, SeqDisableWin32Input)
+	}
+	tr.SetMouseSuspended(false)
+
+	// 3. ConPTY mangled non-BMP emoji row matching & column offset
+	cases := []struct {
+		row     int
+		screen  string
+		plain   string
+		wantOff int
+	}{
+		{2, "  [?? #1 clip.png 1440×900 ×]", "[🖼 #1 clip.png 1440×900 ×]", 2},
+		{3, "  [? #1 clip.png 1440×900 ×]", "[🖼 #1 clip.png 1440×900 ×]", 1},
+		{4, "  │ ?  Quota Details 92%", "│ 🔋 Quota Details 92%", 2},
+		{5, "  │ ? Clipboard 1200x800", "│ 📋 Clipboard 1200x800", 1},
+		{6, "  ✦ Pro │ ? repo", "✦ Pro │ 📁 repo", 2},
+	}
+	for _, tc := range cases {
+		tr.Process([]byte(fmt.Sprintf("\x1b[%d;1H\x1b[2K%s", tc.row, tc.screen)))
+		if !tr.RowMatchesPlainLine(tc.row, tc.plain) {
+			t.Fatalf("row %d RowMatchesPlainLine failed: screen=%q plain=%q", tc.row, tc.screen, tc.plain)
+		}
+		if off := tr.RowColOffset(tc.row, tc.plain); off != tc.wantOff {
+			t.Fatalf("row %d RowColOffset=%d want %d (screen=%q plain=%q)", tc.row, off, tc.wantOff, tc.screen, tc.plain)
+		}
+	}
+	hmEmoji := &core.PtyHitmap{
+		SessionID: "conv-emoji", LineCount: 1,
+		PlainLines: []string{"[🖼 #1 clip.png 1440×900 ×]"},
+		Rects:      []core.Rect{{X: 7, Y: 0, W: 8, H: 1, ID: "media.clip", ActionURI: "agy-hud://media/viewer/1"}},
+	}
+	// On row 3 ("  [? #1 clip.png ...]"), "clip.png" starts at 0-based col 8 (1-based col 9); offset=1 -> relX=7 -> hits media.clip!
+	if inHud, hit := HitTestWithScreen(hmEmoji, 0, 24, tr, 9, 3); !inHud || hit == nil || hit.ID != "media.clip" {
+		t.Fatalf("emoji row HitTestWithScreen=(%v, %+v)", inHud, hit)
+	}
+
+	// 4. Supervisor hover: no \x1b[2K on col 0, deferred repaint after quiet guard & PTY output, RightURI-only, multi-row rects
+	tmp := t.TempDir(); t.Setenv("PLUGIN_DATA", tmp); t.Setenv("ANTIGRAVITY_APP_DATA_DIR", tmp); t.Setenv("TERM", "xterm-256color"); t.Setenv("NO_COLOR", "")
+	hm := core.PtyHitmap{
+		SessionID: "conv-hov", WrapID: "w-hov", LineCount: 2,
+		PlainLines:  []string{"✦ Gemini │ [◈ Std ▾] │ [RightOnly]", "│ BoxRow2   [MultiRow] │ tail"},
+		StyledLines: []string{"\x1b[38;2;56;189;248m✦ Gemini\x1b[0m │ [◈ Std ▾] │ [RightOnly]", "│ BoxRow2   [MultiRow] │ tail"},
+		Rects: []core.Rect{
+			{X: 11, Y: 0, W: 9, H: 1, ID: "pill.preset", ActionURI: "agy-hud://preset/next"},
+			{X: 23, Y: 0, W: 11, H: 1, ID: "pill.right", RightURI: "agy-hud://copy?text=ok"},
+			{X: 12, Y: 0, W: 10, H: 2, ID: "pill.multi", ActionURI: "agy-hud://drawer/toggle/context"},
+		},
+	}
+	_ = core.WriteJSONCompactAtomic(core.PtyHitmapPath("w-hov"), hm)
+	var outMu sync.Mutex; var outBuf bytes.Buffer
+	outW := &syncBufWriter{mu: &outMu, buf: &outBuf}
+	tr2 := NewOutputTracker(24); tr2.SetTermSize(24, 120)
+	s := &supervisor{
+		opts: Options{HoverQuietGuard: 30 * time.Millisecond, ScrollSuspendTTL: 80 * time.Millisecond},
+		wrapID: "w-hov", realStdout: outW, tracker: tr2, rows: 24, cols: 120,
+		overlayBuf: make([]byte, 0, 512), ptyOutNotify: make(chan struct{}, 1),
+	}
+	defer func() {
+		s.outMu.Lock()
+		s.stopHoverTimerLocked(); s.stopScrollTimerLocked(); s.stopFrameTimerLocked()
+		s.stdoutClosed = true
+		s.outMu.Unlock()
+	}()
+	waitOut := func(sub string) {
+		t.Helper()
+		for dl := time.Now().Add(2 * time.Second); time.Now().Before(dl); time.Sleep(5 * time.Millisecond) {
+			outMu.Lock(); ok := strings.Contains(outBuf.String(), sub); outMu.Unlock()
+			if ok { return }
+		}
+		outMu.Lock(); got := outBuf.String(); outMu.Unlock()
+		t.Fatalf("timeout waiting for %q in %q", sub, got)
+	}
+
+	// Render HUD at rows 10..11 via handlePTYOutput (sets lastChildOutputAt = now -> quiet guard active!)
+	s.handlePTYOutput([]byte("\x1b[10;1H" + hm.StyledLines[0] + "\r\n" + hm.StyledLines[1]))
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+
+	// Feed Windows lowercase 'm' SGR hover motion over [◈ Std ▾] (col 14, row 10) while quiet guard is active
+	router := NewInputRouter()
+	acts := router.Feed([]byte("\x1b[<35;14;10m"))
+	if len(acts) != 1 || acts[0].Kind != ActionMouse { t.Fatalf("router win hover=%+v", acts) }
+	s.handleMouseEvent(acts[0].Mouse, router, func() {})
+
+	// Immediately after quiet-guarded motion, nothing painted yet; hoverTimer repaints after quiet guard settles!
+	outMu.Lock(); imm := outBuf.String(); outMu.Unlock()
+	if strings.Contains(imm, "\x1b[4m[◈ Std ▾]\x1b[24m") {
+		t.Fatalf("should have deferred during quiet guard, got immediate: %q", imm)
+	}
+	waitOut("\x1b[4m[◈ Std ▾]\x1b[24m")
+	outMu.Lock(); painted := outBuf.String(); outMu.Unlock()
+	if strings.Contains(painted, "\x1b[2K") {
+		t.Fatalf("paintHoverLocked(c==0) must NOT emit \\x1b[2K: %q", painted)
+	}
+	if !strings.Contains(painted, "\x1b[10;1H") || !strings.Contains(painted, "\x1b[0m") {
+		t.Fatalf("paintHoverLocked(c==0) expected CUP(10,1) + SGR reset: %q", painted)
+	}
+
+	// Periodic child output clears hoveredID -> hoverTimer automatically repaints underline while mouse stays put!
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+	s.handlePTYOutput([]byte("\x1b[10;1H" + hm.StyledLines[0] + "\r\n" + hm.StyledLines[1]))
+	waitOut("\x1b[4m[◈ Std ▾]\x1b[24m")
+
+	// RightURI-only rect (col 26, row 10) must be underlined on hover
+	time.Sleep(40 * time.Millisecond)
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+	acts = router.Feed([]byte("\x1b[<35;26;10m"))
+	s.handleMouseEvent(acts[0].Mouse, router, func() {})
+	waitOut("\x1b[4m[RightOnly]\x1b[24m")
+
+	// Multi-row rect (pill.multi at X=12, Y=0, W=10, H=2): hover row 11 col 15 underlines BOTH row 10 and row 11, then moving off restores BOTH!
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+	acts = router.Feed([]byte("\x1b[<35;15;11m"))
+	s.handleMouseEvent(acts[0].Mouse, router, func() {})
+	waitOut("\x1b[10;1H")
+	waitOut("\x1b[11;1H")
+	outMu.Lock(); multiOut := outBuf.String(); outMu.Unlock()
+	if strings.Count(multiOut, "\x1b[4m") < 2 {
+		t.Fatalf("expected multi-row hover underline on both rows, got %q", multiOut)
+	}
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+	acts = router.Feed([]byte("\x1b[<35;1;1m"))
+	s.handleMouseEvent(acts[0].Mouse, router, func() {})
+	waitOut("\x1b[10;1H")
+	waitOut("\x1b[11;1H")
+	outMu.Lock(); restoreOut := outBuf.String(); outMu.Unlock()
+	if strings.Contains(restoreOut, "\x1b[4m") {
+		t.Fatalf("expected clean multi-row restore without underline, got %q", restoreOut)
+	}
+
+	// 5. Short non-BMP emoji line matching (< 8 runes) under ConPTY mangling
+	tr.Process([]byte("\x1b[7;1H\x1b[2K  ? #66"))
+	if !tr.RowMatchesPlainLine(7, "🛡 #66") {
+		t.Fatalf("expected short non-BMP emoji line to match under ConPTY mangling")
+	}
+
+	// 6. Continuous high-frequency spinner output (every 15ms) must NOT starve hover underline repainting
+	stopSpin := make(chan struct{})
+	spinDone := make(chan struct{})
+	go func() {
+		defer close(spinDone)
+		tk := time.NewTicker(15 * time.Millisecond); defer tk.Stop()
+		for {
+			select {
+			case <-stopSpin: return
+			case <-tk.C: s.handlePTYOutput([]byte("\x1b[1;1H◐"))
+			}
+		}
+	}()
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+	acts = router.Feed([]byte("\x1b[<35;14;10m"))
+	s.handleMouseEvent(acts[0].Mouse, router, func() {})
+	waitOut("\x1b[4m[◈ Std ▾]\x1b[24m")
+	close(stopSpin); <-spinDone
+}
+
 type syncBufWriter struct { mu *sync.Mutex; buf *bytes.Buffer }
 func (w *syncBufWriter) Write(p []byte) (int, error) { w.mu.Lock(); defer w.mu.Unlock(); return w.buf.Write(p) }
+
+type fakePTYSession struct { mu sync.Mutex; written bytes.Buffer; refreshes atomic.Int32 }
+func (f *fakePTYSession) Start(context.Context, string, []string, []string) error { return nil }
+func (f *fakePTYSession) Read([]byte) (int, error)                                { return 0, io.EOF }
+func (f *fakePTYSession) Write(p []byte) (int, error)                             { f.mu.Lock(); defer f.mu.Unlock(); return f.written.Write(p) }
+func (f *fakePTYSession) Close() error                                            { return nil }
+func (f *fakePTYSession) Resize(uint16, uint16, uint16, uint16) error             { return nil }
+func (f *fakePTYSession) Wait() error                                             { return nil }
+func (f *fakePTYSession) PID() int                                                { return 4242 }
+func (f *fakePTYSession) SignalRefresh()                                          { f.refreshes.Add(1) }
+
+func TestModalAltScreenXTWINOPSAndHitmapCache(t *testing.T) {
+	tmp := t.TempDir(); t.Setenv("HOME", tmp); t.Setenv("AGY_GEMINI_CONFIG_DIR", filepath.Join(tmp, "cfg")); t.Setenv("AGY_HUD_DATA_DIR", tmp); t.Setenv("PLUGIN_DATA", tmp); t.Setenv("ANTIGRAVITY_APP_DATA_DIR", tmp); t.Setenv("TERM", "xterm-256color"); t.Setenv("NO_COLOR", "")
+
+	// 1. OutputTracker strips ConPTY XTWINOPS CSI 8;<h>;<w>t without harming surrounding text/CSI
+	tr := NewOutputTracker(36); tr.SetTermSize(36, 187)
+	out := tr.Process([]byte("pre\x1b[8;37;187t\x1b[2;1Hpost"))
+	if bytes.Contains(out, []byte("\x1b[8;37;187t")) || string(out) != "pre\x1b[2;1Hpost" {
+		t.Fatalf("XTWINOPS CSI 8;h;wt not stripped cleanly: %q", out)
+	}
+
+	// 2. OutputTracker clears MouseSuspended() and emits SeqEnableClickMouse when entering ?1049h
+	tr.SetMouseSuspended(true)
+	if !tr.MouseSuspended() { t.Fatal("expected suspended") }
+	enterOut := tr.Process([]byte("\x1b[?1049h\x1b[?1000h\x1b[?1006h"))
+	if tr.MouseSuspended() || !tr.AltScreen() || !tr.AgyMouseActive() {
+		t.Fatalf("entering ?1049h must clear suspend: susp=%v alt=%v mouse=%v", tr.MouseSuspended(), tr.AltScreen(), tr.AgyMouseActive())
+	}
+	if !bytes.Contains(enterOut, []byte(SeqEnableClickMouse)) {
+		t.Fatalf("expected SeqEnableClickMouse after entering ?1049h while suspended, got %q", enterOut)
+	}
+
+	// 3. Supervisor modal open/close preserves host ?1049h, suppresses ?1049l, re-asserts mouse, and keeps HUD hover/click working
+	hm := core.PtyHitmap{
+		SessionID: "conv-alt", WrapID: "w-alt-modal", LineCount: 1,
+		PlainLines:  []string{"✦ Gemini │ [◈ Std ▾] │ [≡]"},
+		StyledLines: []string{"\x1b[38;2;56;189;248m✦ Gemini\x1b[0m │ [◈ Std ▾] │ [≡]"},
+		Rects: []core.Rect{
+			{X: 11, Y: 0, W: 9, H: 1, ID: "pill.preset", ActionURI: "agy-hud://preset/next?s=conv-alt"},
+			{X: 23, Y: 0, W: 3, H: 1, ID: "ctrl.dashboard", ActionURI: "agy-hud://dashboard/open?s=conv-alt"},
+		},
+		UpdatedAt: time.Now().UTC(),
+	}
+	if err := core.WriteJSONCompactAtomic(core.PtyHitmapPath("w-alt-modal"), hm); err != nil { t.Fatal(err) }
+
+	var outMu sync.Mutex; var outBuf bytes.Buffer
+	outW := &syncBufWriter{mu: &outMu, buf: &outBuf}
+	fpty := &fakePTYSession{}
+	loopCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &supervisor{
+		opts: Options{
+			HoverQuietGuard: -1,
+			RunDashboardModalWithTab: func(ctx context.Context, _ string, _ int, _ io.Reader, out io.Writer) error {
+				scr := term.NewScreen(out)
+				scr.SetKeepAltScreen(term.KeepAltScreenFromContext(ctx))
+				if err := scr.Enter(true, true, true); err != nil { return err }
+				defer func() { _ = scr.Cleanup() }()
+				_, _ = io.WriteString(out, "MODAL_BODY")
+				return nil
+			},
+		},
+		wrapID: "w-alt-modal", realStdout: outW, pty: fpty, tracker: tr, loopCtx: loopCtx, startBin: resolveLiveBin("", "", ""),
+		rows: 36, cols: 187, overlayBuf: make([]byte, 0, 512), ptyOutNotify: make(chan struct{}, 1), reinjectCh: make(chan []byte, 8),
+	}
+	defer func() {
+		cancel(); s.modalWG.Wait(); s.nudgeWG.Wait()
+		s.outMu.Lock(); s.stopHoverTimerLocked(); s.stopScrollTimerLocked(); s.stopToastTimerLocked(); s.stopFrameTimerLocked(); s.stdoutClosed = true; s.outMu.Unlock()
+	}()
+
+	// Render HUD at row 35 while in alt-screen
+	s.handlePTYOutput([]byte("\x1b[35;1H" + hm.StyledLines[0]))
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+
+	// Click [≡] (col 24, row 35) to open modal -> closes immediately -> wait for modal goroutine
+	router := NewInputRouter()
+	clickDash := router.Feed([]byte("\x1b[<0;24;35M"))
+	s.handleActions(clickDash, router, func() {})
+	s.modalWG.Wait()
+	outMu.Lock(); modalOut := outBuf.String(); outMu.Unlock()
+	if !strings.Contains(modalOut, "MODAL_BODY") { t.Fatalf("modal did not run: %q", modalOut) }
+	if strings.Contains(modalOut, term.SeqAltScreenLeave) {
+		t.Fatalf("closing modal while host is in alt-screen must NOT emit SeqAltScreenLeave: %q", modalOut)
+	}
+	if !strings.Contains(modalOut, term.SeqAltScreenEnter) || !strings.Contains(modalOut, SeqEnableClickMouse) {
+		t.Fatalf("post-modal output missing ?1049h or SeqEnableClickMouse: %q", modalOut)
+	}
+
+	// Verify subsequent HUD hover underline still works after modal close
+	s.handlePTYOutput([]byte("\x1b[35;1H" + hm.StyledLines[0]))
+	s.flushPendingFrame()
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+	s.handleActions(router.Feed([]byte("\x1b[<35;14;35m")), router, func() {})
+	outMu.Lock(); hovOut := outBuf.String(); outMu.Unlock()
+	if !strings.Contains(hovOut, "\x1b[4m[◈ Std ▾]\x1b[24m") {
+		t.Fatalf("hover underline failed after modal close: %q", hovOut)
+	}
+
+	// 4. Focus-In (\x1b[I) re-asserts mouse tracking on realStdout and forwards \x1b[I to PTY
+	outMu.Lock(); outBuf.Reset(); outMu.Unlock()
+	s.handleActions(router.Feed([]byte("\x1b[I")), router, func() {})
+	outMu.Lock(); focusOut := outBuf.String(); outMu.Unlock()
+	if !strings.Contains(focusOut, SeqEnableClickMouse) {
+		t.Fatalf("Focus-In must re-assert SeqEnableClickMouse, got %q", focusOut)
+	}
+	if runtime.GOOS == "windows" && !strings.Contains(focusOut, SeqDisableWin32Input) {
+		t.Fatalf("Windows Focus-In must re-assert SeqDisableWin32Input, got %q", focusOut)
+	}
+	fpty.mu.Lock(); ptyRx := fpty.written.String(); fpty.mu.Unlock()
+	if !strings.Contains(ptyRx, "\x1b[I") { t.Fatalf("Focus-In was not forwarded to PTY: %q", ptyRx) }
+
+	// 5. loadHitmap() caches pointer by (mtime, size) and refreshes on file update or removal
+	hm1 := s.loadHitmap()
+	hm2 := s.loadHitmap()
+	if hm1 == nil || hm1 != hm2 { t.Fatalf("expected cached hitmap pointer reuse, got %p vs %p", hm1, hm2) }
+	hmUpdated := hm
+	hmUpdated.SessionID = "conv-alt-v2"
+	hmUpdated.PlainLines = []string{"✦ Gemini │ [◈ Full ▾] │ [≡]"}
+	hmUpdated.UpdatedAt = time.Now().UTC().Add(time.Second)
+	if err := core.WriteJSONCompactAtomic(core.PtyHitmapPath("w-alt-modal"), hmUpdated); err != nil { t.Fatal(err) }
+	hm3 := s.loadHitmap()
+	if hm3 == nil || hm3 == hm1 || hm3.SessionID != "conv-alt-v2" {
+		t.Fatalf("expected updated hitmap after write, got %+v", hm3)
+	}
+	_ = os.Remove(core.PtyHitmapPath("w-alt-modal"))
+	if hm4 := s.loadHitmap(); hm4 != nil { t.Fatalf("expected nil hitmap after removal, got %+v", hm4) }
+}
 
 func buildBenchPTYChunk() []byte {
 	var b bytes.Buffer; b.WriteString("\x1b[H\x1b[2J")

@@ -1,7 +1,7 @@
 package updater
 
 import (
-	"archive/tar"; "archive/zip"; "bytes"; "compress/gzip"; "context"; "crypto/sha256"; "encoding/hex"; "errors"; "fmt"; "os"; "os/exec"; "path/filepath"; "runtime"; "strings"; "testing"; "time"
+	"archive/tar"; "archive/zip"; "bytes"; "compress/gzip"; "context"; "crypto/sha256"; "encoding/hex"; "errors"; "fmt"; "net/url"; "os"; "os/exec"; "path/filepath"; "runtime"; "strings"; "testing"; "time"
 	"github.com/redpeak5421/antigravity-hud/internal/core"
 )
 
@@ -39,10 +39,17 @@ func TestUpdaterCoreSecurityAndEndToEnd(t *testing.T) {
 	for _, kv := range [][2]string{{"HOME", r}, {"AGY_GEMINI_CONFIG_DIR", cfg}, {"AGY_HUD_DATA_DIR", data}, {"PLUGIN_DATA", data}, {"AGY_HUD_REPO", ""}, {"AGY_HUD_GITHUB_API_URL", ""}, {"AGY_HUD_RELEASE_BASE_URL", ""}, {"AGY_HUD_MAIN_TARBALL_URL", ""}, {"GITHUB_TOKEN", "tok123"}, {"GH_TOKEN", ""}} { t.Setenv(kv[0], kv[1]) }
 	origV := core.Version; core.Version = "0.1.0"; t.Cleanup(func() { core.Version = origV })
 	staleDup := filepath.Join(data, "bin", fmt.Sprintf("%s-v0.1.0-%s-%s", core.PluginName, runtime.GOOS, runtime.GOARCH))
+	if runtime.GOOS == "windows" { staleDup += ".exe" }
 	_ = os.WriteFile(staleDup, []byte("old"), 0o755); _ = os.WriteFile(filepath.Join(plug, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.1.0"}`), 0o644); _ = os.WriteFile(filepath.Join(plug, "bin", binName(runtime.GOOS)), []byte("#!/bin/sh\necho 0.1.0\n"), 0o755)
-	binArc := arcName("0.2.0", runtime.GOOS, runtime.GOARCH); binTar := mkTar(map[string]te{"antigravity-hud": {d: []byte("#!/bin/sh\necho 0.2.0\n"), m: 0o755}})
+	binArc := arcName("0.2.0", runtime.GOOS, runtime.GOARCH)
+	var binPayload []byte
+	if runtime.GOOS == "windows" {
+		binPayload = mkZip(map[string]ze{"antigravity-hud.exe": {d: []byte("MZ-NEW"), m: 0o755}})
+	} else {
+		binPayload = mkTar(map[string]te{"antigravity-hud": {d: []byte("#!/bin/sh\necho 0.2.0\n"), m: 0o755}})
+	}
 	plugZip := mkZip(map[string]ze{"plugin.json": {d: []byte(`{"name":"antigravity-hud","version":"0.2.0"}`)}, "hooks.json": {d: []byte(`{"antigravity-hud":{}}`)}})
-	csGood := fmt.Sprintf("%s  %s\n%s  %s\n", sha(binTar), binArc, sha(plugZip), PluginArchiveName); var apiAuth, cdnAuth, mode string
+	csGood := fmt.Sprintf("%s  %s\n%s  %s\n", sha(binPayload), binArc, sha(plugZip), PluginArchiveName); var apiAuth, cdnAuth, mode string
 	ft := func(_ context.Context, req FetchRequest) (*FetchResponse, error) {
 		if strings.Contains(req.URL, "api.github.com") { apiAuth = req.Headers["Authorization"] }
 		switch req.URL {
@@ -52,9 +59,9 @@ func TestUpdaterCoreSecurityAndEndToEnd(t *testing.T) {
 		case "https://github.com/redpeak5421/antigravity-hud/releases/latest": return &FetchResponse{StatusCode: 302, Location: "https://github.com/redpeak5421/antigravity-hud/releases/tag/v0.2.0"}, nil
 		case "https://raw.githubusercontent.com/redpeak5421/antigravity-hud/main/plugin.json": return &FetchResponse{StatusCode: 200, Body: []byte(`{"name":"antigravity-hud","version":"0.2.0"}`)}, nil
 		case "https://github.com/redpeak5421/antigravity-hud/releases/download/v0.2.0/checksums.txt":
-			c := csGood; if mode == "tamper" { c = strings.Replace(c, sha(binTar), strings.Repeat("0", 64), 1) }; return &FetchResponse{StatusCode: 200, Body: []byte(c)}, nil
+			c := csGood; if mode == "tamper" { c = strings.Replace(c, sha(binPayload), strings.Repeat("0", 64), 1) }; return &FetchResponse{StatusCode: 200, Body: []byte(c)}, nil
 		case "https://github.com/redpeak5421/antigravity-hud/releases/download/v0.2.0/" + binArc: return &FetchResponse{StatusCode: 302, Location: "https://cdn.example.invalid/" + binArc}, nil
-		case "https://cdn.example.invalid/" + binArc: cdnAuth = req.Headers["Authorization"]; return &FetchResponse{StatusCode: 200, Body: binTar}, nil
+		case "https://cdn.example.invalid/" + binArc: cdnAuth = req.Headers["Authorization"]; return &FetchResponse{StatusCode: 200, Body: binPayload}, nil
 		case "https://github.com/redpeak5421/antigravity-hud/releases/download/v0.2.0/" + PluginArchiveName: return &FetchResponse{StatusCode: 200, Body: plugZip}, nil
 		default: return &FetchResponse{StatusCode: 404}, nil
 		}
@@ -70,21 +77,39 @@ func TestUpdaterCoreSecurityAndEndToEnd(t *testing.T) {
 
 	apiDir, relDir := filepath.Join(r, "api"), filepath.Join(r, "rel"); _ = os.MkdirAll(filepath.Join(apiDir, "repos/redpeak5421/antigravity-hud/releases"), 0o755); _ = os.MkdirAll(relDir, 0o755)
 	_ = os.WriteFile(filepath.Join(apiDir, "repos/redpeak5421/antigravity-hud/releases/latest"), []byte(`{"tag_name":"v0.2.0"}`), 0o644)
-	_ = os.WriteFile(filepath.Join(relDir, binArc), binTar, 0o644); _ = os.WriteFile(filepath.Join(relDir, PluginArchiveName), plugZip, 0o644); _ = os.WriteFile(filepath.Join(relDir, ChecksumsFilename), []byte(csGood), 0o644)
-	t.Setenv("AGY_HUD_GITHUB_API_URL", "file://"+filepath.ToSlash(apiDir)); t.Setenv("AGY_HUD_RELEASE_BASE_URL", "file://"+filepath.ToSlash(relDir))
+	_ = os.WriteFile(filepath.Join(relDir, binArc), binPayload, 0o644); _ = os.WriteFile(filepath.Join(relDir, PluginArchiveName), plugZip, 0o644); _ = os.WriteFile(filepath.Join(relDir, ChecksumsFilename), []byte(csGood), 0o644)
+	fileURL := func(p string) string {
+		path := filepath.ToSlash(p)
+		if runtime.GOOS == "windows" { path = "/" + path }
+		return (&url.URL{Scheme: "file", Path: path}).String()
+	}
+	t.Setenv("AGY_HUD_GITHUB_API_URL", fileURL(apiDir)); t.Setenv("AGY_HUD_RELEASE_BASE_URL", fileURL(relDir))
 	if res, e := Run(context.Background(), Options{}); e != nil || !res.Updated { t.Fatalf("file:// E2E: %+v %v", res, e) }
-	fakeAgy := filepath.Join(r, "agy"); _ = os.WriteFile(fakeAgy, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	fakeAgy := filepath.Join(r, "agy")
+	if runtime.GOOS == "windows" {
+		fakeAgy += ".exe"
+		src := filepath.Join(r, "agy.go")
+		if e := os.WriteFile(src, []byte("package main\nimport \"os\"\nfunc main(){if len(os.Args)!=4 || os.Args[1]!=\"plugin\" || os.Args[2]!=\"install\" {os.Exit(1)}}"), 0o644); e != nil { t.Fatal(e) }
+		if out, e := exec.Command("go", "build", "-o", fakeAgy, src).CombinedOutput(); e != nil { t.Fatalf("build fake agy: %v %s", e, out) }
+	} else if e := os.WriteFile(fakeAgy, []byte("#!/bin/sh\nexit 0\n"), 0o755); e != nil { t.Fatal(e) }
 	if res, e := Run(context.Background(), Options{Main: true, AgyPath: fakeAgy}); e != nil || res.Method != "agy-plugin" { t.Fatalf("agy-plugin: %+v %v", res, e) }
 	mainTar := filepath.Join(r, "main.tar.gz"); _ = os.WriteFile(mainTar, mkTar(map[string]te{
 		"repo-main/go.mod": {d: []byte("module example.com/m\n\ngo 1.21\n")}, "repo-main/plugin.json": {d: []byte(`{"name":"antigravity-hud","version":"0.3.0"}`)},
 		"repo-main/hooks.json": {d: []byte(`{"antigravity-hud":{}}`)}, "repo-main/cmd/antigravity-hud/m.go": {d: []byte("package main\nimport \"fmt\"\nfunc main(){fmt.Println(\"0.3.0\")}\n")}, "repo-main/docs/BLOAT.md": {d: []byte("no")},
 	}), 0o644)
-	t.Setenv("AGY_HUD_MAIN_TARBALL_URL", "file://"+filepath.ToSlash(mainTar))
+	t.Setenv("AGY_HUD_MAIN_TARBALL_URL", fileURL(mainTar))
 	if mr, e := Run(context.Background(), Options{Main: true}); e != nil || mr.Method != "main-tarball" || mr.TargetVersion != "0.3.0" || isReg(filepath.Join(plug, "docs", "BLOAT.md")) { t.Fatalf("main: %+v %v", mr, e) }
-	if out, e := exec.Command(filepath.Join(plug, "bin", binName(runtime.GOOS)), "--version").CombinedOutput(); e != nil || !strings.Contains(string(out), "0.3.0") { t.Fatalf("main bin: %v %s", e, out) }
-	_ = os.RemoveAll(plug); gc := filepath.Join(r, "gc"); _ = os.MkdirAll(filepath.Join(gc, ".git"), 0o755); gExe := filepath.Join(gc, "antigravity-hud"); _ = os.WriteFile(gExe, []byte("x"), 0o755); gReal, _ := filepath.EvalSymlinks(gExe)
+	liveDir := plug
+	if runtime.GOOS == "windows" { liveDir = data }
+	if out, e := exec.Command(filepath.Join(liveDir, "bin", binName(runtime.GOOS)), "--version").CombinedOutput(); e != nil || !strings.Contains(string(out), "0.3.0") { t.Fatalf("main bin: %v %s", e, out) }
+	_ = os.RemoveAll(plug); gc := filepath.Join(r, "gc"); _ = os.MkdirAll(filepath.Join(gc, ".git"), 0o755); gExe := filepath.Join(gc, binName(runtime.GOOS)); if e := os.WriteFile(gExe, []byte("x"), 0o755); e != nil { t.Fatal(e) }
+	sameFile := func(a, b string) bool {
+		ai, ae := os.Stat(a)
+		bi, be := os.Stat(b)
+		return ae == nil && be == nil && os.SameFile(ai, bi)
+	}
 	if _, e := Run(context.Background(), Options{ExecutablePath: gExe, Fetcher: ft}); e == nil || !strings.Contains(e.Error(), "git checkout") { t.Fatalf("git guard: %v", e) }
-	if sr, e := Run(context.Background(), Options{ExecutablePath: gExe, Force: true, Fetcher: ft}); e != nil || sr.StandaloneBinaryPath != gReal || sr.CachedBinaryPath == "" { t.Fatalf("standalone force: %+v %v", sr, e) }
+	if sr, e := Run(context.Background(), Options{ExecutablePath: gExe, Force: true, Fetcher: ft}); e != nil || !sameFile(sr.StandaloneBinaryPath, gExe) || sr.CachedBinaryPath == "" { t.Fatalf("standalone force: %+v %v", sr, e) }
 
 	stDir := core.SessionStateDir(); _ = os.MkdirAll(stDir, 0o700); _ = core.WriteJSONAtomic(core.SessionStatePath("s1"), core.SessionUIState{ConversationID: "s1", HostPID: 424242, DockPID: 434343})
 	_ = os.WriteFile(filepath.Join(stDir, "dock-434343.pid"), []byte("434343\n"), 0o600); _ = os.WriteFile(filepath.Join(stDir, "dock-0.pid"), []byte("0\n"), 0o600); _ = core.WriteJSONCompactAtomic(core.SnapshotCachePath("s1"), core.HudSnapshot{ConversationID: "s1"})

@@ -72,6 +72,8 @@
 - **iTerm2 Inline Images (OSC 1337):** iTerm2, WezTerm, Rio, Tabby
 - **24-bit TrueColor полублоки (`▀`) и универсальный режим:** Windows Terminal, Alacritty, Warp, Foot, Hyper, macOS Terminal.app, VS Code, Cursor, Zed, JetBrains (`JediTerm`), VTE/GNOME Terminal, Contour, ConEmu/Cmder, `tmux`, GNU `screen` и Zellij
 
+**Windows** — В CMD и оболочках без хука `agy` запустите `antigravity-hud wrap` для работы мышью. `AGY_HUD_ALTSCREEN=0` отключает автопереход на альтернативный экран. Для Mintty нужен `stty.exe` в PATH.
+
 ## Установка
 
 Установка одной командой напрямую с GitHub в **Windows (PowerShell / CMD / Git Bash), macOS, Linux и WSL2** — без предварительных зависимостей и ручного запуска установщика:

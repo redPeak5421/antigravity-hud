@@ -14,7 +14,10 @@ func WatchResize(ctx context.Context) <-chan struct{} {
 			return ws.Cols, ws.Rows, true
 		}
 		lastC, lastR, have := probe()
-		tk := time.NewTicker(120 * time.Millisecond)
+		interval := 120 * time.Millisecond
+		// Mintty's size probe launches stty instead of using a console API.
+		if isMSYSHandle(syscall.Handle(os.Stdout.Fd())) { interval = time.Second }
+		tk := time.NewTicker(interval)
 		defer tk.Stop()
 		for {
 			select {

@@ -6,7 +6,45 @@ import (
 	"github.com/redpeak5421/antigravity-hud/internal/updater"
 )
 
+// A temporary HOME alone does not redirect the Windows Known Folder API.
+func isolateInstallerProfiles(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"OneDrive", "OneDriveConsumer", "OneDriveCommercial", "ZDOTDIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "AGY_HUD_BIN_LINK_DIR"} {
+		t.Setenv(name, "")
+	}
+	original := winDocsDirsFn
+	winDocsDirsFn = func(home string) []string { return collectWindowsDocumentsDirs(home, "", false) }
+	t.Cleanup(func() { winDocsDirsFn = original })
+}
+
+func checkNativeShellHook(t *testing.T, home, bin string) {
+	t.Helper()
+	profile := filepath.Join(home, ".zshrc")
+	block := zshHookBlock
+	if runtime.GOOS == "windows" {
+		profile = filepath.Join(home, "Documents", "PowerShell", "Microsoft.PowerShell_profile.ps1")
+		block = psHookBlock
+	}
+	raw, err := os.ReadFile(profile)
+	if err != nil { t.Fatal(err) }
+	s := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	if !strings.Contains(s, block) || !strings.Contains(s, "uninstalled.marker") || strings.Contains(s, bin) || strings.Contains(s, installedBinaryPath()) {
+		t.Fatalf("invalid dynamic hook in %s: %s", profile, s)
+	}
+	if runtime.GOOS == "windows" {
+		if !strings.Contains(s, "& $hudBin wrap @args") || !strings.Contains(s, "& $orig.Source @args") {
+			t.Fatalf("missing wrapper or fallback: %s", s)
+		}
+		return
+	}
+	if !strings.Contains(s, "_hud_bin") || !strings.Contains(s, "_AGY_HUD_ORIG_FN") { t.Fatalf("zshrc not dynamic: %s", s) }
+	if zb, err := exec.LookPath("zsh"); err == nil {
+		if out, e := exec.Command(zb, "-n", profile).CombinedOutput(); e != nil { t.Fatalf("zsh -n: %v %s", e, out) }
+	}
+}
+
 func TestInstallerDoctorAndLinks(t *testing.T) {
+	isolateInstallerProfiles(t)
 	home := t.TempDir(); agyDir := filepath.Join(home, ".gemini", "antigravity-cli"); cfgDir := filepath.Join(home, ".gemini", "config"); dataDir := filepath.Join(cfgDir, "plugin_data", core.PluginName)
 	for _, kv := range [][2]string{{"HOME", home}, {"ANTIGRAVITY_APP_DATA_DIR", agyDir}, {"AGY_GEMINI_CONFIG_DIR", cfgDir}, {"AGY_HUD_DATA_DIR", dataDir}, {"PLUGIN_DATA", dataDir}, {"PLUGIN_ROOT", ""}, {"AGY_HUD_CONFIG", ""}, {"AGY_HUD_SKIP_SHELL_RC", ""}, {"AGY_HUD_SKIP_OS_REGISTER", "1"}, {"NO_COLOR", ""}, {"TERM", "xterm-256color"}, {"COLORTERM", "truecolor"}, {"TERM_PROGRAM", "WezTerm"}, {"TMUX", ""}} { t.Setenv(kv[0], kv[1]) }; _ = os.Unsetenv("NO_COLOR")
 	bin := filepath.Join(home, "my's bin", "antigravity-hud"); _ = os.MkdirAll(filepath.Dir(bin), 0o755); _ = os.WriteFile(bin, []byte("#!/bin/sh\necho ok\n"), 0o755)
@@ -23,7 +61,7 @@ func TestInstallerDoctorAndLinks(t *testing.T) {
 	if _, err := os.Stat(core.ClipboardCachePath()); err == nil { t.Error("clipboard cache not removed") }
 	var ui core.SessionUIState; _ = core.ReadJSONSafe(filepath.Join(core.SessionStateDir(), "s1.json"), &ui); if ui.ActivePreset == core.PresetZen { t.Error("zen state not reset") }
 	var sn core.HudSnapshot; _ = core.ReadJSONSafe(core.SnapshotCachePath("s1"), &sn); if sn.UI.ActivePreset == core.PresetZen || sn.Config.Preset == core.PresetZen { t.Error("zen snapshot not reset") }
-	if zraw, _ := os.ReadFile(filepath.Join(home, ".zshrc")); !strings.Contains(string(zraw), shellHookStartMarker) || !strings.Contains(string(zraw), "uninstalled.marker") || strings.Contains(string(zraw), bin) { t.Fatalf("dynamic zshrc hook invalid: %s", zraw) }
+	checkNativeShellHook(t, home, bin)
 	if rep2, e2 := Install(InstallOptions{BinPath: bin}); e2 != nil || !rep2.AlreadyInstalled || rep2.ShellHookUpdated { t.Fatalf("idempotent install: %+v %v", rep2, e2) }
 	noHook := false; if rep3, e3 := Install(InstallOptions{BinPath: bin, ShellHook: &noHook}); e3 != nil || !rep3.ShellHookRemoved { t.Fatalf("remove hook: %+v %v", rep3, e3) }
 
@@ -31,7 +69,15 @@ func TestInstallerDoctorAndLinks(t *testing.T) {
 	_ = updater.WriteUpdateCheckCache("", updater.UpdateCheckCache{CheckedAt: time.Now().UTC(), Repo: updater.DefaultRepo, LatestVersion: "9.9.9", ReleaseURL: "https://example.invalid/v9.9.9"})
 	doc, err := Doctor(); if err != nil || !doc.Healthy || !doc.StatusLineWired || !doc.PluginInstalled || doc.PluginBinaryMode != "native" || !doc.UpdateAvailable || doc.ColorTier != "TrueColor" || !doc.OSC8Supported { t.Fatalf("doctor: %+v %v", doc, err) }
 	if f := FormatDoctorReport(doc); !strings.Contains(f, "Updates (cached)") || !strings.Contains(f, "9.9.9") { t.Fatalf("format doctor: %s", f) }
-	if extractBinaryFromRenderCmd(formatRenderCommand(bin)) != bin { t.Fatalf("extract quoted cmd: %s", extractBinaryFromRenderCmd(formatRenderCommand(bin))) }
+	if got := extractBinaryFromRenderCmd(formatRenderCommandForOS(bin, runtime.GOOS, nil)); got != bin {
+		t.Fatalf("extract quoted cmd: got %q, want %q", got, bin)
+	}
+	// With short paths enabled the installed command may use an 8.3 alias.
+	target, err := os.Stat(extractBinaryFromRenderCmd(rep.Command))
+	original, statErr := os.Stat(bin)
+	if err != nil || statErr != nil || !os.SameFile(target, original) {
+		t.Fatalf("installed command %q does not resolve to %q: %v %v", rep.Command, bin, err, statErr)
+	}
 	if out, err := exec.Command("sh", "-n", rep.LinksReport.TmuxToggleScriptPath).CombinedOutput(); err != nil { t.Fatalf("tmux sh -n: %v %s", err, out) }
 	if lr, err := SetupOSLinksWithOptions(LinksSetupOptions{BinPath: `/opt/my "app"$100%/hud`, TargetOS: "all"}); err != nil || !strings.Contains(escapeDesktopExecPath(`/opt/a "b"$1%`), `%%`) || lr.LinuxDesktopPath == "" { t.Fatalf("links all: %+v %v", lr, err) }
 	if runtime.GOOS == "darwin" { if cb, err := exec.LookPath("clang"); err == nil && rep.LinksReport.MacOSHandlerSrcPath != "" { if out, err := exec.Command(cb, "-O2", "-framework", "Cocoa", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", rep.LinksReport.MacOSHandlerSrcPath, "-o", filepath.Join(t.TempDir(), "h")).CombinedOutput(); err != nil { t.Fatalf("clang objc: %v %s", err, out) } } }
@@ -44,6 +90,7 @@ func TestInstallerDoctorAndLinks(t *testing.T) {
 }
 
 func TestZeroTouchAutoInstallSymlinkMarkerAndDynamicShell(t *testing.T) {
+	isolateInstallerProfiles(t)
 	home := t.TempDir(); agyDir, cfgDir := filepath.Join(home, ".gemini", "antigravity-cli"), filepath.Join(home, ".gemini", "config"); dataDir, plugDir, linkDir := filepath.Join(cfgDir, "plugin_data", core.PluginName), filepath.Join(cfgDir, "plugins", core.PluginName), filepath.Join(home, "custom-bin")
 	for _, d := range []string{filepath.Join(plugDir, "bin"), linkDir} { _ = os.MkdirAll(d, 0o755) }
 	for _, kv := range [][2]string{{"HOME", home}, {"ANTIGRAVITY_APP_DATA_DIR", agyDir}, {"AGY_GEMINI_CONFIG_DIR", cfgDir}, {"AGY_HUD_DATA_DIR", dataDir}, {"PLUGIN_DATA", dataDir}, {"PLUGIN_ROOT", ""}, {"AGY_HUD_AUTO_INSTALL", ""}, {"AGY_HUD_BIN_LINK_DIR", linkDir}, {"AGY_HUD_SKIP_SHELL_RC", ""}, {"AGY_HUD_SKIP_OS_REGISTER", "1"}} { t.Setenv(kv[0], kv[1]) }
@@ -77,12 +124,17 @@ func TestZeroTouchAutoInstallSymlinkMarkerAndDynamicShell(t *testing.T) {
 	_ = core.WriteBytesAtomic(AutoInstallStampPath(), []byte("v4\n"+core.Version+"\n"+plugBin+"\n1\n\n\n\n"), 0o600); autoInstallCache.Store(nil)
 	if chg, err := EnsureInstalled(); err != nil || !chg { t.Fatalf("v4->v5 upgrade: %v %v", chg, err) }
 	if rawC, _ := os.ReadFile(core.PrimaryUserConfigPath()); !strings.Contains(string(rawC), `"osc8Links": true`) { t.Fatalf("v4->v5 must preserve user osc8Links: %s", rawC) }
-	if rawSt, _ := os.ReadFile(core.SettingsJSONPath()); !strings.Contains(string(rawSt), formatRenderCommand(plugBin)) { t.Fatalf("v4->v5 must rewrite stale statusLine command: %s", rawSt) }
+	var settings struct{ StatusLine struct{ Command string } }
+	if err := core.ReadJSONSafe(core.SettingsJSONPath(), &settings); err != nil {
+		t.Fatal(err)
+	}
+	if want := formatRenderCommand(installedBinaryPath()); settings.StatusLine.Command != want {
+		t.Fatalf("v4->v5 must rewrite stale statusLine command: got %q, want %q", settings.StatusLine.Command, want)
+	}
 	autoInstallCache.Store(nil)
-	if raw, _ := os.ReadFile(core.SettingsJSONPath()); !strings.Contains(string(raw), plugBin) || !isRegularFile(core.PrimaryUserConfigPath()) { t.Fatalf("settings/config: %s", raw) }
+	if !isRegularFile(core.PrimaryUserConfigPath()) { t.Fatal("missing config") }
 	if runtime.GOOS != "windows" { if tgt, e := os.Readlink(nonHud); e != nil || tgt != plugBin { t.Fatalf("symlink: %q %v", tgt, e) } }
-	if zraw, _ := os.ReadFile(filepath.Join(home, ".zshrc")); !strings.Contains(string(zraw), "_hud_bin") || !strings.Contains(string(zraw), "uninstalled.marker") || !strings.Contains(string(zraw), "_AGY_HUD_ORIG_FN") || strings.Contains(string(zraw), plugBin) { t.Fatalf("zshrc not dynamic: %s", zraw) }
-	if zb, err := exec.LookPath("zsh"); err == nil { if out, e := exec.Command(zb, "-n", filepath.Join(home, ".zshrc")).CombinedOutput(); e != nil { t.Fatalf("zsh -n: %v %s", e, out) } }
+	checkNativeShellHook(t, home, plugBin)
 	if un, err := Uninstall(false); err != nil || !un.WasInstalled || (runtime.GOOS != "windows" && !un.BinLinkRemoved) || !isRegularFile(UninstalledMarkerPath()) || !IsUninstalled() { t.Fatalf("uninstall: %+v %v", un, err) }
 	if chg, err := EnsureInstalled(); err != nil || chg { t.Fatalf("must stay uninstalled: %v %v", chg, err) }
 	fut := time.Now().Add(3 * time.Second); _ = os.Chtimes(plugJSON, fut, fut); if chg, err := EnsureInstalled(); err != nil || !chg || isRegularFile(UninstalledMarkerPath()) { t.Fatalf("re-install via newer plugin.json: %v %v", chg, err) }
@@ -91,6 +143,7 @@ func TestZeroTouchAutoInstallSymlinkMarkerAndDynamicShell(t *testing.T) {
 }
 
 func TestMultiShellHooksAndWindowsPathShim(t *testing.T) {
+	isolateInstallerProfiles(t)
 	home := t.TempDir(); cfgDir := filepath.Join(home, ".gemini", "config")
 	for _, kv := range [][2]string{{"HOME", home}, {"AGY_GEMINI_CONFIG_DIR", cfgDir}, {"ZDOTDIR", ""}, {"XDG_CONFIG_HOME", ""}, {"SHELL", "/bin/zsh"}, {"AGY_HUD_SKIP_SHELL_RC", ""}} { t.Setenv(kv[0], kv[1]) }
 
@@ -153,6 +206,7 @@ func TestMultiShellHooksAndWindowsPathShim(t *testing.T) {
 }
 
 func TestWindowsRenderCmdOneDrivePS5AndCaseInsensitivePath(t *testing.T) {
+	isolateInstallerProfiles(t)
 	// 1. formatRenderCommandForOS & extractBinaryFromRenderCmd on Windows paths (extensionless PATHEXT for plugin bin, preserved .exe for custom bins).
 	plainWin := `C:\Users\alice\.gemini\config\plugins\antigravity-hud\bin\antigravity-hud.exe`
 	plainBase := `C:\Users\alice\.gemini\config\plugins\antigravity-hud\bin\antigravity-hud`
@@ -259,6 +313,7 @@ func TestWindowsRenderCmdOneDrivePS5AndCaseInsensitivePath(t *testing.T) {
 }
 
 func TestCleanupIfPluginRemovedRespectsSwapAndRestoresCleanReinstall(t *testing.T) {
+	isolateInstallerProfiles(t)
 	home := t.TempDir()
 	agyDir, cfgDir := filepath.Join(home, ".gemini", "antigravity-cli"), filepath.Join(home, ".gemini", "config")
 	dataDir, plugDir := filepath.Join(cfgDir, "plugin_data", core.PluginName), filepath.Join(cfgDir, "plugins", core.PluginName)
@@ -341,6 +396,7 @@ func TestCleanupIfPluginRemovedRespectsSwapAndRestoresCleanReinstall(t *testing.
 }
 
 func TestCleanUninstallRemovesAllArtifactsAndRespectsLogChoice(t *testing.T) {
+	isolateInstallerProfiles(t)
 	setupFixture := func(t *testing.T) (home, agyDir, cfgDir, plugDir, dataDir, linkDir, xdgData, brainKeep, brainScratch, secCfg, deskFile, logFile string) {
 		t.Helper()
 		home = t.TempDir()
@@ -444,4 +500,167 @@ func TestCleanUninstallRemovesAllArtifactsAndRespectsLogChoice(t *testing.T) {
 			t.Fatalf("non-HUD brain transcript %s must NEVER be deleted", brainKeep)
 		}
 	})
+}
+
+func TestPS5UndefinedFallthroughVSCodeGitBashAndColdPrewire(t *testing.T) {
+	// 1. PS5 ExecutionPolicy Undefined / empty values must fall through to LocalMachine instead of returning false early.
+	if !evalPS5ScriptAllowed("Undefined",
+		func(i int) (bool, string) { return false, []string{"Undefined", ""}[i] },
+		func(i int) string { return []string{"Undefined", "RemoteSigned"}[i] },
+	) {
+		t.Fatal("CurrentUser=Undefined must fall through to LocalMachine=RemoteSigned")
+	}
+	if !evalPS5ScriptAllowed("",
+		func(int) (bool, string) { return false, "undefined" },
+		func(i int) string { return []string{"", "Bypass"}[i] },
+	) {
+		t.Fatal("empty/undefined Policies and CurrentUser must fall through to LocalMachine=Bypass")
+	}
+	if evalPS5ScriptAllowed("",
+		func(i int) (bool, string) { return i == 0, "" },
+		func(int) string { return "RemoteSigned" },
+	) {
+		t.Fatal("GPO EnableScripts=0 must return false")
+	}
+	if evalPS5ScriptAllowed("",
+		func(int) (bool, string) { return false, "" },
+		func(i int) string { return []string{"Restricted", "RemoteSigned"}[i] },
+	) {
+		t.Fatal("explicit CurrentUser=Restricted must not fall through to LocalMachine")
+	}
+	if evalPS5ScriptAllowed("",
+		func(int) (bool, string) { return false, "Undefined" },
+		func(int) string { return "Undefined" },
+	) {
+		t.Fatal("all Undefined scopes must return false")
+	}
+
+	// 2. Windows VS Code PowerShell profile (gated by ~/.vscode or ~/.cursor) and Git Bash (.bashrc created, .bash_profile only when pre-existing).
+	home := t.TempDir()
+	for _, kv := range [][2]string{{"HOME", home}, {"OneDrive", ""}, {"OneDriveConsumer", ""}, {"OneDriveCommercial", ""}, {"MSYSTEM", ""}, {"SHELL", "/bin/zsh"}, {"AGY_HUD_SKIP_SHELL_RC", ""}} {
+		t.Setenv(kv[0], kv[1])
+	}
+	origPS5 := ps5PolicyAllowedFn
+	ps5PolicyAllowedFn = func() bool { return false }
+	t.Cleanup(func() { ps5PolicyAllowedFn = origPS5 })
+	origWinDocs := winDocsDirsFn
+	winDocsDirsFn = func(h string) []string { return collectWindowsDocumentsDirs(h, "", false) }
+	t.Cleanup(func() { winDocsDirsFn = origWinDocs })
+
+	vscProf := filepath.Join(home, "Documents", "PowerShell", "Microsoft.VSCode_profile.ps1")
+	if _, _, err := manageAllShellHooks(false, "windows"); err != nil {
+		t.Fatalf("windows hooks without vscode: %v", err)
+	}
+	if _, err := os.Stat(vscProf); !os.IsNotExist(err) {
+		t.Fatalf("VSCode profile must not be created when ~/.vscode and ~/.cursor are absent")
+	}
+
+	if err := os.MkdirAll(filepath.Join(home, ".vscode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MSYSTEM", "MINGW64")
+	bp := filepath.Join(home, ".bash_profile")
+	rc := filepath.Join(home, ".bashrc")
+	if _, chg, err := manageAllShellHooks(false, "windows"); err != nil || !chg {
+		t.Fatalf("windows hooks with vscode+gitbash (no .bash_profile): chg=%v err=%v", chg, err)
+	}
+	if _, err := os.Stat(bp); !os.IsNotExist(err) {
+		t.Fatalf(".bash_profile must NOT be created when it was absent")
+	}
+	for _, p := range []string{vscProf, rc} {
+		raw, err := os.ReadFile(p)
+		if err != nil || !strings.Contains(string(raw), shellHookStartMarker) {
+			t.Fatalf("expected hook wired in %s: err=%v raw=%q", p, err, raw)
+		}
+	}
+	// Pre-existing .bash_profile MUST be wired and cleanly restored on remove.
+	if err := os.WriteFile(bp, []byte("# user git bash\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, chg, err := manageAllShellHooks(false, "windows"); err != nil || !chg {
+		t.Fatalf("windows hooks with pre-existing .bash_profile: chg=%v err=%v", chg, err)
+	}
+	if raw, err := os.ReadFile(bp); err != nil || !strings.Contains(string(raw), shellHookStartMarker) {
+		t.Fatalf("expected hook wired in pre-existing .bash_profile: err=%v raw=%q", err, raw)
+	}
+	if _, chg, err := manageAllShellHooks(false, "windows"); err != nil || chg {
+		t.Fatalf("expected idempotent vscode+gitbash hooks: chg=%v err=%v", chg, err)
+	}
+	if _, chg, err := manageAllShellHooks(true, "windows"); err != nil || !chg {
+		t.Fatalf("remove vscode+gitbash hooks: chg=%v err=%v", chg, err)
+	}
+	if _, err := os.Stat(vscProf); !os.IsNotExist(err) {
+		t.Fatalf("HUD-only VSCode profile should be deleted on uninstall")
+	}
+	if _, err := os.Stat(rc); !os.IsNotExist(err) {
+		t.Fatalf("HUD-only Git Bash .bashrc should be deleted on uninstall")
+	}
+	if raw, _ := os.ReadFile(bp); strings.TrimSpace(string(raw)) != "# user git bash" || strings.Contains(string(raw), shellHookStartMarker) {
+		t.Fatalf("pre-existing .bash_profile not cleanly restored: %q", raw)
+	}
+
+	// 3. Windows %LOCALAPPDATA%\agy\bin\agy.exe discovery and bin/antigravity-hud.cmd cold pre-wiring.
+	if runtime.GOOS == "windows" {
+		t.Run("localappdata_agy_bin", func(t *testing.T) {
+			la := t.TempDir()
+			fakeAgy := filepath.Join(la, "agy", "bin", "agy.exe")
+			_ = os.MkdirAll(filepath.Dir(fakeAgy), 0o755)
+			_ = os.WriteFile(fakeAgy, []byte("MZ"), 0o755)
+			t.Setenv("LOCALAPPDATA", la)
+			t.Setenv("ANTIGRAVITY_AGENTAPI_EXE", "")
+			t.Setenv("PATH", t.TempDir())
+			if got := findAgyForPluginCLI(""); !samePath(got, fakeAgy, true) {
+				t.Fatalf("findAgyForPluginCLI missed %%LOCALAPPDATA%%\\agy\\bin\\agy.exe: got %q want %q", got, fakeAgy)
+			}
+		})
+
+		t.Run("cmd_cold_prewire", func(t *testing.T) {
+			root, err := filepath.Abs(filepath.Join("..", ".."))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmdRaw, err := os.ReadFile(filepath.Join(root, "bin", "antigravity-hud.cmd"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			coldHome := t.TempDir()
+			coldAgy := filepath.Join(coldHome, ".gemini", "antigravity-cli")
+			coldCfg := filepath.Join(coldHome, ".gemini", "config")
+			coldPlug := filepath.Join(coldCfg, "plugins", core.PluginName)
+			coldData := filepath.Join(coldCfg, "plugin_data", core.PluginName)
+			for _, d := range []string{filepath.Join(coldPlug, "bin"), coldAgy, coldData} {
+				_ = os.MkdirAll(d, 0o755)
+			}
+			cmdPath := filepath.Join(coldPlug, "bin", "antigravity-hud.cmd")
+			_ = os.WriteFile(cmdPath, cmdRaw, 0o755)
+			_ = os.WriteFile(filepath.Join(coldPlug, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.8.14"}`), 0o644)
+			_ = os.WriteFile(filepath.Join(coldAgy, "settings.json"), []byte(`{"bigInt":9007199254740993,"statusLine":{"type":"command","command":"C:\\other\\hud.exe","padding":2}}`), 0o600)
+
+			c := exec.Command("cmd.exe", "/d", "/c", cmdPath, "hook", "pre-invocation")
+			c.Env = append(os.Environ(),
+				"HOME="+coldHome, "USERPROFILE="+coldHome, "ANTIGRAVITY_APP_DATA_DIR="+coldAgy,
+				"AGY_GEMINI_CONFIG_DIR="+coldCfg, "AGY_HUD_DATA_DIR="+coldData, "PLUGIN_DATA="+coldData,
+				"AGY_HUD_RELEASE_BASE_URL=file:///nonexistent", "AGY_HUD_AUTO_INSTALL=", "AGY_HUD_SKIP_SHELL_RC=",
+				"AGY_HUD_TEST_SKIP_OS_DOCS=1",
+				"OneDrive=", "OneDriveConsumer=", "OneDriveCommercial=",
+			)
+			out, err := c.CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != "{}" {
+				t.Fatalf("cold .cmd hook failed: err=%v out=%q", err, string(out))
+			}
+			if sRaw, _ := os.ReadFile(filepath.Join(coldAgy, "settings.json")); !strings.Contains(string(sRaw), "9007199254740993") || !strings.Contains(string(sRaw), "antigravity-hud render") {
+				t.Fatalf("cold .cmd did not pre-wire settings.json: %s", sRaw)
+			}
+			if bRaw, _ := os.ReadFile(filepath.Join(coldData, "state", "previous-statusline.json")); !strings.Contains(string(bRaw), "other") {
+				t.Fatalf("cold .cmd did not back up foreign statusLine: %s", bRaw)
+			}
+			if !isRegularFile(filepath.Join(coldData, "state", "fresh-wired.marker")) {
+				t.Fatal("cold .cmd did not write fresh-wired.marker")
+			}
+			ps7Prof := filepath.Join(coldHome, "Documents", "PowerShell", "Microsoft.PowerShell_profile.ps1")
+			if pRaw, _ := os.ReadFile(ps7Prof); !strings.Contains(string(pRaw), shellHookStartMarker) {
+				t.Fatalf("cold .cmd did not pre-wire PS7 profile: %q", pRaw)
+			}
+		})
+	}
 }

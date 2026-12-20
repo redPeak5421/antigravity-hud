@@ -58,7 +58,7 @@ func TestCLIEndToEndFastPathAndZeroNetHTTP(t *testing.T) {
 	t.Setenv("AGY_HUD_FORCE_PROMPT", "")
 	if c, _, _ := runCLI("", "no-such-cmd"); c == 0 { t.Error("want non-zero for unknown subcommand") }
 	apiDir := filepath.Join(home, "api"); _ = os.MkdirAll(filepath.Join(apiDir, "repos/redpeak5421/antigravity-hud/releases"), 0o755); _ = os.WriteFile(filepath.Join(apiDir, "repos/redpeak5421/antigravity-hud/releases/latest"), []byte(`{"tag_name":"v9.9.9"}`), 0o644)
-	t.Setenv("AGY_HUD_GITHUB_API_URL", "file://"+filepath.ToSlash(apiDir))
+	t.Setenv("AGY_HUD_GITHUB_API_URL", "file:///"+strings.TrimPrefix(filepath.ToSlash(apiDir), "/"))
 	if c, o, e := runCLI("", "update", "--check", "--json"); c != 0 || !strings.Contains(o, "9.9.9") { t.Fatalf("update check: %d %s %s", c, o, e) }
 	if !isNonInteractiveAgyArgs([]string{"--version"}) || isNonInteractiveAgyArgs([]string{"--model", "pro"}) { t.Error("isNonInteractiveAgyArgs") }
 	t.Setenv("GEMINI_TEST_VAR", "1"); if len(collectWrapForwardEnv()) == 0 { t.Error("collectWrapForwardEnv") }
@@ -90,4 +90,56 @@ func TestCLIEndToEndFastPathAndZeroNetHTTP(t *testing.T) {
 	checkAST("cmd_render_hook.go", "net/http", "internal/updater")
 	for _, pkg := range []string{"../../internal/render", "../../internal/hooks", "../../internal/telemetry"} { es, _ := os.ReadDir(pkg); for _, e := range es { if strings.HasSuffix(e.Name(), ".go") && !strings.HasSuffix(e.Name(), "_test.go") { checkAST(filepath.Join(pkg, e.Name()), "net/http", "internal/updater") } } }
 	es, _ := os.ReadDir("../../internal/updater"); for _, e := range es { if strings.HasSuffix(e.Name(), ".go") && !strings.HasSuffix(e.Name(), "_test.go") { checkAST(filepath.Join("../../internal/updater", e.Name()), "net/http", "crypto/tls") } }
+}
+
+func TestInjectAltScreenArgsAndSubcommands(t *testing.T) {
+	for _, sub := range []string{"agent", "agents", "changelog", "install", "mcp", "mic-serve", "models", "remote-control", "update"} {
+		if !isNonInteractiveAgyArgs([]string{sub}) { t.Fatalf("expected non-interactive subcommand %q", sub) }
+	}
+	if isNonInteractiveAgyArgs([]string{"-c"}) { t.Fatal("-c must remain interactive") }
+	envOf := func(kv map[string]string) func(string) string { return func(k string) string { return kv[k] } }
+	stPath := filepath.Join(t.TempDir(), "settings.json")
+	_ = os.WriteFile(stPath, []byte(`{"model":"auto"}`), 0o600)
+
+	// Windows uses ConPTY even without a terminal-specific environment marker.
+	for _, env := range []map[string]string{{}, {"WT_SESSION": "id"}, {"TERM_PROGRAM": "vscode"}, {"TERM_PROGRAM": "WezTerm"}, {"ConEmuANSI": "ON"}} {
+		got := injectAltScreenArgs("windows", []string{"-c"}, envOf(env), stPath)
+		if len(got) != 3 || got[0] != "--settings" || got[1] != `{"altScreenMode":"always"}` || got[2] != "-c" {
+			t.Fatalf("Windows %v: %q", env, got)
+		}
+	}
+	// Other Unix terminals leave args untouched
+	if got := injectAltScreenArgs("linux", []string{"-c"}, envOf(map[string]string{"TERM_PROGRAM": "WezTerm"}), stPath); len(got) != 1 || got[0] != "-c" {
+		t.Fatalf("non-warp args=%v", got)
+	}
+	// Warp terminal injects --settings {"altScreenMode":"always"} before user args
+	for _, wenv := range []map[string]string{{"TERM_PROGRAM": "WarpTerminal"}, {"WARP_IS_LOCAL_SHELL_SESSION": "1"}, {"WARP_TERMINAL_SESSION_UUID": "abc"}} {
+		got := injectAltScreenArgs("linux", []string{"-c"}, envOf(wenv), stPath)
+		if len(got) != 3 || got[0] != "--settings" || got[1] != `{"altScreenMode":"always"}` || got[2] != "-c" {
+			t.Fatalf("warp %v args=%v", wenv, got)
+		}
+	}
+	// Respects AGY_HUD_ALTSCREEN=0 opt-out
+	if got := injectAltScreenArgs("linux", []string{"-c"}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal", "AGY_HUD_ALTSCREEN": "0"}), stPath); len(got) != 1 {
+		t.Fatalf("opt-out args=%v", got)
+	}
+	// Respects explicit CLI --settings
+	if got := injectAltScreenArgs("linux", []string{"--settings", `{"altScreenMode":"never"}`}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal"}), stPath); len(got) != 2 {
+		t.Fatalf("explicit --settings args=%v", got)
+	}
+	if got := injectAltScreenArgs("linux", []string{"--settings=foo.json"}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal"}), stPath); len(got) != 1 {
+		t.Fatalf("explicit --settings= args=%v", got)
+	}
+	// settings.json "auto" still upgrades to "always" in Warp; explicit "never"/"always" is respected unless AGY_HUD_ALTSCREEN forces it
+	_ = os.WriteFile(stPath, []byte(`{"altScreenMode":"auto"}`), 0o600)
+	if got := injectAltScreenArgs("linux", []string{"-c"}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal"}), stPath); len(got) != 3 || got[0] != "--settings" || got[1] != `{"altScreenMode":"always"}` {
+		t.Fatalf("settings.json auto args=%v", got)
+	}
+	_ = os.WriteFile(stPath, []byte(`{"altScreenMode":"never"}`), 0o600)
+	if got := injectAltScreenArgs("linux", []string{"-c"}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal"}), stPath); len(got) != 1 {
+		t.Fatalf("settings.json never args=%v", got)
+	}
+	if got := injectAltScreenArgs("linux", []string{"-c"}, envOf(map[string]string{"AGY_HUD_ALTSCREEN": "always"}), stPath); len(got) != 3 || got[0] != "--settings" {
+		t.Fatalf("force env args=%v", got)
+	}
 }

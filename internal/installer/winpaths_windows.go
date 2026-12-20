@@ -81,15 +81,6 @@ func windowsDocumentsDirs(home string) []string {
 	return collectWindowsDocumentsDirs(home, osPersonalDocumentsDir(), false)
 }
 
-func isPermissivePSPolicy(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "remotesigned", "unrestricted", "bypass":
-		return true
-	default:
-		return false
-	}
-}
-
 func regQueryString(root syscall.Handle, subkey, valueName string) (string, bool) {
 	sk, err := syscall.UTF16PtrFromString(subkey)
 	if err != nil {
@@ -147,24 +138,23 @@ func regQueryDWORD(root syscall.Handle, subkey, valueName string) (uint32, bool)
 }
 
 func windowsPS5ScriptAllowed() bool {
-	if env := strings.TrimSpace(os.Getenv("PSExecutionPolicyPreference")); env != "" {
-		return isPermissivePSPolicy(env)
-	}
-	for _, root := range []syscall.Handle{syscall.HKEY_LOCAL_MACHINE, syscall.HKEY_CURRENT_USER} {
-		const polKey = `Software\Policies\Microsoft\Windows\PowerShell`
-		if enabled, ok := regQueryDWORD(root, polKey, "EnableScripts"); ok && enabled == 0 {
-			return false
-		}
-		if pol, ok := regQueryString(root, polKey, "ExecutionPolicy"); ok {
-			return isPermissivePSPolicy(pol)
-		}
-	}
-	for _, root := range []syscall.Handle{syscall.HKEY_CURRENT_USER, syscall.HKEY_LOCAL_MACHINE} {
-		if pol, ok := regQueryString(root, `Software\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell`, "ExecutionPolicy"); ok {
-			return isPermissivePSPolicy(pol)
-		}
-	}
-	return false
+	polRoots := []syscall.Handle{syscall.HKEY_LOCAL_MACHINE, syscall.HKEY_CURRENT_USER}
+	scopeRoots := []syscall.Handle{syscall.HKEY_CURRENT_USER, syscall.HKEY_LOCAL_MACHINE}
+	return evalPS5ScriptAllowed(
+		os.Getenv("PSExecutionPolicyPreference"),
+		func(i int) (bool, string) {
+			const polKey = `Software\Policies\Microsoft\Windows\PowerShell`
+			if enabled, ok := regQueryDWORD(polRoots[i], polKey, "EnableScripts"); ok && enabled == 0 {
+				return true, ""
+			}
+			pol, _ := regQueryString(polRoots[i], polKey, "ExecutionPolicy")
+			return false, pol
+		},
+		func(i int) string {
+			pol, _ := regQueryString(scopeRoots[i], `Software\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell`, "ExecutionPolicy")
+			return pol
+		},
+	)
 }
 
 func windowsSystemIsChinese() bool {

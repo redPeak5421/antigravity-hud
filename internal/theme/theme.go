@@ -44,7 +44,7 @@ func DetectColorTier() ColorTier {
 	if ct := envLow("COLORTERM"); strings.Contains(ct, "truecolor") || strings.Contains(ct, "24bit") { return TierTrueColor }
 	switch tp := envLow("TERM_PROGRAM"); tp {
 	case "apple_terminal": return TierANSI256
-	case "ghostty", "iterm.app", "kitty", "wezterm", "alacritty", "warpterminal", "rio", "foot", "contour", "tabby", "hyper", "konsole", "vscode", "cursor", "zed": return TierTrueColor
+	case "ghostty", "iterm.app", "kitty", "wezterm", "alacritty", "warpterminal", "warp", "rio", "foot", "contour", "tabby", "hyper", "konsole", "vscode", "cursor", "zed", "mintty", "windowsterminal", "windows terminal", "windows_terminal": return TierTrueColor
 	}
 	for _, k := range trueColorEnv { if os.Getenv(k) != "" { return TierTrueColor } }
 	if envLow("ConEmuANSI") == "on" || envLow("LC_TERMINAL") == "iterm2" || envLow("TERMINAL_NAME") == "contour" || strings.Contains(envLow("TERMINAL_EMULATOR"), "jetbrains") { return TierTrueColor }
@@ -106,7 +106,8 @@ func WrapOSC8(id, uri, text string, cfg core.Config) string {
 	if strings.HasPrefix(strings.ToLower(u), core.ActionScheme+"://") { if !cfg.OSC8Actions { return text } } else if !cfg.OSC8Links { return text }
 	if !SupportsOSC8() { return text }
 	clean := func(s string) string { var b strings.Builder; b.Grow(len(s)); for i := 0; i < len(s); i++ { if c := s[i]; c >= 0x20 && c != 0x7F && c != ';' { b.WriteByte(c) } }; return b.String() }
-	safeID, safeURI := clean(id), clean(uri); if safeURI == "" { return text }; if safeID != "" { return "\x1b]8;id=" + safeID + ";" + safeURI + "\x07" + text + "\x1b]8;;\x07" }; return "\x1b]8;;" + safeURI + "\x07" + text + "\x1b]8;;\x07"
+	// Semicolons in a file name must survive the OSC parameter delimiter.
+	safeID, safeURI := clean(id), clean(strings.ReplaceAll(u, ";", "%3B")); if safeURI == "" { return text }; if safeID != "" { return "\x1b]8;id=" + safeID + ";" + safeURI + "\x07" + text + "\x1b]8;;\x07" }; return "\x1b]8;;" + safeURI + "\x07" + text + "\x1b]8;;\x07"
 }
 func DetectEditor(preferred string) string {
 	switch p := strings.ToLower(strings.TrimSpace(preferred)); p { case "cursor", "vscode", "zed", "idea", "file": return p; case "code": return "vscode"; case "jetbrains": return "idea" }
@@ -114,7 +115,22 @@ func DetectEditor(preferred string) string {
 	switch { case os.Getenv("CURSOR_TRACE_ID") != "" || tp == "cursor": return "cursor"; case os.Getenv("VSCODE_IPC_HOOK_CLI") != "" || tp == "vscode": return "vscode"; case os.Getenv("ZED_TERM") != "" || tp == "zed": return "zed"; case strings.Contains(envLow("TERMINAL_EMULATOR"), "jetbrains"): return "idea"; default: return "file" }
 }
 func EditorFileURI(editor, path string, line int) string {
-	abs := strings.TrimSpace(path); if abs == "" { return "" }; if !filepath.IsAbs(abs) { if r, err := filepath.Abs(abs); err == nil { abs = r } }
-	sl := filepath.ToSlash(abs); if !strings.HasPrefix(sl, "/") { sl = "/" + sl }; parts := strings.Split(sl, "/"); for i, p := range parts { parts[i] = url.PathEscape(p) }; enc := strings.Join(parts, "/")
-	switch ed := DetectEditor(editor); ed { case "cursor", "vscode", "zed": if line > 0 { return ed + "://file" + enc + ":" + strconv.Itoa(line) }; return ed + "://file" + enc; case "idea": q := url.Values{}; q.Set("file", abs); if line > 0 { q.Set("line", strconv.Itoa(line)) }; return "idea://open?" + q.Encode(); default: return "file://" + enc }
+	abs := strings.TrimSpace(path); if abs == "" { return "" }; if !strings.HasPrefix(abs, "/") && !filepath.IsAbs(abs) { if r, err := filepath.Abs(abs); err == nil { abs = r } }
+	ed := DetectEditor(editor)
+	switch ed {
+	case "cursor", "vscode", "zed":
+		sl := filepath.ToSlash(abs)
+		if !strings.HasPrefix(sl, "/") { sl = "/" + sl }
+		parts := strings.Split(sl, "/")
+		for i, p := range parts { parts[i] = url.PathEscape(p) }
+		u := ed + "://file" + strings.Join(parts, "/")
+		if line > 0 { u += ":" + strconv.Itoa(line) }
+		return u
+	case "idea":
+		q := url.Values{"file": {abs}}
+		if line > 0 { q.Set("line", strconv.Itoa(line)) }
+		return "idea://open?" + q.Encode()
+	default:
+		return core.FileURI(abs)
+	}
 }

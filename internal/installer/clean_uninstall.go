@@ -210,7 +210,7 @@ func findAgyForPluginCLI(selfExe string) string {
 	}
 	if isWin {
 		if la := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); la != "" {
-			cands = append(cands, filepath.Join(la, "Programs", "Antigravity", "agy.exe"), filepath.Join(la, "Programs", "agy", "agy.exe"))
+			cands = append(cands, filepath.Join(la, "agy", "bin", "agy.exe"), filepath.Join(la, "Programs", "Antigravity", "agy.exe"), filepath.Join(la, "Programs", "agy", "agy.exe"))
 		}
 	}
 	for _, c := range cands {
@@ -634,6 +634,35 @@ func CleanUninstall(opts CleanUninstallOptions) (*CleanUninstallReport, error) {
 		} else {
 			rep.LogsKept = true
 			rep.PreservedLogDir = logsInfo.Dir
+		}
+	}
+	if strings.TrimSpace(os.Getenv("AGY_HUD_DATA_DIR")) == "" && strings.TrimSpace(os.Getenv("PLUGIN_DATA")) == "" {
+		for _, sib := range []string{
+			filepath.Join(core.GeminiConfigDir(), "plugin_data", core.PluginName),
+			filepath.Join(core.AppDataDir(), "plugin_data", core.PluginName),
+		} {
+			if samePath(filepath.Clean(sib), filepath.Clean(dataDir), runtime.GOOS == "windows") || !isDirPath(sib) {
+				continue
+			}
+			rep.WasInstalled = true
+			if opts.DeleteLogs {
+				if removeTreeWithWinFallback(sib, &deferred) {
+					appendRemoved(sib)
+				}
+			} else {
+				if es, re := os.ReadDir(sib); re == nil {
+					for _, e := range es {
+						if (strings.EqualFold(e.Name(), "logs") && e.IsDir()) || (!e.IsDir() && isPluginLogFileName(e.Name())) {
+							continue
+						}
+						p := filepath.Join(sib, e.Name())
+						if removeTreeWithWinFallback(p, &deferred) {
+							appendRemoved(p)
+						}
+					}
+				}
+				_ = os.Remove(sib)
+			}
 		}
 	}
 
