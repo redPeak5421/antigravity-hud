@@ -75,6 +75,14 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	if out, err := runL(filepath.Join(dev, "bin", "antigravity-hud"), map[string]string{"HOME": tmp2}, "--version"); err != nil || !strings.Contains(out, "DEV_OK") { t.Fatalf("dev mode: %v %s", err, out) }
 	if !isBootstrapLauncher(filepath.Join(dev, "bin", "antigravity-hud")) || !isRegularFile(filepath.Join(dev, "go.mod")) { t.Error("dev mode must not overwrite launcher or prune repo") }
 
+	waitNoLock := func(dataDir string) {
+		for dl := time.Now().Add(3 * time.Second); time.Now().Before(dl); time.Sleep(15 * time.Millisecond) {
+			m, _ := filepath.Glob(filepath.Join(dataDir, "bin", ".bootstrap-*"))
+			w, _ := filepath.Glob(filepath.Join(dataDir, "bin", ".w.*"))
+			if len(m) == 0 && len(w) == 0 { return }
+		}
+	}
+
 	// 4. Passive non-blocking hot-apply: serves .prev-antigravity-hud immediately while BG hydration swaps in v0.2.0, runs --auto-silent, and leaves 0 B bloat.
 	tmp3 := t.TempDir(); cfg3 := filepath.Join(tmp3, ".gemini", "config"); p3, d3, r3, autoProof := filepath.Join(cfg3, "plugins", "antigravity-hud"), filepath.Join(cfg3, "plugin_data", "antigravity-hud"), filepath.Join(tmp3, "rel"), filepath.Join(tmp3, "auto-silent.ok")
 	for _, d := range []string{filepath.Join(p3, "bin"), filepath.Join(p3, ".git"), filepath.Join(p3, "docs"), filepath.Join(d3, "bin"), r3} { _ = os.MkdirAll(d, 0o755) }
@@ -85,6 +93,7 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	for dl := time.Now().Add(4 * time.Second); time.Now().Before(dl); time.Sleep(25 * time.Millisecond) { if isRegularFile(autoProof) && !isRegularFile(filepath.Join(d3, "bin", ".prev-antigravity-hud")) { break } }
 	if dup, _ := os.ReadDir(filepath.Join(d3, "bin")); !isRegularFile(autoProof) || len(dup) != 0 || func() bool { _, e := os.Stat(filepath.Join(p3, "docs")); return e == nil }() { t.Fatalf("BG swap hygiene failed: proof=%v dup=%d", isRegularFile(autoProof), len(dup)) }
 	if out, err := runL(filepath.Join(p3, "bin", "antigravity-hud"), env3, "render"); err != nil || !strings.Contains(out, "NEW_V020:render") { t.Fatalf("post-swap render: %v %q", err, out) }
+	waitNoLock(d3)
 
 	// 5. Cold passive render/hook (PREV=""): synchronously pre-wires settings.json (preserving keys & backing up foreign statusLine) + shell hooks before detaching BG hydration; passive non-SessionStart hook emits valid JSON {}.
 	tmp4 := t.TempDir(); cfg4 := filepath.Join(tmp4, ".gemini", "config"); agy4 := filepath.Join(tmp4, ".gemini", "antigravity-cli"); p4, d4, r4 := filepath.Join(cfg4, "plugins", "antigravity-hud"), filepath.Join(cfg4, "plugin_data", "antigravity-hud"), filepath.Join(tmp4, "rel")
@@ -103,6 +112,7 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	}
 	for dl := time.Now().Add(4 * time.Second); time.Now().Before(dl); time.Sleep(25 * time.Millisecond) { if b, _ := os.ReadFile(filepath.Join(p4, "bin", "antigravity-hud")); bytes.Contains(b, []byte("COLD_V044")) { break } }
 	if out, err := runL(filepath.Join(p4, "bin", "antigravity-hud"), env4, "render"); err != nil || !strings.Contains(out, "COLD_V044:render") { t.Fatalf("post-cold-hydrate render: %v %q", err, out) }
+	waitNoLock(d4)
 
 	// 6. Cold passive mcp (PREV=""): synchronously pre-wires settings.json + shell hooks and responds immediately (<500ms) via POSIX sh_mcp while BG hydration swaps in the native binary.
 	tmp5 := t.TempDir(); cfg5 := filepath.Join(tmp5, ".gemini", "config"); agy5 := filepath.Join(tmp5, ".gemini", "antigravity-cli"); p5, d5, r5 := filepath.Join(cfg5, "plugins", "antigravity-hud"), filepath.Join(cfg5, "plugin_data", "antigravity-hud"), filepath.Join(tmp5, "rel")
@@ -119,10 +129,13 @@ func TestBootstrapLauncherModesHygieneAndFallback(t *testing.T) {
 	if !isRegularFile(filepath.Join(d5, "state", "fresh-wired.marker")) { t.Fatalf("cold mcp did not write fresh-wired.marker") }
 	for dl := time.Now().Add(4 * time.Second); time.Now().Before(dl); time.Sleep(25 * time.Millisecond) { if b, _ := os.ReadFile(filepath.Join(p5, "bin", "antigravity-hud")); bytes.Contains(b, []byte("MCP_V055")) { break } }
 	if out, err := runL(filepath.Join(p5, "bin", "antigravity-hud"), env5, "render"); err != nil || !strings.Contains(out, "MCP_V055:render") { t.Fatalf("BG hydration from cold mcp did not swap launcher: %v %q", err, out) }
+	waitNoLock(d5)
 
 	// 6b. Cold pre-wire respects AGY_HUD_AUTO_INSTALL=0 and newer uninstalled.marker.
 	tmp6 := t.TempDir(); cfg6 := filepath.Join(tmp6, ".gemini", "config"); agy6 := filepath.Join(tmp6, ".gemini", "antigravity-cli"); p6, d6 := filepath.Join(cfg6, "plugins", "antigravity-hud"), filepath.Join(cfg6, "plugin_data", "antigravity-hud")
-	for _, d := range []string{filepath.Join(p6, "bin"), filepath.Join(d6, "state")} { _ = os.MkdirAll(d, 0o755) }
+	lk6 := filepath.Join(d6, "bin", fmt.Sprintf(".bootstrap-v0.6.6-%s-%s.lock", runtime.GOOS, runtime.GOARCH))
+	for _, d := range []string{filepath.Join(p6, "bin"), filepath.Join(d6, "state"), lk6} { _ = os.MkdirAll(d, 0o755) }
+	_ = os.WriteFile(filepath.Join(lk6, "ts"), []byte(fmt.Sprintf("%d", time.Now().Unix())), 0o644)
 	_ = os.WriteFile(filepath.Join(p6, "bin", "antigravity-hud"), rawL, 0o755); _ = os.WriteFile(filepath.Join(p6, "plugin.json"), []byte(`{"name":"antigravity-hud","version":"0.6.6"}`), 0o644)
 	env6 := map[string]string{"HOME": tmp6, "ANTIGRAVITY_APP_DATA_DIR": agy6, "AGY_GEMINI_CONFIG_DIR": cfg6, "AGY_HUD_DATA_DIR": d6, "PLUGIN_DATA": d6, "AGY_HUD_RELEASE_BASE_URL": "file:///nonexistent", "AGY_HUD_AUTO_INSTALL": "0"}
 	if out, err := runL(filepath.Join(p6, "bin", "antigravity-hud"), env6, "hook", "pre-invocation"); err != nil || strings.TrimSpace(out) != "{}" { t.Fatalf("cold auto_install=0: %v %q", err, out) }
