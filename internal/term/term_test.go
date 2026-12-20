@@ -45,6 +45,9 @@ func TestTermCore(t *testing.T) {
 	f := filepath.Join(tmp, "watch.json"); wCh, err := WatchPaths(ctx, f); if err != nil { t.Fatal(err) }
 	go func() { time.Sleep(30 * time.Millisecond); _ = os.WriteFile(f, []byte("{}"), 0o600) }()
 	select { case <-wCh: case <-time.After(2 * time.Second): t.Fatal("watch timeout") }
+	idleCtx, idleCancel := context.WithCancel(ctx); idleCh, err := WatchPaths(idleCtx, filepath.Join(tmp, "idle", "x.json")); if err != nil { t.Fatal(err) }
+	time.Sleep(25 * time.Millisecond); idleCancel()
+	select { case _, ok := <-idleCh: if ok { for range idleCh {} }; case <-time.After(time.Second): t.Fatal("idle WatchPaths cancel hung") }
 	pDir := filepath.Join(tmp, "poll"); _ = os.MkdirAll(pDir, 0o700); pCh, err := watchPathsPoll(ctx, []string{pDir}, 15*time.Millisecond); if err != nil { t.Fatal(err) }
 	go func() { time.Sleep(25 * time.Millisecond); _ = os.WriteFile(filepath.Join(pDir, "s.json"), []byte("{}"), 0o600) }()
 	select { case <-pCh: case <-time.After(2 * time.Second): t.Fatal("poll watch timeout") }
