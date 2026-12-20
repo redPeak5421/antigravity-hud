@@ -122,18 +122,42 @@ func PadRight(s string, targetCells int) string { pad := targetCells - VisibleWi
 func FormatPath(cwd, projectDir string, levels int) string {
 	cwd, projectDir = strings.TrimSpace(cwd), strings.TrimSpace(projectDir); if cwd == "" { if projectDir == "" { return "" }; cwd = projectDir }
 	cleanCWD := filepath.ToSlash(filepath.Clean(cwd))
-	if projectDir != "" { if cp := filepath.ToSlash(filepath.Clean(projectDir)); cp != "/" && cleanCWD != cp && strings.HasPrefix(cleanCWD, cp+"/") { base, rel := cp[strings.LastIndexByte(strings.TrimRight(cp, "/"), '/')+1:], splitNonEmpty(strings.TrimPrefix(cleanCWD, cp+"/")); if levels > 0 { for i := 0; i < len(rel)-max(levels-1, 1); i++ { rel[i] = abbrFish(rel[i]) } }; return base + "/" + strings.Join(rel, "/") } }
+	if projectDir != "" {
+		cp := filepath.ToSlash(filepath.Clean(projectDir))
+		if sub, ok := pathSuffix(cleanCWD, cp); ok && sub != "" {
+			rel := splitNonEmpty(sub)
+			if levels > 0 { for i := 0; i < len(rel)-max(levels-1, 1); i++ { rel[i] = abbrFish(rel[i]) } }
+			return cp[strings.LastIndexByte(cp, '/')+1:] + "/" + strings.Join(rel, "/")
+		}
+	}
 	return formatPath(cleanCWD, levels, false)
+}
+func pathSuffix(path, base string) (string, bool) {
+	if len(path) < len(base) || strings.HasSuffix(base, "/") { return "", false }
+	if prefix := path[:len(base)]; prefix != base && (filepath.Separator != '\\' || !strings.EqualFold(prefix, base)) { return "", false }
+	if path = path[len(base):]; path == "" { return "", true }
+	return strings.CutPrefix(path, "/")
 }
 func AbbreviateFish(path string) string { if path = strings.TrimSpace(path); path == "" { return "" }; return formatPath(filepath.ToSlash(filepath.Clean(path)), 1, true) }
 func formatPath(clean string, levels int, allParents bool) string {
 	home, tilde := filepath.ToSlash(filepath.Clean(core.HomeDir())), false
-	if home != "" && home != "." && home != "/" { if clean == home { return "~" }; if strings.HasPrefix(clean, home+"/") { clean, tilde = strings.TrimPrefix(clean, home+"/"), true } }
+	if home != "" && home != "." {
+		if sub, ok := pathSuffix(clean, home); ok {
+			if sub == "" { return "~" }
+			clean, tilde = sub, true
+		}
+	}
 	if !allParents && (clean == "/" || clean == "." || clean == "~" || levels <= 0) { if tilde { return "~/" + clean }; return clean }
+	// Drive letters and UNC roots are not directory names to abbreviate.
+	volume := filepath.ToSlash(filepath.VolumeName(clean))
+	if volume != "" {
+		if clean == volume || clean == volume+"/" { return clean }
+		clean = clean[len(volume):]
+	}
 	isAbs, parts := !tilde && strings.HasPrefix(clean, "/"), splitNonEmpty(strings.TrimPrefix(clean, "/"))
 	if len(parts) == 0 { if tilde { return "~" }; if isAbs { return "/" }; return clean }; if !allParents && levels == 1 { return parts[len(parts)-1] }
 	cutoff := len(parts) - levels; if allParents { cutoff = len(parts) - 1 }; for i := 0; i < cutoff; i++ { parts[i] = abbrFish(parts[i]) }
-	joined := strings.Join(parts, "/"); if tilde { return "~/" + joined }; if isAbs { return "/" + joined }; return joined
+	joined := strings.Join(parts, "/"); if tilde { return "~/" + joined }; if isAbs { return volume + "/" + joined }; return volume + joined
 }
 func abbrFish(seg string) string { if seg == "" || seg == "." || seg == ".." { return seg }; if seg[0] == '.' && len(seg) > 1 { if f := FirstGrapheme(seg[1:]); f != "" { return "." + f }; return seg }; if f := FirstGrapheme(seg); f != "" { return f }; return seg }
 func splitNonEmpty(s string) []string { var out []string; for _, p := range strings.Split(s, "/") { if p != "" && p != "." { out = append(out, p) } }; return out }

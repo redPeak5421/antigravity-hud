@@ -132,7 +132,7 @@ func TestCapabilityProbeReplyParsing(t *testing.T) {
 	r = probeResult{}; if _, _, done := parseProbeReplies([]byte("\x1b[?65;1;4;6;22c"), &r); !done || !r.Sixel || r.Kitty { t.Fatalf("windows terminal DA1: %+v", r) }
 	r = probeResult{}; if user, pend, done := parseProbeReplies([]byte("x\x1b_Gi=31;O"), &r); string(user) != "x" || string(pend) != "\x1b_Gi=31;O" || done { t.Fatalf("partial APC: %q %q %v", user, pend, done) }
 	if _, pend, _ := parseProbeReplies([]byte("\x1b[?62;"), &r); string(pend) != "\x1b[?62;" { t.Fatalf("partial DA1 not held: %q", pend) }
-	keys := "\x1b[A\x1b[<35;3;4m\x1b[6~\x1bOBzz\x1b[1;5C\x1b"; if user, pend, done := parseProbeReplies([]byte(keys), &r); string(user) != keys || pend != nil || done { t.Fatalf("user input must pass through untouched: %q %q", user, pend) }
+	keys := "\x1b[A\x1b[<35;3;4m\x1b[6~\x1bOBzz\x1b[1;5C\x1b"; if user, pend, done := parseProbeReplies([]byte(keys), &r); string(append(user, pend...)) != keys || done { t.Fatalf("user input must pass through untouched: %q %q", user, pend) }
 }
 
 func TestRunLiveCapabilityProbeUpgrades(t *testing.T) {
@@ -145,7 +145,7 @@ func TestRunLiveCapabilityProbeUpgrades(t *testing.T) {
 	// Direct startCapProbe verification across all OSes
 	{
 		var qOut bytes.Buffer
-		pr := startCapProbe(strings.NewReader("\x1b_Gi=31;OK\x1b\\\x1b[6;20;10t\x1b[?62;22cq"), &qOut, capProbeQuery)
+		pr := startCapProbe(context.Background(), strings.NewReader("\x1b_Gi=31;OK\x1b\\\x1b[6;20;10t\x1b[?62;22cq"), &qOut, capProbeQuery)
 		res := <-pr.res
 		if qOut.String() != capProbeQuery || !res.Kitty || res.CellW != 10 || res.CellH != 20 { t.Fatalf("startCapProbe kitty: out=%q res=%+v", qOut.String(), res) }
 	}

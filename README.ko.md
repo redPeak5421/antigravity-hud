@@ -72,6 +72,8 @@ Go, Node, Python, `tmux`, WSL/Git Bash, 관리자 권한 없이 모든 데스크
 - **iTerm2 인라인 이미지(OSC 1337):** iTerm2, WezTerm, Rio, Tabby
 - **24비트 TrueColor 하프블록(`▀`) 및 범용 모드:** Windows Terminal, Alacritty, Warp, Foot, Hyper, macOS Terminal.app, VS Code, Cursor, Zed, JetBrains(`JediTerm`), VTE/GNOME Terminal, Contour, ConEmu/Cmder, `tmux`, GNU `screen`(OSC 52 DCS 패스스루 지원), Zellij
 
+**Windows** — CMD나 `agy` 훅이 없는 셸에서는 `antigravity-hud wrap`으로 클릭을 활성화하세요. `AGY_HUD_ALTSCREEN=0`을 설정하면 대체 화면으로 자동 전환하지 않습니다. Mintty는 PATH에 `stty.exe`가 필요합니다.
+
 ## 간편 설치
 
 **Windows(PowerShell / CMD / Git Bash), macOS, Linux, WSL2** 모두 사전 의존성이나 별도 설치 스크립트 없이 한 줄로 설치됩니다:

@@ -72,6 +72,8 @@ Go、Node、Python、`tmux`、WSL/Git Bash、管理者権限のいずれも不�
 - **iTerm2 インライン画像 (OSC 1337)：** iTerm2、WezTerm、Rio、Tabby
 - **24-bit TrueColor ハーフブロック (`▀`) & 汎用モード：** Windows Terminal、Alacritty、Warp、Foot、Hyper、macOS Terminal.app、VS Code、Cursor、Zed、JetBrains (`JediTerm`)、VTE/GNOME Terminal、Contour、ConEmu/Cmder、`tmux`、GNU `screen`（OSC 52 DCS パススルー対応）、Zellij
 
+**Windows** — CMD や `agy` フックのないシェルでは `antigravity-hud wrap` でクリック操作を有効にします。`AGY_HUD_ALTSCREEN=0` で代替画面への自動切り替えを無効にできます。Mintty では PATH に `stty.exe` が必要です。
+
 ## インストール
 
 **Windows（PowerShell / CMD / Git Bash）、macOS、Linux、WSL2** のすべてで外部依存ゼロ・手動セットアップスクリプト不要のワンコマンドインストールが可能です：

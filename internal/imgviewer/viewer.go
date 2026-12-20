@@ -38,7 +38,7 @@ type (
 	FrameResult       struct { Output core.RenderOutput; Overlay GraphicsOverlay; WindowRect core.Rect; CanvasTopY, CanvasBotY int }
 	placementCacheKey struct { path string; mtimeUnixNano, size int64; protocol string; canvasCols, canvasRows, cellPxW10, cellPxH10, zoom100, panX100, panY100 int }
 	hbFrameKey        struct { path string; mtime, size int64; cols, rows, z100, px100, py100, cRows int; bCol string }
-	State             struct { Opts Options; SessionID string; Config core.Config; UI core.SessionUIState; Items []ViewerItem; Selected int; Zoom, PanX, PanY float64; ProtocolMode, HoveredID, StatusMsg string; LastOutput core.RenderOutput; LastWinRect core.Rect; QuitRequested bool; nativeProtocol string; cache map[placementCacheKey]*media.HiResPlacement; clipTempPath string; initialized bool; hbKey hbFrameKey; hbFramed []string; outBuf, rBuf, tmp, lblBuf []byte; lineOff [][2]int; tbRects []core.Rect }
+	State             struct { Opts Options; SessionID string; Config core.Config; UI core.SessionUIState; Items []ViewerItem; Selected int; Zoom, PanX, PanY float64; ProtocolMode, HoveredID, StatusMsg string; LastOutput core.RenderOutput; LastWinRect core.Rect; QuitRequested bool; nativeProtocol string; cache map[placementCacheKey]*media.HiResPlacement; clipTempPath, clipTempHash string; initialized bool; hbKey hbFrameKey; hbFramed []string; outBuf, rBuf, tmp, lblBuf []byte; lineOff [][2]int; tbRects []core.Rect }
 	vPal              struct { noColor bool; c [7]string; reset string }; rowBuf struct { col int; buf []byte; rects []core.Rect }; tbBtn struct { id, label, color, uri, tip string; w int }
 	probeResult       struct { Kitty, Sixel bool; CellW, CellH int }
 	probeReader       struct { ch chan []byte; res chan probeResult; cur []byte }
@@ -66,14 +66,15 @@ func isHD(p string) bool { return p == "kitty" || p == "iterm2" || p == "sixel" 
 // the remaining user bytes, an incomplete trailing reply prefix to retry with the next chunk, and whether DA1 (the end marker) arrived.
 func parseProbeReplies(buf []byte, res *probeResult) (user, pending []byte, done bool) {
 	for i := 0; i < len(buf); {
-		if buf[i] != 0x1b || i+1 >= len(buf) { user = append(user, buf[i]); i++; continue }
+		if buf[i] != 0x1b { user = append(user, buf[i]); i++; continue }
+		if i+1 >= len(buf) { return user, buf[i:], done }
 		switch j := i + 1; buf[j] {
 		case '_':
 			end := bytes.Index(buf[j:], []byte("\x1b\\")); if end < 0 { return user, buf[i:], done }
 			if body := buf[j+1 : j+end]; len(body) > 0 && body[0] == 'G' { if bytes.Contains(body, []byte("i=31")) && bytes.Contains(body, []byte(";OK")) { res.Kitty = true } } else { user = append(user, buf[i:j+end+2]...) }; i = j + end + 2
 		case '[':
 			k := j + 1; for k < len(buf) && buf[k] >= 0x30 && buf[k] <= 0x3F { k++ }
-			if k >= len(buf) { if k > j+1 && (buf[j+1] == '?' || buf[j+1] == '6') { return user, buf[i:], done }; return append(user, buf[i:]...), nil, done }
+			if k >= len(buf) { if k == j+1 || buf[j+1] == '?' || buf[j+1] == '6' { return user, buf[i:], done }; return append(user, buf[i:]...), nil, done }
 			params, fin := buf[j+1:k], buf[k]
 			switch {
 			case fin == 'c' && len(params) > 0 && params[0] == '?': for _, p := range bytes.Split(params[1:], []byte{';'}) { if string(p) == "4" { res.Sixel = true } }; done = true
@@ -92,24 +93,68 @@ func parseProbeReplies(buf []byte, res *probeResult) (user, pending []byte, done
 func capProbeQueryForOS(goos string, getenv func(string) string) string {
 	if getenv == nil { getenv = os.Getenv }
 	if goos != "windows" { return capProbeQuery }
-	if strings.TrimSpace(getenv("WT_SESSION")) != "" && strings.TrimSpace(getenv("TERM_PROGRAM")) == "" && strings.TrimSpace(getenv("WARP_IS_LOCAL_SHELL_SESSION")) == "" { return winSixelProbeQuery }
+	if strings.TrimSpace(getenv("WARP_IS_LOCAL_SHELL_SESSION")) != "" { return "" }
+	switch strings.ToLower(strings.TrimSpace(getenv("TERM_PROGRAM"))) {
+	case "windowsterminal", "windows terminal", "windows_terminal":
+		return winSixelProbeQuery
+	case "":
+		if strings.TrimSpace(getenv("WT_SESSION")) != "" { return winSixelProbeQuery }
+	}
 	return ""
 }
 
 // startCapProbe writes query and tees in through a filter that swallows probe replies (even late ones, within probeWindow)
 // while forwarding every user keystroke/mouse byte unchanged to the returned reader; the parsed result is delivered once on res.
-func startCapProbe(in io.Reader, out io.Writer, query string) *probeReader {
-	p, start := &probeReader{ch: make(chan []byte, 64), res: make(chan probeResult, 1)}, time.Now(); _, _ = io.WriteString(out, query)
+func startCapProbe(ctx context.Context, in io.Reader, out io.Writer, query string) *probeReader {
+	p := &probeReader{ch: make(chan []byte, 64), res: make(chan probeResult, 1)}
+	_, _ = io.WriteString(out, query)
+	chunks := make(chan []byte, 8)
 	go func() {
-		defer close(p.ch); var res probeResult; var pend []byte; probing, buf := true, make([]byte, 4096)
+		defer close(chunks)
+		buf := make([]byte, 4096)
 		for {
 			n, err := in.Read(buf)
 			if n > 0 {
-				data := append(pend, buf[:n]...); pend = nil
-				if probing { user, rest, done := parseProbeReplies(data, &res); if done || time.Since(start) > probeWindow { probing = false; p.res <- res; user = append(user, rest...); rest = nil }; pend, data = append([]byte(nil), rest...), user }
-				if len(data) > 0 { p.ch <- append([]byte(nil), data...) }
+				select { case chunks <- bytes.Clone(buf[:n]): case <-ctx.Done(): return }
 			}
-			if err != nil { if len(pend) > 0 { p.ch <- pend }; if probing { p.res <- res }; return }
+			if err != nil { return }
+		}
+	}()
+	go func() {
+		defer close(p.ch)
+		var res probeResult
+		var pending []byte
+		timer := time.NewTimer(probeWindow)
+		defer timer.Stop()
+		deadline := timer.C
+		var partial <-chan time.Time
+		for {
+			var data []byte
+			eof := false
+			select {
+			case <-ctx.Done(): return
+			case <-deadline:
+				p.res <- res
+				data, pending, deadline, partial = pending, nil, nil, nil
+			case <-partial:
+				// A standalone Esc must still reach the normal key decoder.
+				data, pending, partial = pending, nil, nil
+			case chunk, ok := <-chunks:
+				data, eof = chunk, !ok
+				if deadline != nil {
+					var done bool
+					data, pending, done = parseProbeReplies(append(pending, data...), &res)
+					partial = nil
+					if done || eof {
+						p.res <- res
+						data, pending, deadline = append(data, pending...), nil, nil
+					} else if len(pending) != 0 {
+						partial = time.After(probeWait)
+					}
+				}
+			}
+			if len(data) > 0 { select { case p.ch <- data: case <-ctx.Done(): return } }
+			if eof { return }
 		}
 	}()
 	return p
@@ -119,7 +164,7 @@ func (p *probeReader) Read(b []byte) (int, error) { for len(p.cur) == 0 { c, ok 
 func NewState(opts Options) *State { sid := actions.ResolveSessionID(""); if ex := strings.TrimSpace(opts.SessionID); ex != "" { sid = core.SanitizeID(ex) }; pm := protoMap[strings.ToLower(strings.TrimSpace(opts.Protocol))]; if pm == "" { pm = "auto" }; np := ""; if isHD(pm) { np = pm }; st := &State{Opts: opts, SessionID: sid, Zoom: 1, ProtocolMode: pm, nativeProtocol: np, cache: map[placementCacheKey]*media.HiResPlacement{}}; st.Reload(); return st }
 func (s *State) Close() { s.removeClipTemp() }
 func (s *State) EffectiveProtocol() string { if s == nil { return resolveGraphicsProtocol("auto") }; return resolveGraphicsProtocol(s.ProtocolMode) }
-func (s *State) removeClipTemp() { if s == nil || s.clipTempPath == "" { return }; old := s.clipTempPath; _ = os.Remove(old); s.clipTempPath = ""; for k := range s.cache { if k.path == old { delete(s.cache, k) } } }
+func (s *State) removeClipTemp() { if s == nil || s.clipTempPath == "" { return }; old := s.clipTempPath; _ = os.Remove(old); s.clipTempPath, s.clipTempHash = "", ""; for k := range s.cache { if k.path == old { delete(s.cache, k) } } }
 func (s *State) HitTest(x, y int) (core.Rect, bool) { if s != nil { for i := len(s.LastOutput.Rects) - 1; i >= 0; i-- { if r := s.LastOutput.Rects[i]; r.ActionURI != "" && r.Contains(x, y) { return r, true } } }; return core.Rect{}, false }
 func (s *State) Reload() {
 	if s == nil { return }; prevID, projDir := "", ""; if s.initialized && s.Selected >= 0 && s.Selected < len(s.Items) { prevID = s.Items[s.Selected].ID }
@@ -127,20 +172,28 @@ func (s *State) Reload() {
 	cfg := config.Load(projDir); var ui core.SessionUIState; if core.ReadJSONSafe(core.SessionStatePath(s.SessionID), &ui) != nil && hasSnap { ui = snap.UI }; if th := strings.TrimSpace(ui.ActiveTheme); th != "" { cfg.Theme = th }; cfg.Language = telemetry.ResolveEffectiveLanguage(cfg.Language, ui); s.Config, s.UI = cfg, ui
 	staged, _ := media.ListStaged(s.SessionID); items, seen := make([]ViewerItem, 0, len(staged)+1), map[string]struct{}{}
 	for i, it := range staged { idx, name, id := it.Index, strings.TrimSpace(it.Name), strings.TrimSpace(it.ID); if idx <= 0 { idx = i + 1 }; if name == "" && it.Path != "" { name = filepath.Base(it.Path) }; if id == "" { id = strconv.Itoa(idx) }; w, h, tok, sz := it.Width, it.Height, it.EstTokens, it.Bytes; if it.Path != "" && (w <= 0 || h <= 0 || sz <= 0) { if info, e := os.Stat(it.Path); e == nil && sz <= 0 { sz = info.Size() }; if w <= 0 || h <= 0 { if hdr, e := media.InspectImageFile(it.Path); e == nil { w, h = hdr.Width, hdr.Height; if tok <= 0 { tok = hdr.EstTokens } } } }; if norm := canonPath(it.Path); norm != "" { seen[norm] = struct{}{} }; items = append(items, ViewerItem{"staged", id, idx, name, it.Path, it.Mime, it.Source, w, h, sz, tok, it.Pinned}) }
-	s.removeClipTemp(); if isClipTarget(s.Opts.InitialTargetID) { if ci, ok := s.loadClipItem(seen); ok { ci.Index = len(items) + 1; items = append(items, ci) } } else if len(items) == 0 && strings.TrimSpace(s.Opts.InitialTargetID) == "" && !s.Opts.Dump { if ci, ok := s.loadCachedClipItem(seen); ok { ci.Index = 1; items = append(items, ci) } }
+	if isClipTarget(s.Opts.InitialTargetID) { if ci, ok := s.loadClipItem(seen); ok { ci.Index = len(items) + 1; items = append(items, ci) } } else if len(items) == 0 && strings.TrimSpace(s.Opts.InitialTargetID) == "" && !s.Opts.Dump { if ci, ok := s.loadCachedClipItem(seen); ok { ci.Index = 1; items = append(items, ci) } }
+	if s.clipTempPath != "" && (len(items) == 0 || items[len(items)-1].Path != s.clipTempPath) { s.removeClipTemp() }
 	s.Items = items; if !s.initialized { s.initialized, s.Selected = true, max(0, matchTarget(s.Items, s.Opts.InitialTargetID)); return }; if len(s.Items) == 0 { s.Selected = 0; return }; if prevID != "" { if idx := matchTarget(s.Items, prevID); idx >= 0 { s.Selected = idx; return } }; s.Selected = min(len(s.Items)-1, max(0, s.Selected))
 }
 func (s *State) loadClipItem(seen map[string]struct{}) (ViewerItem, bool) {
 	var clip *core.ClipboardMedia; if strings.TrimSpace(os.Getenv("AGY_HUD_MOCK_CLIPBOARD")) == "" { var c core.ClipboardMedia; if core.ReadJSONSafe(core.ClipboardCachePath(), &c) == nil && c.HasImage && c.Path != "" { if _, e := os.Stat(c.Path); e == nil { clip = &c } } }; if clip == nil { if p, e := media.ProbeClipboard(false); e == nil && p != nil && p.HasImage { clip = p } }; if clip == nil || !clip.HasImage { return ViewerItem{}, false }
-	p, w, h, tok, sz, mime, name := strings.TrimSpace(clip.Path), clip.Width, clip.Height, clip.EstTokens, clip.Bytes, clip.Mime, strings.TrimSpace(clip.Name); if p != "" { if _, e := os.Stat(p); e != nil { p = "" } }; if p == "" && s.clipTempPath != "" { if _, e := os.Stat(s.clipTempPath); e == nil { p = s.clipTempPath } }
-	if p == "" { raw, rn, rm, err := media.ReadClipboardImageWithMeta(); if err != nil || len(raw) == 0 { return ViewerItem{}, false }; if rn != "" && name == "" { name = rn }; if rm != "" && mime == "" { mime = rm }; if hdr, e := media.InspectImageBytes(raw); e == nil { if w <= 0 || h <= 0 { w, h = hdr.Width, hdr.Height }; if tok <= 0 { tok = hdr.EstTokens }; if mime == "" { mime = hdr.Mime } }; sz = int64(len(raw)); ext := ".png"; if mime == "image/jpeg" { ext = ".jpg" } else if mime == "image/gif" { ext = ".gif" }; tf, e := os.CreateTemp("", "agy-hud-clip-*"+ext); if e != nil { return ViewerItem{}, false }; if _, we := tf.Write(raw); we != nil || tf.Close() != nil { _ = os.Remove(tf.Name()); return ViewerItem{}, false }; s.clipTempPath, p = tf.Name(), tf.Name() }
+	p, w, h, tok, sz, mime, name := strings.TrimSpace(clip.Path), clip.Width, clip.Height, clip.EstTokens, clip.Bytes, clip.Mime, strings.TrimSpace(clip.Name); if p != "" { if _, e := os.Stat(p); e != nil { p = "" } }; if p == "" && s.clipTempPath != "" && clip.SHA256 != "" && clip.SHA256 == s.clipTempHash { if _, e := os.Stat(s.clipTempPath); e == nil { p = s.clipTempPath } }
+	if p == "" { raw, rn, rm, err := media.ReadClipboardImageWithMeta(); if err != nil || len(raw) == 0 { return ViewerItem{}, false }; if rn != "" && name == "" { name = rn }; if rm != "" && mime == "" { mime = rm }; if hdr, e := media.InspectImageBytes(raw); e == nil { if w <= 0 || h <= 0 { w, h = hdr.Width, hdr.Height }; if tok <= 0 { tok = hdr.EstTokens }; if mime == "" { mime = hdr.Mime } }; sz = int64(len(raw)); ext := ".png"; if mime == "image/jpeg" { ext = ".jpg" } else if mime == "image/gif" { ext = ".gif" }; tf, e := os.CreateTemp("", "agy-hud-clip-*"+ext); if e != nil { return ViewerItem{}, false }; _, we := tf.Write(raw); if ce := tf.Close(); we != nil || ce != nil { _ = os.Remove(tf.Name()); return ViewerItem{}, false }; s.removeClipTemp(); s.clipTempPath, s.clipTempHash, p = tf.Name(), media.SHA256Hex(raw), tf.Name() }
 	if norm := canonPath(p); norm != "" { if _, dup := seen[norm]; dup { if p == s.clipTempPath { s.removeClipTemp() }; return ViewerItem{}, false }; seen[norm] = struct{}{} }
 	if name == "" { name = filepath.Base(p) }; if name == "" || name == "." { name = "clipboard.png" }; if (w <= 0 || h <= 0) && p != "" { if hdr, e := media.InspectImageFile(p); e == nil { w, h = hdr.Width, hdr.Height; if tok <= 0 { tok = hdr.EstTokens }; if mime == "" { mime = hdr.Mime } } }; if sz <= 0 && p != "" { if info, e := os.Stat(p); e == nil { sz = info.Size() } }
 	return ViewerItem{"clipboard", "clipboard", 0, name, p, mime, "clipboard", w, h, sz, tok, false}, true
 }
 func (s *State) loadCachedClipItem(seen map[string]struct{}) (ViewerItem, bool) {
 	var c core.ClipboardMedia
-	if core.ReadJSONSafe(core.ClipboardCachePath(), &c) != nil || !c.HasImage || strings.TrimSpace(c.Path) == "" { return ViewerItem{}, false }
+	if core.ReadJSONSafe(core.ClipboardCachePath(), &c) != nil || !c.HasImage { return ViewerItem{}, false }
+	// Windows screenshots are bitmaps with no filesystem path. Alt+I opens
+	// without a target, so a positive cache entry needs the same materialization
+	// as an explicit clipboard click. Never probe an empty or unknown clipboard.
+	if strings.TrimSpace(c.Path) == "" {
+		if runtime.GOOS == "windows" { return s.loadClipItem(seen) }
+		return ViewerItem{}, false
+	}
 	p := strings.TrimSpace(c.Path); info, err := os.Stat(p); if err != nil || info.IsDir() { return ViewerItem{}, false }
 	if norm := canonPath(p); norm != "" { if _, dup := seen[norm]; dup { return ViewerItem{}, false }; seen[norm] = struct{}{} }
 	name, w, h, tok, sz, mime := strings.TrimSpace(c.Name), c.Width, c.Height, c.EstTokens, c.Bytes, c.Mime
@@ -296,7 +349,7 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	if probeQ := capProbeQueryForOS(runtime.GOOS, os.Getenv); probeQ != "" {
 		if env := strings.ToLower(strings.TrimSpace(os.Getenv("AGY_HUD_IMAGE_PROTOCOL"))); st.ProtocolMode == "auto" && (env == "" || env == "auto") && os.Getenv("TMUX") == "" && os.Getenv("ZELLIJ") == "" && os.Getenv("ZELLIJ_SESSION_NAME") == "" && resolveGraphicsProtocol("auto") == "halfblock" && (modalChild || (outFD >= 0 && term.IsTerminal(outFD))) {
-			pr := startCapProbe(in, out, probeQ); in = pr; tm := time.NewTimer(probeWait); select { case r := <-pr.res: applyProbe(r); case <-tm.C: probeCh = pr.res }; tm.Stop()
+			pr := startCapProbe(ctx, in, out, probeQ); in = pr; tm := time.NewTimer(probeWait); select { case r := <-pr.res: applyProbe(r); case <-tm.C: probeCh = pr.res }; tm.Stop()
 		}
 	}
 	redraw := func(forceFull bool) {

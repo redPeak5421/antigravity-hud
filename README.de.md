@@ -72,6 +72,8 @@ Unterstützte moderne Terminals (automatische TrueColor-Erkennung, SGR-Maus, DEC
 - **iTerm2 Inline Images (OSC 1337):** iTerm2, WezTerm, Rio, Tabby
 - **24-Bit-TrueColor-Halbblock (`▀`) & Universalmodus:** Windows Terminal, Alacritty, Warp, Foot, Hyper, macOS Terminal.app, VS Code, Cursor, Zed, JetBrains (`JediTerm`), VTE/GNOME Terminal, Contour, ConEmu/Cmder, `tmux`, GNU `screen` und Zellij
 
+**Windows** — In CMD oder ohne `agy`-Hook aktiviert `antigravity-hud wrap` die Maussteuerung. `AGY_HUD_ALTSCREEN=0` deaktiviert den automatischen Wechsel zum alternativen Bildschirm. Mintty benötigt `stty.exe` im PATH.
+
 ## Installation
 
 Ein-Befehl-Installation direkt von GitHub unter **Windows (PowerShell / CMD / Git Bash), macOS, Linux und WSL2** — ohne Vorbedingungen und ohne manuelles Installationsskript:

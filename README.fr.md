@@ -72,6 +72,8 @@ Terminaux modernes pris en charge (détection automatique TrueColor, souris SGR,
 - **Images en ligne iTerm2 (OSC 1337) :** iTerm2, WezTerm, Rio, Tabby
 - **Demi-blocs TrueColor 24 bits (`▀`) & mode universel :** Windows Terminal, Alacritty, Warp, Foot, Hyper, macOS Terminal.app, VS Code, Cursor, Zed, JetBrains (`JediTerm`), VTE/GNOME Terminal, Contour, ConEmu/Cmder, `tmux`, GNU `screen` et Zellij
 
+**Windows** — Dans CMD ou sans le hook `agy`, lancez `antigravity-hud wrap` pour activer les clics. `AGY_HUD_ALTSCREEN=0` désactive le passage automatique à l’écran alternatif. Mintty nécessite `stty.exe` dans le PATH.
+
 ## Installation
 
 Installation en une commande depuis GitHub sur **Windows (PowerShell / CMD / Git Bash), macOS, Linux et WSL2** — sans aucun outil préalable ni script manuel :

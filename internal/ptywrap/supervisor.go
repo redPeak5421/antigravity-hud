@@ -55,7 +55,14 @@ func Run(ctx context.Context, opts Options) (int, error) {
 	if ctx == nil { ctx = context.Background() }; if strings.TrimSpace(opts.AgyBin) == "" { return 1, &OpenError{Err: errors.New("ptywrap: empty agy binary path")} }
 	in, out, wid := opts.Stdin, opts.Stdout, strings.TrimSpace(opts.WrapID); if in == nil { in = os.Stdin }; if out == nil { out = os.Stdout }; if wid == "" { wid = fmt.Sprintf("agy-pty-%d", os.Getpid()) }
 	rows, cols, xp, yp := detectInitialTTYSize(out, in); if opts.Rows > 0 { rows = opts.Rows }; if opts.Cols > 0 { cols = opts.Cols }
-	if !opts.SkipRawMode { if f, ok := in.(*os.File); ok && term.IsTerminal(int(f.Fd())) { if rs, err := term.EnableRawMode(int(f.Fd())); err == nil { defer func() { _ = rs.Restore() }() } } }
+	if f, ok := in.(*os.File); ok && !opts.SkipRawMode && term.IsTerminal(int(f.Fd())) {
+		rs, err := term.EnableRawMode(int(f.Fd()))
+		if err == nil {
+			defer func() { _ = rs.Restore() }()
+		} else if runtime.GOOS == "windows" {
+			return 0, &OpenError{Err: err}
+		}
+	}
 	sess, err := openPTYSession(rows, cols, xp, yp); if err != nil { return 0, &OpenError{Err: err} }; defer func() { _ = sess.Close() }()
 	loopCtx, cancelLoop := context.WithCancel(ctx); defer cancelLoop(); stdinCh := make(chan []byte, 32)
 	go func() { defer close(stdinCh); var buf [4096]byte; for { n, rerr := in.Read(buf[:]); if n > 0 { select { case stdinCh <- cloneBytes(buf[:n]): case <-loopCtx.Done(): return } }; if rerr != nil { return } } }()
@@ -378,7 +385,7 @@ func (s *supervisor) openModalWithRunner(liveArgs []string, runFn func(context.C
 		_ = inR.Close(); close(closed)
 		s.outMu.Lock(); s.stopScrollTimerLocked(); s.stopHoverTimerLocked(); s.mouseSuspended = false; s.tracker.SetMouseSuspended(false); s.hoveredID, s.hoveredH, s.hasHoverPos = "", 0, false
 		s.mu.Lock(); buf := cloneBytes(s.modalBuf); s.modalBuf, s.modalActive, s.modalInCh = s.modalBuf[:0], false, nil; exited := s.childExited; s.mu.Unlock()
-		if !s.stdoutClosed { if hostAlt && !exited { _, _ = s.realStdout.Write(seqAltScreenEnterB) }; if len(buf) > 0 { prev := s.tracker.InSyncOutput(); if cleaned, saw, inSync := s.tracker.ProcessWithMeta(buf); len(cleaned) > 0 { s.writeSyncWrappedLocked(cleaned, saw && !prev && !inSync) } }; if !exited { if s.tracker.AltScreen() { _, _ = s.realStdout.Write(seqAltScreenEnterB) }; if runtime.GOOS == "windows" { _, _ = s.realStdout.Write(seqDisableWin32InputB) }; _, _ = s.realStdout.Write(seqEnableClickMouseB) } }
+		if !s.stdoutClosed { if hostAlt && !exited { _, _ = s.realStdout.Write(seqAltScreenEnterB) }; if len(buf) > 0 { prev := s.tracker.InSyncOutput(); if cleaned, saw, inSync := s.tracker.ProcessWithMeta(buf); len(cleaned) > 0 { s.writeSyncWrappedLocked(cleaned, saw && !prev && !inSync) } }; if !exited { if runtime.GOOS == "windows" { _, _ = s.realStdout.Write(seqDisableWin32InputB) }; _, _ = s.realStdout.Write(seqEnableClickMouseB) } }
 		s.outMu.Unlock(); requeue := func(b []byte) { if len(b) > 0 && !exited { select { case s.reinjectCh <- b: default: } } }
 		if b, ok := <-pumpDone; ok { requeue(b) }; for { select { case b := <-inCh: requeue(b); default: goto drained } }
 	drained:
@@ -463,10 +470,21 @@ func matchClipboardPasteInput(data []byte) (isP, ctrlOnly, pressOnly, relOnly, p
 func findUnmodifiedEnterSpan(data []byte) (int, int, bool) { for i := 0; i < len(data); { if data[i] == 0x1b { if i+1 < len(data) && (data[i+1] == '\r' || data[i+1] == '\n') { i += 2; continue }; if i+1 < len(data) && data[i+1] == '[' { if cons, inc := scanGenericCSI(data[i:]); !inc && cons > 0 { if k, ok := decodeEnhancedKeySeq(data[i : i+cons]); ok && (k.codepoint == 13 || k.codepoint == 10 || k.codepoint == 57414) && k.modBits == 0 && k.eventType != 3 { return i, i + cons, true }; i += cons; continue } }; i++; continue }; if data[i] == '\r' || data[i] == '\n' { return i, i + 1, true }; i++ }; return -1, -1, false }
 func findUnmodifiedEnterIndex(data []byte) int { s, _, ok := findUnmodifiedEnterSpan(data); if !ok { return -1 }; return s }
 func parsePastedImagePaths(payload []byte) []string {
+	// Native Windows drop payloads use backslashes as path separators.
+	// Try them literally before applying shell escape rules.
+	if runtime.GOOS == "windows" && bytes.ContainsRune(payload, '\\') {
+		// Explorer quotes only paths containing spaces in a multi-file drop.
+		// Normalize separators before tokenization so unquoted paths survive.
+		if !bytes.ContainsRune(payload, '"') {
+			if paths := resolveAllRasterImagePaths(strings.Fields(string(payload))); len(paths) > 0 { return paths }
+		} else if toks, ok := splitShellPasteTokens(filepath.ToSlash(string(payload))); ok {
+			if paths := resolveAllRasterImagePaths(toks); len(paths) > 0 { return paths }
+		}
+	}
 	tr := strings.TrimSpace(string(payload)); if tr == "" { return nil }; if toks, ok := splitShellPasteTokens(tr); ok && len(toks) > 0 && len(toks) <= maxPastedImagePaths { if r := resolveAllRasterImagePaths(toks); len(r) > 0 { return r } }
 	var lt []string; for _, ln := range strings.Split(strings.ReplaceAll(tr, "\r\n", "\n"), "\n") { if ln = strings.TrimSpace(ln); ln == "" { continue }; if len(ln) >= 2 && ((ln[0] == '\'' && ln[len(ln)-1] == '\'') || (ln[0] == '"' && ln[len(ln)-1] == '"')) { ln = ln[1 : len(ln)-1] }; if lt = append(lt, ln); len(lt) > maxPastedImagePaths { return nil } }; return resolveAllRasterImagePaths(lt)
 }
-func resolveAllRasterImagePaths(toks []string) []string { if len(toks) == 0 || len(toks) > maxPastedImagePaths { return nil }; out := make([]string, 0, len(toks)); for _, t := range toks { if t = strings.TrimSpace(t); t == "" { return nil }; if strings.HasPrefix(strings.ToLower(t), "file://") { if u, e := url.Parse(t); e == nil && u.Scheme == "file" && u.Path != "" && (u.Host == "" || strings.EqualFold(u.Host, "localhost")) { t = u.Path } }; c := filepath.Clean(core.ExpandHome(t)); if !isRasterImageExt(c) { return nil }; if info, e := os.Stat(c); e != nil || !info.Mode().IsRegular() { return nil }; out = append(out, c) }; return out }
+func resolveAllRasterImagePaths(toks []string) []string { if len(toks) == 0 || len(toks) > maxPastedImagePaths { return nil }; out := make([]string, 0, len(toks)); for _, t := range toks { if t = strings.TrimSpace(t); t == "" { return nil }; if strings.HasPrefix(strings.ToLower(t), "file://") { p, ok := core.LocalFileURLPath(t); if !ok { return nil }; t = p }; c := filepath.Clean(core.ExpandHome(t)); if !isRasterImageExt(c) { return nil }; if info, e := os.Stat(c); e != nil || !info.Mode().IsRegular() { return nil }; out = append(out, c) }; return out }
 func isRasterImageExt(p string) bool { switch strings.ToLower(filepath.Ext(p)) { case ".png", ".jpg", ".jpeg", ".gif", ".webp": return true }; return false }
 func splitShellPasteTokens(s string) ([]string, bool) {
 	var toks []string; var cur strings.Builder; var q byte; inT := false

@@ -92,7 +92,7 @@ func TestCLIEndToEndFastPathAndZeroNetHTTP(t *testing.T) {
 	es, _ := os.ReadDir("../../internal/updater"); for _, e := range es { if strings.HasSuffix(e.Name(), ".go") && !strings.HasSuffix(e.Name(), "_test.go") { checkAST(filepath.Join("../../internal/updater", e.Name()), "net/http", "crypto/tls") } }
 }
 
-func TestInjectWarpAltScreenArgsAndSubcommands(t *testing.T) {
+func TestInjectAltScreenArgsAndSubcommands(t *testing.T) {
 	for _, sub := range []string{"agent", "agents", "changelog", "install", "mcp", "mic-serve", "models", "remote-control", "update"} {
 		if !isNonInteractiveAgyArgs([]string{sub}) { t.Fatalf("expected non-interactive subcommand %q", sub) }
 	}
@@ -101,38 +101,45 @@ func TestInjectWarpAltScreenArgsAndSubcommands(t *testing.T) {
 	stPath := filepath.Join(t.TempDir(), "settings.json")
 	_ = os.WriteFile(stPath, []byte(`{"model":"auto"}`), 0o600)
 
-	// Non-Warp terminal leaves args untouched
-	if got := injectWarpAltScreenArgs([]string{"-c"}, envOf(map[string]string{"TERM_PROGRAM": "WezTerm"}), stPath); len(got) != 1 || got[0] != "-c" {
+	// Windows uses ConPTY even without a terminal-specific environment marker.
+	for _, env := range []map[string]string{{}, {"WT_SESSION": "id"}, {"TERM_PROGRAM": "vscode"}, {"TERM_PROGRAM": "WezTerm"}, {"ConEmuANSI": "ON"}} {
+		got := injectAltScreenArgs("windows", []string{"-c"}, envOf(env), stPath)
+		if len(got) != 3 || got[0] != "--settings" || got[1] != `{"altScreenMode":"always"}` || got[2] != "-c" {
+			t.Fatalf("Windows %v: %q", env, got)
+		}
+	}
+	// Other Unix terminals leave args untouched
+	if got := injectAltScreenArgs("linux", []string{"-c"}, envOf(map[string]string{"TERM_PROGRAM": "WezTerm"}), stPath); len(got) != 1 || got[0] != "-c" {
 		t.Fatalf("non-warp args=%v", got)
 	}
 	// Warp terminal injects --settings {"altScreenMode":"always"} before user args
 	for _, wenv := range []map[string]string{{"TERM_PROGRAM": "WarpTerminal"}, {"WARP_IS_LOCAL_SHELL_SESSION": "1"}, {"WARP_TERMINAL_SESSION_UUID": "abc"}} {
-		got := injectWarpAltScreenArgs([]string{"-c"}, envOf(wenv), stPath)
+		got := injectAltScreenArgs("linux", []string{"-c"}, envOf(wenv), stPath)
 		if len(got) != 3 || got[0] != "--settings" || got[1] != `{"altScreenMode":"always"}` || got[2] != "-c" {
 			t.Fatalf("warp %v args=%v", wenv, got)
 		}
 	}
 	// Respects AGY_HUD_ALTSCREEN=0 opt-out
-	if got := injectWarpAltScreenArgs([]string{"-c"}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal", "AGY_HUD_ALTSCREEN": "0"}), stPath); len(got) != 1 {
+	if got := injectAltScreenArgs("linux", []string{"-c"}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal", "AGY_HUD_ALTSCREEN": "0"}), stPath); len(got) != 1 {
 		t.Fatalf("opt-out args=%v", got)
 	}
 	// Respects explicit CLI --settings
-	if got := injectWarpAltScreenArgs([]string{"--settings", `{"altScreenMode":"never"}`}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal"}), stPath); len(got) != 2 {
+	if got := injectAltScreenArgs("linux", []string{"--settings", `{"altScreenMode":"never"}`}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal"}), stPath); len(got) != 2 {
 		t.Fatalf("explicit --settings args=%v", got)
 	}
-	if got := injectWarpAltScreenArgs([]string{"--settings=foo.json"}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal"}), stPath); len(got) != 1 {
+	if got := injectAltScreenArgs("linux", []string{"--settings=foo.json"}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal"}), stPath); len(got) != 1 {
 		t.Fatalf("explicit --settings= args=%v", got)
 	}
 	// settings.json "auto" still upgrades to "always" in Warp; explicit "never"/"always" is respected unless AGY_HUD_ALTSCREEN forces it
 	_ = os.WriteFile(stPath, []byte(`{"altScreenMode":"auto"}`), 0o600)
-	if got := injectWarpAltScreenArgs([]string{"-c"}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal"}), stPath); len(got) != 3 || got[0] != "--settings" || got[1] != `{"altScreenMode":"always"}` {
+	if got := injectAltScreenArgs("linux", []string{"-c"}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal"}), stPath); len(got) != 3 || got[0] != "--settings" || got[1] != `{"altScreenMode":"always"}` {
 		t.Fatalf("settings.json auto args=%v", got)
 	}
 	_ = os.WriteFile(stPath, []byte(`{"altScreenMode":"never"}`), 0o600)
-	if got := injectWarpAltScreenArgs([]string{"-c"}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal"}), stPath); len(got) != 1 {
+	if got := injectAltScreenArgs("linux", []string{"-c"}, envOf(map[string]string{"TERM_PROGRAM": "WarpTerminal"}), stPath); len(got) != 1 {
 		t.Fatalf("settings.json never args=%v", got)
 	}
-	if got := injectWarpAltScreenArgs([]string{"-c"}, envOf(map[string]string{"AGY_HUD_ALTSCREEN": "always"}), stPath); len(got) != 3 || got[0] != "--settings" {
+	if got := injectAltScreenArgs("linux", []string{"-c"}, envOf(map[string]string{"AGY_HUD_ALTSCREEN": "always"}), stPath); len(got) != 3 || got[0] != "--settings" {
 		t.Fatalf("force env args=%v", got)
 	}
 }

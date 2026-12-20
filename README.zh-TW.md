@@ -72,6 +72,8 @@
 - **iTerm2 內聯圖像（OSC 1337）：** iTerm2、WezTerm、Rio、Tabby
 - **24 位元真彩半塊字元（`▀`）與通用模式：** Windows Terminal、Alacritty、Warp、Foot、Hyper、macOS Terminal.app、VS Code、Cursor、Zed、JetBrains（`JediTerm`）、VTE/GNOME Terminal、Contour、ConEmu/Cmder、`tmux`、GNU `screen`（含 OSC 52 DCS 透傳）與 Zellij
 
+**Windows** — 在 CMD 或未載入 `agy` 掛鉤的 Shell 中，執行 `antigravity-hud wrap` 啟用單擊。設定 `AGY_HUD_ALTSCREEN=0` 可關閉自動切換替代畫面。Mintty 需要能從 PATH 找到 `stty.exe`。
+
 ## 一鍵安裝
 
 在 **Windows（PowerShell / CMD / Git Bash）、macOS、Linux 與 WSL2** 上均零前置依賴、無需複製倉庫或手動執行安裝指令稿，單條指令即可從 GitHub 安裝：

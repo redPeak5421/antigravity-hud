@@ -66,12 +66,43 @@ func (db *drawerCtx) dContext() {
 func (db *drawerCtx) dMedia() {
 	rc, cat := db.rc, db.cat; var ex *hdrBtn; if len(rc.snap.StagedMedia) > 0 { ex = &hdrBtn{lRef(lDrStageClr), uRef(uStageClr), rc.put(cat.DrawerMediaClearStagedTip), rc.ic.CloseX + " " + cat.BtnClearAll, cCrit} }
 	db.header(rc.ic.Media+" "+cat.DrawerMediaTitle, ex); tokU, isAsc := pick(cat.UnitTokShort != "", cat.UnitTokShort, "tok"), rc.cfg.IconMode == core.IconModeASCII; prevIc, pinIc, arr := pick(isAsc, "Z", "🔍"), pick(isAsc, "P", "📌"), pick(isAsc, "->", "→"); prevL, inW := prevIc+" "+cat.BtnPreview, pick(db.w-4 < 6, db.w, db.w-4); rBtnsW, hasAny := 9+visW(prevL)+visW(pinIc)+visW(rc.ic.CloseX), false
-	if rc.cfg.Display.ShowClipboard && rc.snap.Clipboard != nil && rc.snap.Clipboard.HasImage { hasAny = true; cb := rc.snap.Clipboard; db.row(func(rc *renderCtx) { rc.fg(cMedia, b2s(append(append(append(appTok(append(appBytes(append(strconv.AppendInt(append(strconv.AppendInt(append(append(append(append(rc.sb1[:0], rc.ic.Clipboard...), ' '), cat.MediaClipboard...), ": "...), int64(cb.Width), 10), "×"...), int64(cb.Height), 10), " ("...), cb.Bytes), " · ~"...), cb.EstTokens), ' '), tokU...), ") "...))); rc.btn(lRef(lDrClipPrev), prevL, cAccent, uRef(uClipPrev), strRef{}, rc.put(cat.DrawerMediaClipPreviewTip)); rc.sp(); rc.btn(lRef(lDrClipOpt), rc.ic.CompactBolt+" "+cat.BtnCompress, cWarn, uRef(uClipOpt), strRef{}, rc.put(cat.DrawerMediaClipCompressTip)); rc.sp(); rc.btn(lRef(lDrClipClr), rc.ic.CloseX+" "+cat.BtnClear, cCrit, uRef(uClipClr), strRef{}, rc.put(cat.DrawerMediaClipClearTip)) }) }
+	if inW-rBtnsW < 9 {
+		rBtnsW -= visW(prevL) - visW(prevIc)
+		prevL = prevIc
+	}
+	if inW-rBtnsW < 3 {
+		prevL, pinIc, rBtnsW = "Z", "P", 11 + visW(rc.ic.CloseX)
+	}
+	if rc.cfg.Display.ShowClipboard && rc.snap.Clipboard != nil && rc.snap.Clipboard.HasImage {
+		hasAny = true
+		cb := rc.snap.Clipboard
+		info := b2s(append(append(append(appTok(append(appBytes(append(strconv.AppendInt(append(strconv.AppendInt(append(append(append(append(rc.sb1[:0], rc.ic.Clipboard...), ' '), cat.MediaClipboard...), ": "...), int64(cb.Width), 10), "×"...), int64(cb.Height), 10), " ("...), cb.Bytes), " · ~"...), cb.EstTokens), ' '), tokU...), ") "...))
+		preview, compress, clear := prevL, rc.ic.CompactBolt+" "+cat.BtnCompress, rc.ic.CloseX+" "+cat.BtnClear
+		// Reserve the full button spans before clipping metadata on small panes.
+		space := inW - 8 - visW(preview) - visW(compress) - visW(clear)
+		if space < visW(info) {
+			preview, compress, clear = prevIc, rc.ic.CompactBolt, rc.ic.CloseX
+			space = inW - 8 - visW(preview) - visW(compress) - visW(clear)
+		}
+		db.row(func(rc *renderCtx) {
+			if space >= visW(info) {
+				rc.fg(cMedia, info)
+			} else if space > 1 {
+				rc.fg(cMedia, truncTo(rc.sb3[:0], strings.TrimSpace(info), space-1))
+				rc.sp()
+			}
+			rc.btn(lRef(lDrClipPrev), preview, cAccent, uRef(uClipPrev), strRef{}, rc.put(cat.DrawerMediaClipPreviewTip))
+			rc.sp()
+			rc.btn(lRef(lDrClipOpt), compress, cWarn, uRef(uClipOpt), strRef{}, rc.put(cat.DrawerMediaClipCompressTip))
+			rc.sp()
+			rc.btn(lRef(lDrClipClr), clear, cCrit, uRef(uClipClr), strRef{}, rc.put(cat.DrawerMediaClipClearTip))
+		})
+	}
 	lim := min(6, len(rc.snap.StagedMedia))
 	for i := range lim {
 		m := rc.snap.StagedMedia[i]; hasAny = true; idxS := b2s(strconv.AppendInt(rc.sb2[:0], int64(pick(m.Index > 0, m.Index, i+1)), 10)); id := pick(m.ID != "", m.ID, idxS); var mb [64]byte; mp := mb[:0]; addM := func(fn func([]byte) []byte) { if len(mp) > 0 { mp = append(mp, " · "...) }; mp = fn(mp) }
 		if m.Width > 0 && m.Height > 0 { addM(func(b []byte) []byte { return strconv.AppendInt(append(strconv.AppendInt(b, int64(m.Width), 10), "×"...), int64(m.Height), 10) }) }; if m.Bytes > 0 { addM(func(b []byte) []byte { return appBytes(b, m.Bytes) }) }; if m.EstTokens > 0 { addM(func(b []byte) []byte { return append(append(appTok(append(b, '~'), m.EstTokens), ' '), tokU...) }) }
-		meta, pref := b2s(mp), "#"+idxS+" "; availP := inW - rBtnsW; availN := availP - len(pref) - pick(meta != "", 2+visW(meta), 0); pl := append(rc.sb1[:0], pref...); if availN >= 8 { pl = db.appPadCell(pl, m.Name, min(20, availN)); if meta != "" { pl = append(append(pl, "  "...), meta...) } } else { pl = append(pl, truncTo(rc.sb3[:0], m.Name, pick(availP-len(pref) >= 6, availP-len(pref), 8))...) }
+		meta, pref := b2s(mp), "#"+idxS+" "; availP := inW - rBtnsW; availN := availP - len(pref) - pick(meta != "", 2+visW(meta), 0); pl := append(rc.sb1[:0], pref...); if availN >= 8 { pl = db.appPadCell(pl, m.Name, min(20, availN)); if meta != "" { pl = append(append(pl, "  "...), meta...) } } else { pl = append(pl, truncTo(rc.sb3[:0], m.Name, availP-len(pref))...) }
 		vURI := rc.putActEsc("media/viewer/", id, false); var tip strRef; if meta != "" { tip = rc.put(m.Name, " (", meta, ")") } else { tip = rc.put(m.Name) }
 		db.row(func(rc *renderCtx) { rc.pill(rc.put("drawer.stage.item.", idxS), b2s(pl), cMedia, vURI, strRef{}, tip); rc.sp(); rc.btn(rc.put("drawer.stage.preview.", idxS), prevL, cAccent, vURI, strRef{}, rc.put(cat.BtnPreview, " ", m.Name)); rc.sp(); rc.btn(rc.put("drawer.stage.pin.", idxS), pinIc, pick(m.Pinned, cOK, cMuted), rc.putActEsc("stage/pin/", id, false), strRef{}, rc.put(pick(m.Pinned, cat.ViewerBtnPinned, cat.ViewerBtnPin), " ", m.Name)); rc.sp(); rc.btn(rc.put("drawer.stage.rm.", id), rc.ic.CloseX, cCrit, rc.putActEsc("stage/rm/", id, false), strRef{}, rc.put(cat.BtnRemove, " ", m.Name)) })
 	}

@@ -45,10 +45,49 @@ func TestGoldenParityAndInvariants(t *testing.T) {
 	for _, k := range core.AllDrawerKinds { for _, w := range []int{120, 72, 35} { s := makeRichSnapshot(); s.Config = core.PresetConfig(core.PresetFull); s.Config.Display.ShowClipboard = true; rec(fmt.Sprintf("drawer=%s/w=%d", k, w), RenderDrawer(s, k, w), w, true) }; sZ := makeRichSnapshot(); sZ.Config = core.PresetConfig(core.PresetFull); sZ.Config.Language, sZ.Config.Display.ShowClipboard = "zh-CN", true; rec(fmt.Sprintf("drawer=%s/zh-CN", k), RenderDrawer(sZ, k, 100), 100, true) }
 	rec("drawer-quota-ultra-120", RenderDrawer(mkU("gemini-4-neon", "Gemini 4 Neon", core.PresetFull, 120), core.DrawerQuota, 120), 120, true)
 	sA := makeRichSnapshot(); sA.Config = core.PresetConfig(core.PresetFull); sA.Config.IconMode = core.IconModeASCII; rec("drawer-media-ascii-120", RenderDrawer(sA, core.DrawerMedia, 120), 120, true)
-	chk("drawers", "55422d451446e633")
+	chk("drawers", "06ceac7582f24d14")
 	t.Setenv("AGY_HUD_OSC8", "1"); sO := makeRichSnapshot(); sO.TerminalWidth, sO.Config = 140, core.PresetConfig(core.PresetFull); sO.Config.OSC8Links, sO.Config.OSC8Actions = true, true; rec("osc8-full-140", Render(sO), 140, true); t.Setenv("AGY_HUD_OSC8", "")
 	for _, tier := range []string{"none", "ansi16", "ansi256"} { t.Setenv("AGY_HUD_COLOR_TIER", tier); s := makeRichSnapshot(); s.TerminalWidth, s.Config = 120, core.PresetConfig(core.PresetStandard); out := Render(s); if tier == "none" && strings.Contains(out.Text, "\x1b[") { t.Fatalf("tier=none leaked ANSI") }; rec("tier-"+tier, out, 120, false) }
 	chk("osc8_tiers", "640eeffdd24dad84")
+}
+
+func TestMediaDrawerNarrowPaneHitTargets(t *testing.T) {
+	t.Setenv("AGY_HUD_PTY_ACTIVE", "1")
+	t.Setenv("AGY_HUD_OSC8", "1")
+	s := makeRichSnapshot()
+	s.Config.Display.ShowClipboard, s.Config.OSC8Actions = true, true
+	s.StagedMedia[0].Name = "屏幕截图 #1 + 50%.png"
+	for _, lang := range core.BuiltInLanguages {
+		s.Config.Language = lang
+		for _, mode := range []core.IconMode{core.IconModeUnicode, core.IconModeNerdFont, core.IconModeASCII} {
+			s.Config.IconMode = mode
+			for _, cols := range []int{20, 21, 22, 28, 35, 42, 60, 72, 80, 120} {
+				out := RenderDrawer(s, core.DrawerMedia, cols)
+				if strings.Contains(out.Text, "\x1b]8;") {
+					t.Fatal("wrapper must handle hits without OSC 8")
+				}
+				want := map[string]string{
+					"drawer.clip.preview": "media/viewer/clipboard",
+					"drawer.clip.optimize": "clip/optimize",
+					"drawer.clip.clear": "clip/clear",
+					"drawer.stage.preview.1": "media/viewer/img-1",
+					"drawer.stage.pin.1": "stage/pin/img-1",
+					"drawer.stage.rm.img-1": "stage/rm/img-1",
+				}
+				for _, r := range out.Rects {
+					if act, ok := want[r.ID]; ok {
+						if r.W < 3 || r.X+r.W > cols-2 || r.ActionURI != "agy-hud://"+act+"?s="+s.ConversationID {
+							t.Fatalf("%s %s %d invalid target %+v", lang, mode, cols, r)
+						}
+						delete(want, r.ID)
+					}
+				}
+				if len(want) > 0 {
+					t.Fatalf("%s %s %d missing actions %v\n%s", lang, mode, cols, want, out.Text)
+				}
+			}
+		}
+	}
 }
 
 func TestHelpersEdgeCasesAndMediaIsolation(t *testing.T) {

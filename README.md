@@ -72,6 +72,8 @@ Supported modern terminals (automatic TrueColor / color-tier detection, SGR mous
 - **iTerm2 Inline Images (OSC 1337):** iTerm2, WezTerm, Rio, Tabby
 - **24-bit TrueColor Half-Block (`▀`) & Universal Mode:** Windows Terminal, Alacritty, Warp, Foot, Hyper, macOS Terminal.app, VS Code, Cursor, Zed, JetBrains (`JediTerm`), VTE/GNOME Terminal, Contour, ConEmu/Cmder, `tmux`, GNU `screen`, and Zellij
 
+**Windows** — For single clicks in CMD or without the `agy` hook, run `antigravity-hud wrap`. Set `AGY_HUD_ALTSCREEN=0` to disable automatic alternate screen selection. Mintty requires `stty.exe` on PATH.
+
 ## Install
 
 One-click install directly from GitHub on **Windows (PowerShell / CMD / Git Bash), macOS, Linux, and WSL2** — zero external prerequisites and no manual `install` script needed:

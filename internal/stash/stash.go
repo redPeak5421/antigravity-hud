@@ -24,7 +24,7 @@ func Push(convID, projectDir, text string, staged []core.StagedMediaItem) (*core
 		if data, err := os.ReadFile(it.Path); err == nil {
 			name := core.SanitizeID(filepath.Base(it.Name)); if name == "default" { name = filepath.Base(it.Path) }
 			dst := filepath.Join(core.StashesDir(), id, "media", fmt.Sprintf("%02d-%s", i+1, name)); if err := core.WriteBytesAtomic(dst, data, 0o600); err != nil { return nil, err }
-			it.Index, it.Path, it.URI, it.Bytes, it.SHA256 = len(stored)+1, dst, "file://"+dst, int64(len(data)), cmp.Or(it.SHA256, media.SHA256Hex(data)); stored = append(stored, it)
+			it.Index, it.Path, it.URI, it.Bytes, it.SHA256 = len(stored)+1, dst, core.FileURI(dst), int64(len(data)), cmp.Or(it.SHA256, media.SHA256Hex(data)); stored = append(stored, it)
 		}
 	}
 	title, _, _ := strings.Cut(strings.TrimLeft(text, " \t\r\n"), "\n")

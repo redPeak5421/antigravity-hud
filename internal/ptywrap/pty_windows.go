@@ -3,6 +3,7 @@
 package ptywrap
 
 import (
+	"github.com/redpeak5421/antigravity-hud/internal/term"
 	"context"; "errors"; "fmt"; "os"; "os/exec"; "path/filepath"; "runtime"; "strings"; "sync"; "sync/atomic"; "syscall"; "time"; "unsafe"
 )
 
@@ -22,13 +23,9 @@ var (
 	procUpdateProcThreadAttribute         = kernel32DLL.NewProc("UpdateProcThreadAttribute")
 	procDeleteProcThreadAttributeList     = kernel32DLL.NewProc("DeleteProcThreadAttributeList")
 	procCreateProcessW                    = kernel32DLL.NewProc("CreateProcessW")
-	procGetConsoleScreenBufferInfo        = kernel32DLL.NewProc("GetConsoleScreenBufferInfo")
 )
 
 type (
-	winCoord                struct{ X, Y int16 }
-	winSmallRect            struct{ Left, Top, Right, Bottom int16 }
-	consoleScreenBufferInfo struct{ Size, CursorPosition winCoord; Attributes uint16; Window winSmallRect; MaximumWindowSize winCoord }
 	startupInfoExW          struct{ StartupInfo syscall.StartupInfo; AttributeList unsafe.Pointer }
 	exitCodeError           struct{ code int }
 	winPTYSession           struct {
@@ -146,8 +143,8 @@ func (s *winPTYSession) Close() error {
 	return nil
 }
 func getTTYSize(fd uintptr) (uint16, uint16, uint16, uint16, error) {
-	var info consoleScreenBufferInfo
-	if r1, _, e1 := procGetConsoleScreenBufferInfo.Call(fd, uintptr(unsafe.Pointer(&info))); r1 == 0 { return 0, 0, 0, 0, e1 }
-	cols, rows := int(info.Window.Right)-int(info.Window.Left)+1, int(info.Window.Bottom)-int(info.Window.Top)+1
-	if rows <= 0 || cols <= 0 { return 0, 0, 0, 0, ErrUnsupported }; return uint16(rows), uint16(cols), 0, 0, nil
+	cols, rows, err := term.GetWinSize(int(fd))
+	if err != nil { return 0, 0, 0, 0, err }
+	if rows <= 0 || cols <= 0 { return 0, 0, 0, 0, ErrUnsupported }
+	return uint16(rows), uint16(cols), 0, 0, nil
 }

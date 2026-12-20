@@ -658,21 +658,13 @@ func runNativeHDWindow(ctx context.Context, st *State, in io.Reader) error {
 		}
 	}()
 
-	// When launched inside ptywrap modal pipe (non-console stdin), also close if Esc/q/Ctrl+C is typed in the terminal.
+	// In a wrapped session the mouse release following the opening click can
+	// arrive as several reads. A lone ESC byte is not necessarily the Esc key.
 	if in != nil && !isConsoleReader(in) {
 		go func() {
-			var b [64]byte
-			for {
-				n, err := in.Read(b[:])
-				if n > 0 {
-					for _, ch := range b[:n] {
-						if ch == 'q' || ch == 'Q' || ch == 0x03 || (ch == 0x1b && n == 1) {
-							v.postMsg(wmAppClose)
-							return
-						}
-					}
-				}
-				if err != nil {
+			for ev := range term.StartInputReader(wCtx, in) {
+				if closesHDViewer(ev) {
+					v.postMsg(wmAppClose)
 					return
 				}
 			}
@@ -692,6 +684,15 @@ func runNativeHDWindow(ctx context.Context, st *State, in io.Reader) error {
 	wCancel()
 	watchWG.Wait()
 	return nil
+}
+
+func closesHDViewer(ev term.InputEvent) bool {
+	if ev.Kind != term.EventKey {
+		return false
+	}
+	k := ev.Key
+	return k.Code == term.KeyEsc || k.Code == term.KeyCtrlC ||
+		(k.Code == term.KeyRune && !k.Alt && !k.Ctrl && (k.Rune == 'q' || k.Rune == 'Q'))
 }
 
 func (v *winHDViewer) setHWND(h uintptr) {
