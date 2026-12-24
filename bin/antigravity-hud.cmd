@@ -48,12 +48,12 @@ set "ARCH=amd64"
 if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "ARCH=arm64"
 if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set "ARCH=arm64"
 
-rem Read version from ..\plugin.json (fallback 0.10.15).
+rem Read version from ..\plugin.json (fallback 0.10.16).
 set "V="
 if exist "%R%\plugin.json" call :read_manifest_ver
-if not defined V set "V=0.10.15"
+if not defined V set "V=0.10.16"
 if /i "%V:~0,1%"=="v" set "V=%V:~1%"
-if not defined V set "V=0.10.15"
+if not defined V set "V=0.10.16"
 
 if "%M%"=="git" goto :git_mode
 
