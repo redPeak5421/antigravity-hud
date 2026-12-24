@@ -11,7 +11,7 @@ type (
 	sessionPaths struct { dataDir, stateDir, statePath, snapPath, latestPath, stagedRoot, stagedPath, cpRoot, cpPath, stashRoot, stashPath, clipPath, brainSys, tasksDir, swarmDir, tCachePath, userCfgPath string; userCfgInDataDir bool; swarmFiles [3]string }
 	dirAbsentRec struct { parentMtime int64; at time.Time }; wrapPersistRec struct { at time.Time; sig fileSig; ptr core.LatestSessionPointer }; hogCand struct { StepIndex int `json:"step_index"`; Kind, Name, Target, Path string }; pendingDaemon struct { Cmd string `json:"cmd"`; IsDaemon bool `json:"is_daemon"` }
 	snapPersistRec struct { at time.Time; stateDirSig fileSig; cfg core.Config; statusH uint64; conv, ses string; w int; uiSig fileSig; toast string; tsG, swG, gitG uint64; env core.CustomizationCounts; sSigs [4]fileSig; latestOk bool; latestPtr core.LatestSessionPointer }
-	tsState struct { Ver int `json:"version"`; Sig fileSig `json:"sig"`; CommittedOffset int64 `json:"committed_offset"`; Head64 string `json:"head64"`; Tail64 string `json:"tail64"`; MaxStepIndex int `json:"max_step_index"`; LinesParsed int `json:"lines_parsed"`; HasStart bool `json:"has_start"`; StartTime time.Time `json:"start_time"`; HasLastTime bool `json:"has_last_time"`; LastStepTime time.Time `json:"last_step_time"`; LastTSRaw [32]byte `json:"-"`; LastTSLen int `json:"-"`; PendingDaemon []pendingDaemon `json:"pending_daemon,omitempty"`; RecentDeltas []int `json:"recent_deltas,omitempty"`; PrevCtxTok int `json:"prev_ctx_tok"`; HasHog bool `json:"has_hog"`; LastHog hogCand `json:"last_hog"`; timeSlab []time.Time; S core.TranscriptSummary `json:"s"` }
+	tsState struct { Ver int `json:"version"`; Sig fileSig `json:"sig"`; CommittedOffset int64 `json:"committed_offset"`; Head64 string `json:"head64"`; Tail64 string `json:"tail64"`; MaxStepIndex int `json:"max_step_index"`; LinesParsed int `json:"lines_parsed"`; HasStart bool `json:"has_start"`; StartTime time.Time `json:"start_time"`; OutputStart time.Time `json:"output_start"`; PendingOutput int `json:"pending_output"`; PendingDaemon []pendingDaemon `json:"pending_daemon,omitempty"`; RecentDeltas []int `json:"recent_deltas,omitempty"`; PrevCtxTok int `json:"prev_ctx_tok"`; HasHog bool `json:"has_hog"`; LastHog hogCand `json:"last_hog"`; timeSlab []time.Time; S core.TranscriptSummary `json:"s"` }
 	tsMemRec struct { tPath string; sig fileSig; gen uint64; savedAt time.Time; headRaw, tailRaw [64]byte; headLen, tailLen int; st *tsState }; taskPortsRec struct { dirMtime int64; at time.Time; absent bool; ports []core.DaemonPort }
 	gitLayout struct { Root, GitDir, CommonDir, WTName, Key, CachePath string; Paths [4]string; IsWT, Ok bool; At time.Time }; gitLayoutKey struct{ h, d1, d2, g, dir string }; gitCacheFile struct { Ver int `json:"version"`; Sigs [4]fileSig `json:"sigs"`; At time.Time `json:"cached_at"`; S core.GitSummary `json:"summary"` }
 	gitMemRec struct { gen uint64; e gitCacheFile }; swarmRec struct { sigs [3]fileSig; gen uint64; s core.SwarmSummary }; envCacheFile struct { At time.Time `json:"cached_at"`; DirSigs []int64 `json:"dir_sigs,omitempty"`; Counts core.CustomizationCounts `json:"counts"` }; envKey struct{ h, d1, d2, g, proj string }
@@ -176,7 +176,7 @@ func tailTranscriptInternal(convID, tPath string, sp *sessionPaths, bsMtime int6
 	cachePath := sp.tCachePath; if strings.TrimSpace(convID) == "" || convID == "default" { cachePath = core.TranscriptCachePath(filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(tPath))))) }; sig, wfd, err := statFile(tPath); defer wfd.release()
 	if err != nil || sig.Size == 0 { if err == nil || os.IsNotExist(err) { tsMemo.Delete(cachePath); _ = os.Remove(cachePath) }; if err == nil || os.IsNotExist(err) || os.IsPermission(err) { empty.DaemonPorts = scanTaskLogsPorts(convID, sp.tasksDir, bsMtime, now) }; return empty, 0 }
 	var mem *tsMemRec; if v, ok := tsMemo.Load(cachePath); ok { if m := v.(*tsMemRec); m.tPath == tPath && m.sig == sig && m.st.CommittedOffset <= sig.Size { return finalizeTS(m.st, convID, sp.tasksDir, bsMtime, status, thresh, now), m.gen } else if m.tPath == tPath { mem = m } }
-	if mem == nil { var disk tsState; if core.ReadJSONSafe(cachePath, &disk) == nil && disk.Ver == 3 { rec := &tsMemRec{tPath: tPath, sig: disk.Sig, gen: genCounter.Add(1), savedAt: now, st: &disk}; rec.headLen, _ = hex.Decode(rec.headRaw[:], []byte(disk.Head64)); rec.tailLen, _ = hex.Decode(rec.tailRaw[:], []byte(disk.Tail64)); if disk.Sig == sig && disk.CommittedOffset <= sig.Size { tsMemo.Store(cachePath, rec); return finalizeTS(rec.st, convID, sp.tasksDir, bsMtime, status, thresh, now), rec.gen }; mem = rec } }
+	if mem == nil { var disk tsState; if core.ReadJSONSafe(cachePath, &disk) == nil && disk.Ver == transcriptCacheVersion { rec := &tsMemRec{tPath: tPath, sig: disk.Sig, gen: genCounter.Add(1), savedAt: now, st: &disk}; rec.headLen, _ = hex.Decode(rec.headRaw[:], []byte(disk.Head64)); rec.tailLen, _ = hex.Decode(rec.tailRaw[:], []byte(disk.Tail64)); if disk.Sig == sig && disk.CommittedOffset <= sig.Size { tsMemo.Store(cachePath, rec); return finalizeTS(rec.st, convID, sp.tasksDir, bsMtime, status, thresh, now), rec.gen }; mem = rec } }
 	var fallbackF *os.File; readAt := func(p []byte, off int64) (int, error) { if wfd != nil { return wfd.readAt(p, off) }; return fallbackF.ReadAt(p, off) }
 	if wfd == nil { var oerr error; if fallbackF, oerr = os.Open(tPath); oerr != nil { if mem != nil { return finalizeTS(mem.st, convID, sp.tasksDir, bsMtime, status, thresh, now), mem.gen }; return empty, 0 }; defer fallbackF.Close() }
 	if mem != nil && mem.st.Sig.Inode == sig.Inode && sig.Size >= mem.st.CommittedOffset && mem.st.CommittedOffset > 0 && sig.Size-mem.st.CommittedOffset <= maxAppendDeltaBytes {
@@ -188,7 +188,7 @@ func tailTranscriptInternal(convID, tPath string, sp *sessionPaths, bsMtime int6
 			saveTSMemo(cachePath, newRec, now); return finalizeTS(st, convID, sp.tasksDir, bsMtime, status, thresh, now), newRec.gen
 		}
 	}
-	fresh := &tsState{Ver: 3, Sig: sig, MaxStepIndex: -1}; cbuf := coldBufPool.Get().(*[coldTailWindowBytes]byte); defer coldBufPool.Put(cbuf)
+	fresh := &tsState{Ver: transcriptCacheVersion, Sig: sig, MaxStepIndex: -1}; cbuf := coldBufPool.Get().(*[coldTailWindowBytes]byte); defer coldBufPool.Put(cbuf)
 	if sig.Size <= coldTailWindowBytes { if n, rerr := readAt(cbuf[:sig.Size], 0); rerr == nil || rerr == io.EOF { if lastNL := bytes.LastIndexByte(cbuf[:n], '\n'); lastNL >= 0 { parseTranscriptLines(fresh, cbuf[:lastNL+1], false); fresh.CommittedOffset = int64(lastNL + 1) } } } else {
 		hn, _ := readAt(cbuf[:4096], 0); if i := bytes.Index(cbuf[:hn], []byte(`"created_at"`)); i >= 0 { if c := bytes.IndexByte(cbuf[i:hn], ':'); c >= 0 { if q1 := bytes.IndexByte(cbuf[i+c:hn], '"'); q1 >= 0 { if q2 := bytes.IndexByte(cbuf[i+c+q1+1:hn], '"'); q2 >= 0 { if ts, ok := parseTSBytes(cbuf[i+c+q1+1 : i+c+q1+1+q2]); ok { fresh.StartTime, fresh.HasStart = ts, true } } } } }
 		tailOff := sig.Size - coldTailWindowBytes; var prev [1]byte; pn, _ := readAt(prev[:], tailOff-1); if tn, rerr := readAt(cbuf[:], tailOff); rerr == nil || rerr == io.EOF { if lastNL := bytes.LastIndexByte(cbuf[:tn], '\n'); lastNL >= 0 { sl := cbuf[:lastNL+1]; if pn != 1 || prev[0] != '\n' { if fnl := bytes.IndexByte(sl, '\n'); fnl >= 0 { sl = sl[fnl+1:] } else { sl = nil } }; if len(sl) > 0 { parseTranscriptLines(fresh, sl, true) }; fresh.CommittedOffset = tailOff + int64(lastNL+1) } else { fresh.CommittedOffset = tailOff } }
@@ -211,6 +211,24 @@ func nextKey(b []byte, i, end int) (key []byte, valStart int, ok bool) { for i <
 func nextKV(b []byte, i int) (key, val []byte, next int, ok bool) { k, vs, ok := nextKey(b, i, len(b)-1); if !ok || len(k) == 0 { return k, nil, vs, ok }; ve := skipJSONVal(b, vs); return k, b[vs:ve], ve, true }; func decodeJSONStr(val []byte) string { if len(val) < 2 || val[0] != '"' { return "" }; inner := val[1 : len(val)-1]; if bytes.IndexByte(inner, '\\') < 0 { return string(inner) }; var s string; if json.Unmarshal(val, &s) == nil { return s }; return string(inner) }
 func parseIntBytes(b []byte) (int, bool) { if len(b) == 0 { return 0, false }; neg, i, v := false, 0, 0; if b[0] == '-' { neg, i = true, 1 }; if i >= len(b) { return 0, false }; for ; i < len(b); i++ { if b[i] < '0' || b[i] > '9' { return 0, false }; v = v*10 + int(b[i]-'0') }; if neg { return -v, true }; return v, true }
 func internToolName(b []byte) string { switch string(b) { case "read_file": return "read_file"; case "edit_file": return "edit_file"; case "write_file": return "write_file"; case "run_command": return "run_command"; case "grep_search": return "grep_search"; case "find_by_name": return "find_by_name"; case "list_dir": return "list_dir"; case "update_steps": return "update_steps"; case "manage_task": return "manage_task"; case "view_file": return "view_file"; case "search_web": return "search_web"; case "swarm": return "swarm"; default: return strings.TrimSpace(string(b)) } }
+const transcriptCacheVersion = 4
+
+// created_at marks the start of a response. The first following step
+// approximates its end, but a new prompt would include user idle time.
+func (st *tsState) finishOutput(end time.Time) {
+	tokens := st.PendingOutput
+	st.PendingOutput = 0
+	dt := end.Sub(st.OutputStart).Seconds()
+	if dt < 0.5 || dt > 300 {
+		return
+	}
+	rate := float64(tokens) / dt
+	if st.S.TokPerSec > 0 {
+		rate = 0.65*rate + 0.35*st.S.TokPerSec
+	}
+	st.S.TokPerSec = math.Round(rate*10) / 10
+}
+
 func tryFastGenericLine(st *tsState, line []byte) bool {
 	if !st.HasStart || len(line) <= 64 || line[len(line)-2] != '"' || !bytes.HasPrefix(line, bStepIdxPrefix) || (len(st.S.ActiveTools) > 0 && (len(st.S.ActiveTools) != 1 || st.S.ActiveTools[0].Name == "run_command")) { return false }
 	i, idxVal := len(bStepIdxPrefix), 0; for i < len(line) && line[i] >= '0' && line[i] <= '9' { idxVal = idxVal*10 + int(line[i]-'0'); i++ }; if idxVal <= 0 || i >= len(line) || line[i] != ',' { return false }
@@ -218,7 +236,22 @@ func tryFastGenericLine(st *tsState, line []byte) bool {
 	tsS := i + rel + len(bGenDoneTS); q := bytes.IndexByte(line[tsS:min(len(line), tsS+36)], '"'); if q <= 0 { return false }; tsRaw, afterTS := line[tsS:tsS+q], tsS+q+1
 	if afterTS != len(line)-1 && (!bytes.HasPrefix(line[afterTS:], bContentKey) || bytes.IndexByte(line[afterTS+len(bContentKey):len(line)-2], '"') >= 0) { return false }
 	st.LinesParsed++; st.MaxStepIndex = max(st.MaxStepIndex, idxVal)
-	if len(st.S.ActiveTools) == 1 { act := st.S.ActiveTools[0]; st.S.ActiveTools = st.S.ActiveTools[:0]; if len(st.PendingDaemon) > 0 { st.PendingDaemon = st.PendingDaemon[:0] }; act.Status = "done"; if t, ok := parseTSBytes(tsRaw); ok { if act.StartedAt != nil { act.DurationMs = max(t.Sub(*act.StartedAt).Milliseconds(), 0) }; st.LastStepTime, st.HasLastTime, st.LastTSLen = t, true, 0 }; st.S.RecentTools = appendCap(st.S.RecentTools, act, 16) } else if len(tsRaw) <= len(st.LastTSRaw) { st.LastTSLen, st.HasLastTime = copy(st.LastTSRaw[:], tsRaw), false }
+	if st.PendingOutput > 0 || len(st.S.ActiveTools) == 1 {
+		t, ok := parseTSBytes(tsRaw)
+		if st.PendingOutput > 0 {
+			st.finishOutput(t)
+		}
+		if len(st.S.ActiveTools) == 1 {
+			act := st.S.ActiveTools[0]
+			st.S.ActiveTools = st.S.ActiveTools[:0]
+			st.PendingDaemon = st.PendingDaemon[:0]
+			act.Status = "done"
+			if ok && act.StartedAt != nil {
+				act.DurationMs = max(t.Sub(*act.StartedAt).Milliseconds(), 0)
+			}
+			st.S.RecentTools = appendCap(st.S.RecentTools, act, 16)
+		}
+	}
 	return true
 }
 func parseTranscriptLines(st *tsState, chunk []byte, isMidStream bool) {
@@ -238,11 +271,21 @@ func parseTranscriptLines(st *tsState, chunk []byte, isMidStream bool) {
 			}
 		}
 		if !valid { continue }; st.LinesParsed++; if !hasIdx { stepIdx = st.LinesParsed - 1 }; st.MaxStepIndex = max(st.MaxStepIndex, stepIdx)
-		needTime := !st.HasStart || (hasIdx && stepIdx == 0) || hasTok || len(toolsRaw) > 2 || (bytes.Equal(typ, bGeneric) && len(st.S.ActiveTools) > 0); var stepTime time.Time; hasTime := false; if needTime && len(tsRaw) > 0 { stepTime, hasTime = parseTSBytes(tsRaw); if hasTime && (!st.HasStart || (hasIdx && stepIdx == 0)) { st.StartTime, st.HasStart = stepTime, true } }
+		needTime := st.PendingOutput > 0 || !st.HasStart || (hasIdx && stepIdx == 0) || hasTok || len(toolsRaw) > 2 || (bytes.Equal(typ, bGeneric) && len(st.S.ActiveTools) > 0); var stepTime time.Time; hasTime := false; if needTime && len(tsRaw) > 0 { stepTime, hasTime = parseTSBytes(tsRaw); if hasTime && (!st.HasStart || (hasIdx && stepIdx == 0)) { st.StartTime, st.HasStart = stepTime, true } }
 		hadMedia := false; if len(mediaRaw) > 2 { for j := 1; j < len(mediaRaw)-1; j++ { if mediaRaw[j] != '{' { continue }; e := skipJSONVal(mediaRaw, j); obj := mediaRaw[j:e]; j = e - 1; var uri, mime string; for m := 1; m < len(obj)-1; { mk, mv, nm, ok := nextKV(obj, m); if !ok || len(mk) == 0 { break }; m = nm; if string(mk) == "uri" { uri = strings.TrimSpace(decodeJSONStr(mv)) } else if string(mk) == "mime_type" { mime = decodeJSONStr(mv) } }; if uri != "" { hadMedia = true; addMediaRef(st, core.MediaRef{StepIndex: stepIdx, MimeType: mime, URI: uri, CreatedAt: string(tsRaw)}); p := cmp.Or(core.LocalPathFromURI(uri), uri); st.LastHog, st.HasHog = hogCand{StepIndex: stepIdx, Kind: "media", Name: fastBase(p), Path: p}, true } } }
 		if bytes.Equal(typ, bUserIn) { flushPendingTools(st); if !hadMedia { st.LastHog, st.HasHog = hogCand{StepIndex: stepIdx, Kind: "prompt", Name: summarizePrompt(decodeJSONStr(contentRaw))}, true } } else if bytes.Equal(typ, bSysMsg) && !st.HasHog { st.LastHog, st.HasHog = hogCand{StepIndex: stepIdx, Kind: "system", Name: "system message"}, true }
+		if st.PendingOutput > 0 {
+			if hasTime && !bytes.Equal(typ, bUserIn) {
+				st.finishOutput(stepTime)
+			} else {
+				st.PendingOutput = 0
+			}
+		}
 		if hasTok {
-			ctxTok := inT + cT; if outT > 0 && hasTime { if !st.HasLastTime && st.LastTSLen > 0 { st.LastStepTime, st.HasLastTime = parseTSBytes(st.LastTSRaw[:st.LastTSLen]) }; if st.HasLastTime { if dt := stepTime.Sub(st.LastStepTime).Seconds(); dt >= 0 && dt <= 300 { rate := float64(outT) / max(dt, 0.5); if st.S.TokPerSec <= 0 { st.S.TokPerSec = math.Round(rate*10) / 10 } else { st.S.TokPerSec = math.Round((0.65*rate+0.35*st.S.TokPerSec)*10) / 10 } } } }
+			if outT > 0 && hasTime {
+				st.OutputStart, st.PendingOutput = stepTime, outT
+			}
+			ctxTok := inT + cT
 			delta := 0; if !firstTok { firstTok = true; if !isMidStream { delta = ctxTok } } else if ctxTok > st.PrevCtxTok { delta = ctxTok - st.PrevCtxTok }; if ctxTok > 0 { st.PrevCtxTok = ctxTok }; if sp := max(delta, outT); sp > 0 { st.S.TurnTokenHistory = appendCap(st.S.TurnTokenHistory, sp, 16) }; if delta > 0 { st.RecentDeltas = appendCap(st.RecentDeltas, delta, 8); recordHog(st, stepIdx, delta+outT) } else if outT > 0 && !isMidStream { recordHog(st, stepIdx, outT) }
 		}
 		if len(toolsRaw) > 2 { parseToolCalls(st, toolsRaw, stepIdx, stepTime, hasTime, stat, errRaw, tsRaw) } else if bytes.Equal(typ, bGeneric) && len(st.S.ActiveTools) > 0 && !bytes.EqualFold(stat, bRunning) {
@@ -250,7 +293,6 @@ func parseTranscriptLines(st *tsState, chunk []byte, isMidStream bool) {
 			act.Status = "done"; if hasTime && act.StartedAt != nil { act.DurationMs = max(stepTime.Sub(*act.StartedAt).Milliseconds(), 0) }; if act.Name == "run_command" && len(contentRaw) > 2 { content := decodeJSONStr(contentRaw); if !hasEC { if m := reExitCode.FindStringSubmatch(content); len(m) == 2 { if c, err := strconv.Atoi(m[1]); err == nil { exitCode, hasEC = c, true } } }; if ps := extractPorts(content, dm.Cmd, "", dm.IsDaemon); len(ps) > 0 { st.S.DaemonPorts = mergePorts(st.S.DaemonPorts, ps) } }
 			if hasEC { ec := exitCode; act.ExitCode = &ec }; errStr := decodeJSONStr(errRaw); if bytes.EqualFold(stat, bError) || errStr != "" || (hasEC && exitCode != 0) { act.Status, act.Error = "error", cmp.Or(errStr, fmt.Sprintf("exit code %d", exitCode)); if st.S.ToolErrors == nil { st.S.ToolErrors = map[string]int{} }; st.S.ToolErrors[act.Name]++ }; st.S.RecentTools = appendCap(st.S.RecentTools, act, 16)
 		}
-		if hasTime { st.LastStepTime, st.HasLastTime, st.LastTSLen = stepTime, true, 0 } else if len(tsRaw) > 0 && len(tsRaw) <= len(st.LastTSRaw) { st.LastTSLen, st.HasLastTime = copy(st.LastTSRaw[:], tsRaw), false }
 	}
 }
 func parseToolCalls(st *tsState, toolsRaw []byte, stepIdx int, stepTime time.Time, hasTime bool, stat, errRaw, tsRaw []byte) {
